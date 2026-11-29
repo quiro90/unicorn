@@ -10,7 +10,7 @@ Usá el flujo LiteSpec del repo (`litespec-explore` → `litespec-propose` → `
 
 - `.litespec/docs/index.md` y las notas que hagan falta: `cli.md`, `busqueda.md`, `fuentes.md`, `semantica.md`, `instalador.md` y `benchmarks.md`.
 - Último cambio: [unicorn-sources](archived/2611291412-unicorn-sources/spec.md), archivado el 2026-11-29. Sumó fuentes web y MCP, `read`, keys seguras y Brave.
-- **No hay nada commiteado todavía.** El usuario va a subir `main` y el tag `v0.1.0` después de este cambio. No hagas commit ni push.
+- **Git:** el usuario subió `main` con el tag `v0.1.0` como punto de restauración. Si después del cambio quiere publicar, va a rehacer `v0.1.0` o sacar `v0.1.1`. Si el CI de ese push falló (Linux, macOS o `windows-11-arm`), el usuario te va a pasar el log. No hagas commit ni push.
 - Mediciones previas: `bench/BENCHMARKS.md` (formato a seguir), `bench/prompt-agente.md` (protocolo de agente ya usado) y `unicorn eval --queries <json>`, que calcula Recall, Precision, MRR y nDCG con un archivo de consultas (ver `bench/fixtures-basic.json`). Reutilizalos antes de inventar herramientas nuevas.
 - Código relevante para las hipótesis: `crates/unicorn-core/src/context.rs` (presupuesto, recorte, `truncated`, `schema`, `show_sig`), `render.rs` (formato compact y `COVERAGE`), `chunk.rs` (ventanas y secciones) y `crates/unicorn-cli/src/mcp.rs` (descripciones de las herramientas, `SEARCH_GUIDE`).
 

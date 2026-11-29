@@ -2973,6 +2973,7 @@ dependencies = [
  "anyhow",
  "assert_cmd",
  "clap",
+ "fake-mcp",
  "rmcp",
  "serde",
  "serde_json",
@@ -2985,6 +2986,7 @@ name = "unicorn-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "fake-mcp",
  "ignore",
  "keyring",
  "keyring-core",

@@ -72,20 +72,9 @@ impl Drop for Sandbox {
     }
 }
 
-/// El binario `fake-mcp`, junto al ejecutable de la prueba (lo compila `cargo test --workspace`).
+/// El binario `fake-mcp`, compilado al día por `fake_mcp::binary`.
 fn fake_server() -> PathBuf {
-    let mut path = std::env::current_exe().unwrap();
-    path.pop();
-    if path.ends_with("deps") {
-        path.pop();
-    }
-    let path = path.join(format!("fake-mcp{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        path.exists(),
-        "falta {}: compilalo con `cargo build -p fake-mcp`",
-        path.display()
-    );
-    path
+    fake_mcp::binary().to_path_buf()
 }
 
 /// `sources.toml` con un servidor `fake` de esa variante, con `timeout_s` y con `env`.
