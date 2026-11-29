@@ -125,6 +125,16 @@ Distinguí los tokens que mide el proveedor de las estimaciones de Unicorn (cara
 - Verificación liviana: compilación y tests; benchmarks solo los de este cambio.
 - No hagas commit ni push.
 
+## Pasada de código limpio y arquitectura (paso final, o intermedio entre tareas)
+
+No es parte de la evaluación: hacela al cerrar este cambio o entre tareas, y proponé antes qué vas a tocar para que lo apruebe.
+- Revisá el código que toque este cambio y los módulos vecinos (`sources/`, `context.rs`, `render.rs`, `mcp.rs`, `installer/`): duplicación, funciones o archivos demasiado largos, nombres poco claros, responsabilidades mezcladas y dependencias entre módulos que sobren.
+- Priorizá cambios chicos que no alteren el comportamiento y que los tests sostengan. Si algo pide un rediseño mayor, anotalo como cambio LiteSpec propio en vez de hacerlo acá.
+- Recortá el paso "Compilador clang-cl (Windows ARM)" de `.github/workflows/release.yml` una vez que el CI de windows-arm64 haya pasado:
+  - exportar a `GITHUB_ENV` solo las variables necesarias de `vcvarsall` (`PATH`, `INCLUDE`, `LIB`, `LIBPATH`), no todas;
+  - sacar `CFLAGS`/`CXXFLAGS` con `--target` si el clang del runner ya es nativo de ARM.
+- Verificación: fmt, clippy (también `--no-default-features`) y `cargo test --workspace`; `go vet`/`go test` si se toca `installer/`.
+
 ## Pendientes del release (fuera de este cambio; solo recordalos al final)
 
 - El primer CI en Linux y macOS con lo nuevo (`keyring`, cliente MCP).

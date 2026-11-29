@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use xxhash_rust::xxh3::xxh3_128;
 
 pub use documents::DEFAULT_LIMIT as DOCUMENT_LIMIT;
@@ -79,19 +79,26 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Borra las tablas de un archivo de otra versión y lo marca con la actual.
-fn reset_if_outdated(conn: &Connection) -> Result<()> {
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+/// Deja el esquema al día. Va en una transacción con bloqueo de escritura: varios procesos
+/// pueden abrir el archivo a la vez y ninguno debe borrar las tablas que otro acaba de
+/// crear. Si el archivo es de otra versión, borra todo y lo marca con la actual.
+fn prepare(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version != SCHEMA_VERSION {
         // los triggers e índices de `documents` caen con la tabla
-        conn.execute_batch(
+        tx.execute_batch(
             "DROP TABLE IF EXISTS cache;
              DROP TABLE IF EXISTS health;
              DROP TABLE IF EXISTS documents_fts;
              DROP TABLE IF EXISTS documents;",
         )?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
+    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(documents::SCHEMA)?;
+    tx.execute("DELETE FROM cache WHERE expires <= ?1", [now()])?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -106,12 +113,9 @@ impl Store {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
-        reset_if_outdated(&conn)?;
-        conn.execute_batch(SCHEMA)?;
-        conn.execute_batch(documents::SCHEMA)?;
-        conn.execute("DELETE FROM cache WHERE expires <= ?1", [now()])?;
+        prepare(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             document_limit: DOCUMENT_LIMIT,
@@ -298,6 +302,31 @@ mod tests {
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
         drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn concurrent_opens_of_a_new_file_keep_the_schema() {
+        let path =
+            std::env::temp_dir().join(format!("unicorn-store-race-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let opens: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let store = Store::open(&path).unwrap();
+                    store
+                        .conn()
+                        .query_row("SELECT count(*) FROM health", [], |row| {
+                            row.get::<_, i64>(0)
+                        })
+                        .unwrap()
+                })
+            })
+            .collect();
+        for open in opens {
+            assert_eq!(open.join().unwrap(), 0);
+        }
         let _ = std::fs::remove_file(&path);
     }
 
