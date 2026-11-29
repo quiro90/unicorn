@@ -10,7 +10,7 @@ Usá el flujo LiteSpec del repo (`litespec-explore` → `litespec-propose` → `
 
 - `.litespec/docs/index.md` y las notas que hagan falta: `cli.md`, `busqueda.md`, `fuentes.md`, `semantica.md`, `instalador.md` y `benchmarks.md`.
 - Último cambio: [unicorn-sources](archived/2611291412-unicorn-sources/spec.md), archivado el 2026-11-29. Sumó fuentes web y MCP, `read`, keys seguras y Brave.
-- **Git:** el usuario subió `main` con el tag `v0.1.0` como punto de restauración. Si después del cambio quiere publicar, va a rehacer `v0.1.0` o sacar `v0.1.1`. Si el CI de ese push falló (Linux, macOS o `windows-11-arm`), el usuario te va a pasar el log. No hagas commit ni push.
+- **Git:** `main` tiene el release `v0.1.0` publicado como punto de restauración, con el CI en verde en las 6 plataformas (windows-arm64 compila llama.cpp con clang-cl). Si después del cambio quiere publicar, va a rehacer `v0.1.0` o sacar `v0.1.1`. No hagas commit ni push.
 - Mediciones previas: `bench/BENCHMARKS.md` (formato a seguir), `bench/prompt-agente.md` (protocolo de agente ya usado) y `unicorn eval --queries <json>`, que calcula Recall, Precision, MRR y nDCG con un archivo de consultas (ver `bench/fixtures-basic.json`). Reutilizalos antes de inventar herramientas nuevas.
 - Código relevante para las hipótesis: `crates/unicorn-core/src/context.rs` (presupuesto, recorte, `truncated`, `schema`, `show_sig`), `render.rs` (formato compact y `COVERAGE`), `chunk.rs` (ventanas y secciones) y `crates/unicorn-cli/src/mcp.rs` (descripciones de las herramientas, `SEARCH_GUIDE`).
 
@@ -35,6 +35,9 @@ Podés descartar cualquiera, detectar que ya está resuelta o priorizar otra cau
 3. **COVERAGE.** Puede marcar un término como cubierto aunque la evidencia solo esté en una ref sin contenido o en la parte recortada.
    - Comprobalo.
    - Evaluá si distinguir "visible" de "solo en una referencia" ayuda al agente a decidir si ya puede responder, y cuánto cuesta mostrarlo en cada resultado.
+4. **Estimación de tokens.** El presupuesto usa caracteres/4 (`estimate_tokens`, ver `cli.md`), que en código puede quedarse corto (~3 caracteres por token).
+   - Con los tokens que mide el proveedor en la línea base, calculá la desviación real por pregunta, separando código y texto.
+   - Si supera ~15 %, probá la corrección más barata (otro factor, o uno distinto para código y texto) antes que un tokenizer real, y medí si cambia lo que se entrega.
 
 ## Corpus y preguntas
 
@@ -135,9 +138,10 @@ No es parte de la evaluación: hacela al cerrar este cambio o entre tareas, y pr
   - sacar `CFLAGS`/`CXXFLAGS` con `--target` si el clang del runner ya es nativo de ARM.
 - Verificación: fmt, clippy (también `--no-default-features`) y `cargo test --workspace`; `go vet`/`go test` si se toca `installer/`.
 
+## Fuera de este cambio (anotar como cambio futuro, no implementar)
+
+- **Recall semántico.** Los embeddings solo reordenan los 30 mejores candidatos léxicos (`semantica.md`): si el léxico no trae un fragmento, la vía semántica no puede recuperarlo. Arreglarlo pide un índice de vectores y es un cambio propio. Si la línea base muestra fallos donde el fragmento correcto no estaba entre esos 30, registralos como evidencia para decidirlo.
+
 ## Pendientes del release (fuera de este cambio; solo recordalos al final)
 
-- El primer CI en Linux y macOS con lo nuevo (`keyring`, cliente MCP).
-- El runner `windows-11-arm`, que podría no tener LLVM en `C:\Program Files\LLVM\bin`.
-- Los runners arm64 gratis solo existen en repos públicos.
 - La prueba opcional de keys: guardar con el instalador (Go) y leer con Unicorn (Rust) contra el almacén real. Escribe en el Credential Manager: pedir permiso antes.

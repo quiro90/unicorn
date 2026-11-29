@@ -2,7 +2,13 @@
 
 English | [Español](README.ES.md)
 
-Unicorn (Unified Navigation, Indexing, Context Optimization & Retrieval Network) is a Rust CLI and local MCP server that finds code and docs in a project. It returns **original fragments, ranked and kept within a token budget**, for AI coding agents, so they don't have to list directories, grep, and read whole files. It uses no generative LLM and runs offline.
+🦄 **Less tokens. More context. A little magic.**
+
+**Unicorn** (Unified Navigation, Indexing, Context Optimization & Retrieval Network) is a command-line tool written in Rust and a local MCP server. It helps AI coding agents make the most of their token budget by returning **original excerpts ranked by relevance**, with a configurable limit on how much text each search returns.
+
+Unicorn searches your code and documentation using lexical search and structural analysis. Optional local embeddings add semantic matching for hybrid search. You can also search web sources and MCP servers you choose.
+
+Unicorn works with any agent model and runs without a generative LLM. Local search works offline and requires no cloud services.
 
 - **Lexical search by default:**
   - BM25F ranking;
