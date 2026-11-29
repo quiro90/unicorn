@@ -2,7 +2,7 @@
 
 [English](README.md) | Español
 
-🦄 **Less tokens. More context. A little magic.**
+🦄 **Menos tokens. Más contexto. Un poco de magia.**
 
 **Unicorn** (Unified Navigation, Indexing, Context Optimization & Retrieval Network) es una herramienta de línea de comandos escrita en Rust y un servidor MCP local. Ayuda a los agentes de programación con IA a aprovechar su presupuesto de tokens. Cada búsqueda devuelve **fragmentos originales ordenados por relevancia**, y vos podés ajustar cuánto texto recibe el agente.
 
