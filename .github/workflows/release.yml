@@ -75,6 +75,18 @@ jobs:
       - name: Dependencias nativas (macOS)
         if: runner.os == 'macOS'
         run: brew list cmake >/dev/null 2>&1 || brew install cmake
+      # llama.cpp no acepta MSVC en ARM sin GGML_NATIVE (compilaría para la CPU del runner):
+      # se compila con clang-cl y Ninja dentro del entorno de MSVC para arm64.
+      - name: Compilador clang-cl (Windows ARM)
+        if: matrix.name == 'windows-arm64'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" arm64 >nul && set" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          @(
+            'CC=clang-cl', 'CXX=clang-cl', 'CMAKE_GENERATOR=Ninja',
+            'CFLAGS=--target=aarch64-pc-windows-msvc', 'CXXFLAGS=--target=aarch64-pc-windows-msvc'
+          ) | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Compilar y empaquetar
         shell: pwsh
         run: |
