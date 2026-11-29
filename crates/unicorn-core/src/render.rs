@@ -1,0 +1,198 @@
+use crate::model::{
+    FamilyLine, Fragment, Response, STALE_WARN_THRESHOLD, SchemaMember, SourceStatus, Status,
+    TermCoverage,
+};
+
+/// Bloque compacto de un fragmento (`n` es 1-based).
+pub fn render_fragment(n: usize, f: &Fragment) -> String {
+    let mut s = format!("[{n}] {}", f.origin.reference());
+    if let Some(sym) = &f.symbol {
+        s.push(' ');
+        s.push_str(sym);
+    }
+    if let Some(kind) = &f.kind {
+        s.push_str(&format!(" ({kind})"));
+    }
+    s.push_str(&format!(" {}", f.relevance.as_str()));
+    if !f.matches.is_empty() {
+        s.push_str(&format!(" [{}]", f.matches.join(",")));
+    }
+    if !f.refs.is_empty() {
+        let refs: Vec<String> = f.refs.iter().map(|r| r.to_string()).collect();
+        s.push_str(&format!(" refs:[{}]", refs.join(",")));
+    }
+    if f.truncated {
+        s.push_str(" truncated");
+    }
+    s.push('\n');
+    if f.show_sig
+        && let Some(sig) = &f.signature
+    {
+        s.push_str("sig: ");
+        s.push_str(sig);
+        s.push('\n');
+    }
+    if let Some(members) = &f.schema {
+        s.push_str(&render_schema(members));
+    }
+    if let Some(c) = &f.content {
+        // cada línea local lleva su número real (sin relleno); el resto, el texto tal cual
+        for (i, line) in c.lines().enumerate() {
+            match f.origin.lines() {
+                Some([start, _]) if line.is_empty() => {
+                    s.push_str(&format!("{}\n", start as usize + i));
+                }
+                Some([start, _]) => s.push_str(&format!("{} {line}\n", start as usize + i)),
+                None => {
+                    s.push_str(line);
+                    s.push('\n');
+                }
+            }
+        }
+    }
+    s
+}
+
+/// Miembros de un contenedor: `  a-b firma` y, si es un fragmento entregado, ` [n]`.
+fn render_schema(members: &[SchemaMember]) -> String {
+    let mut s = String::from("members:\n");
+    for m in members {
+        s.push_str(&format!("  {}-{} {}", m.lines[0], m.lines[1], m.signature));
+        if let Some(n) = m.fragment {
+            s.push_str(&format!(" [{n}]"));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// Línea `FAMILY: Raíz → Start[3](ref) Update[1] ✓`: entre corchetes el fragmento del
+/// miembro; ✓ si lleva contenido, (ref) si no.
+fn render_family(family: &FamilyLine) -> String {
+    let members: Vec<String> = family
+        .members
+        .iter()
+        .map(|m| match m.content {
+            true => format!("{}[{}] ✓", m.label, m.fragment),
+            false => format!("{}[{}](ref)", m.label, m.fragment),
+        })
+        .collect();
+    let directory = family
+        .directory
+        .as_ref()
+        .map_or(String::new(), |d| format!(" ({d})"));
+    format!(
+        "FAMILY: {}{} → {}\n",
+        family.root,
+        directory,
+        members.join(" ")
+    )
+}
+
+/// Línea `COVERAGE: t1 ✓n · t2 ✗`: ✓ con los fragmentos entregados que contienen el término.
+fn render_coverage(coverage: &[TermCoverage]) -> String {
+    let parts: Vec<String> = coverage
+        .iter()
+        .map(|c| match c.delivered {
+            0 => format!("{} ✗", c.term),
+            n => format!("{} ✓{n}", c.term),
+        })
+        .collect();
+    format!("COVERAGE: {}\n", parts.join(" · "))
+}
+
+/// Línea `SOURCES: local ✓2 · wikipedia ✓3 · jira ✗ timeout`: candidatos o motivo del fallo.
+fn render_sources(sources: &[SourceStatus]) -> String {
+    let parts: Vec<String> = sources
+        .iter()
+        .map(|s| match &s.error {
+            Some(reason) => format!("{} ✗ {reason}", s.name),
+            None => format!("{} ✓{}", s.name, s.found),
+        })
+        .collect();
+    format!("SOURCES: {}\n", parts.join(" · "))
+}
+
+/// Formato `compact` (por defecto).
+pub fn render_compact(r: &Response) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("QUERY: {}\n", r.query));
+    s.push_str(&format!(
+        "STATUS: {}  ROUTE: {}\n",
+        r.status.as_str(),
+        r.route.as_str()
+    ));
+    s.push_str(&format!(
+        "FILES: {}/{}  FRAGMENTS: {}/{}  TOKENS: ~{}/{}  LIMIT: {}\n",
+        r.files.delivered,
+        r.files.found,
+        r.fragments_count.delivered,
+        r.fragments_count.found,
+        r.tokens.used,
+        r.tokens.budget,
+        r.limit.map_or("none", |l| l.as_str()),
+    ));
+    if r.below_min > 0 {
+        s.pop();
+        s.push_str(&format!("  LOW: {}\n", r.below_min));
+    }
+    if let Some(c) = r.cut {
+        s.pop();
+        s.push_str(&format!("  CUT: {}\n", c.as_str()));
+    }
+    if r.stale > 0 {
+        s.pop();
+        s.push_str(&format!("  STALE: {}\n", r.stale));
+    }
+    if r.offset > 0 {
+        s.pop();
+        s.push_str(&format!("  OFFSET: {}\n", r.offset));
+        if r.status == Status::Empty {
+            s.push_str("HINT: no more results at this offset; use --fresh to start over\n");
+        }
+    }
+    if r.stale > STALE_WARN_THRESHOLD {
+        s.push_str(&format!(
+            "WARNING: {} files changed since the last index; run `unicorn index`\n",
+            r.stale
+        ));
+    }
+    // avisos del motor semántico (p. ej. `SEMANTIC: timeout`) van en la cabecera
+    for warning in r.warnings.iter().filter(|w| w.starts_with("SEMANTIC:")) {
+        s.push_str(warning);
+        s.push('\n');
+    }
+    if !r.sources.is_empty() {
+        s.push_str(&render_sources(&r.sources));
+    }
+    if !r.coverage.is_empty() {
+        s.push_str(&render_coverage(&r.coverage));
+    }
+    if !r.expanded.is_empty() {
+        s.push_str("EXPANDED: +");
+        s.push_str(&r.expanded.join(",+"));
+        s.push('\n');
+    }
+    for family in &r.families {
+        s.push_str(&render_family(family));
+    }
+    for (i, f) in r.fragments.iter().enumerate() {
+        s.push_str(&render_fragment(i + 1, f));
+    }
+    // los avisos (archivos binarios/grandes omitidos) solo viajan en JSON
+    if r.omitted_count > 0 {
+        s.push_str("OMITTED: ");
+        s.push_str(&r.omitted.join(", "));
+        let rest = r.omitted_count.saturating_sub(r.omitted.len());
+        if rest > 0 {
+            s.push_str(&format!(" (+{rest})"));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// Formato `json` (una línea).
+pub fn render_json(r: &Response) -> String {
+    serde_json::to_string(r).expect("Response es serializable")
+}

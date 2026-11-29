@@ -1,0 +1,217 @@
+# Unicorn
+
+[English](README.md) | Español
+
+Unicorn (Unified Navigation, Indexing, Context Optimization & Retrieval Network) es una CLI en Rust y un servidor MCP local que busca código y documentación en un proyecto. Devuelve a los agentes de IA **fragmentos originales, ordenados por relevancia y dentro de un presupuesto de tokens**, en lugar de que el agente liste directorios, haga grep y lea archivos completos. No usa LLM generativos y funciona sin conexión.
+
+- **Búsqueda léxica por defecto:**
+  - BM25F;
+  - símbolos (tree-sitter para Rust, C# y Dart);
+  - ruteo de consultas;
+  - informe de cobertura;
+  - familias de archivos para flujos que abarcan varios archivos.
+- **Motor semántico local opcional** (CPU):
+  - **potion**: rápido y liviano (~32 MB).
+  - **Qwen3-Embedding 0.6B**: mejores resultados, pero requiere un PC más potente (639 MB).
+
+  No vectoriza el repositorio: solo los mejores candidatos léxicos, con caché y un tope de 15 s.
+- **Integración con agentes:** MCP (`unicorn mcp`) y/o skill para 14 clientes: Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Gemini CLI, Qwen Code, Antigravity y otros.
+- **Seguro por defecto:** `.env*`, claves y certificados nunca aparecen en los resultados.
+
+> **Experimental (v0.1.0).** Verificado en Windows. Linux y macOS los compila el CI, pero no se probaron en máquinas reales.
+
+## Benchmark (resumen)
+
+Prueba con Claude Code (subagentes Sonnet) en 3 tareas sobre flujos que abarcan varios archivos, en un repo privado (Flutter + .NET, 2 259 archivos). Se hizo una corrida por tarea. El costo es el contexto reenviado en cada turno, relativo a Grep/Read.
+
+| Variante | Tareas resueltas | Costo vs Grep/Read | Tiempo por tarea |
+|---|---|---|---|
+| Grep/Read (nativo) | 3/3 | 100 % | — |
+| Subagente Explore (nativo) | 3/3 (leyó un `.env`) | 56 % | — |
+| **Unicorn léxico** | 3/3 | **57 %** | 19–26 s |
+| Unicorn + potion | 2/3 | 48 % | 20–27 s |
+| **Unicorn + Qwen** | 3/3 (la más completa) | **56 %** | 33–55 s |
+
+En búsquedas de un nombre exacto, Unicorn no ahorra tokens. Con una sola corrida por tarea, ±10 % es ruido. El método, el prompt y los datos están en [bench/BENCHMARKS.md](bench/BENCHMARKS.md).
+
+## Instalación
+
+1. Descarga el paquete de tu sistema desde [GitHub Releases](https://github.com/quiro90/unicorn/releases): `unicorn-<versión>-<os>-<arch>.zip` (Windows) o `.tar.gz` (Linux y macOS).
+   - En los nombres, `darwin` es macOS, `amd64` es x64 y `arm64` es ARM64 (incluido Apple Silicon).
+   - Verifica la descarga con `SHA256SUMS.txt`.
+2. Cierra los agentes que vas a configurar y ejecuta `unicorn-installer`. El asistente pregunta:
+   1. idioma;
+   2. alcance: este proyecto o todos;
+   3. clientes;
+   4. skill, MCP o ambos;
+   5. motor: Qwen, potion o ninguno.
+3. Abre una terminal nueva y comprueba con `unicorn status`.
+
+El instalador deja:
+
+- `~/.unicorn/bin/unicorn`, agregado al PATH de usuario;
+- `~/.unicorn/config.toml`;
+- el modelo elegido en `~/.unicorn/models/`, descargado de una revisión fija de Hugging Face y verificado con sha256;
+- la skill y la entrada MCP de cada cliente. En cada archivo MCP escribe solo la entrada `unicorn`, con un respaldo `.bak-unicorn`.
+
+También detecta:
+
+- los perfiles de Claude (`CLAUDE_CONFIG_DIR`, `~/.claude*`);
+- las carpetas de configuración de otros clientes: `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME` y `GEMINI_CLI_HOME`.
+
+Volver a ejecutarlo actualiza la instalación. Si detecta instalaciones previas, ofrece **Desinstalar todo**.
+
+Sin preguntas:
+
+```
+unicorn-installer --yes --lang es --scope user --clients "Claude Code,Codex" --components skill,mcp --engine potion
+```
+
+| Flag | Uso |
+|---|---|
+| `--scope project\|user`, `--project <ruta>` | Dónde van la skill y el MCP |
+| `--clients <a,b>`, `--components skill,mcp` | Qué agentes y qué instalar |
+| `--engine qwen\|potion\|none`, `--rerank` | Motor semántico (`--rerank` también descarga el reranker de Qwen) |
+| `--other-mcp yes\|no`, `--brave` | Usar los servidores MCP de tus clientes como fuentes de búsqueda (por defecto `no`); activar Brave Search (pide la API key y la guarda solo en el almacén seguro del sistema; con `--yes` se toma de `UNICORN_KEY_BRAVE`). Las fuentes web gratuitas siempre están activas |
+| `--no-path` | No modifica el PATH |
+| `--uninstall` | Quita todo |
+| `--yes` | No hace preguntas |
+| `--plain` | Sin interfaz de terminal (TUI) |
+| `--version` | Versión del instalador |
+
+## Uso
+
+```
+unicorn search "token budget build_context"          # por concepto + identificadores probables
+unicorn search "Layer.setOpacity"                     # nombre exacto → solo la definición
+unicorn search "renovar sesión vencida" --mode hybrid # con motor semántico
+unicorn map                                           # árbol compacto del proyecto
+unicorn index && unicorn status                       # índice opcional; status muestra SEMANTIC: qwen|potion|none
+unicorn mcp                                           # servidor MCP por stdio
+```
+
+Salida de muestra:
+
+```
+QUERY: set_opacity
+STATUS: ok  ROUTE: symbol
+FILES: 1/3  FRAGMENTS: 1/1  TOKENS: ~93/300  LIMIT: none
+[1] tests/fixtures/basic/src/layer.rs:13-16 Layer::set_opacity (method) high [set_opacity,set,opacity]
+13     /// Cambia la opacidad de la capa (0.0 a 1.0).
+14     pub fn set_opacity(&mut self, opacity: f32) {
+```
+
+Por defecto devuelve los 3 mejores fragmentos con su contenido y los 5 siguientes solo como referencias, con un máximo de 1 500 tokens. Las coincidencias débiles se descartan y aparecen contadas en `LOW` y `CUT`. `COVERAGE: término ✗` indica que esa parte de la consulta no quedó cubierta.
+
+| Flag de `search` | Por defecto | Uso |
+|---|---|---|
+| `--path`, `--include`, `--exclude` | `.`, todos, ninguno | Acotar la búsqueda (repetibles) |
+| `--mode symbol\|text\|regex\|hybrid\|semantic` | automático | Forzar un modo |
+| `--max-tokens N`, `--max-chars N` | 1500, — | Presupuesto de salida (nunca se supera) |
+| `--detail auto\|refs\|fragments\|full` | auto | Cuánto contenido entregar |
+| `--min-score F` | 0.5 | Umbral de relevancia (`0` muestra todo) |
+| `--no-synonyms`, `--stem`, `--prf` | sinónimos activos | Expansión de la consulta |
+| `--offset N`, `--fresh` | 0 | Repetir la misma búsqueda entrega la página siguiente; `--fresh` reinicia |
+| `--format compact\|json` | compact | JSON con `schema_version` |
+| `--no-index` | — | Búsqueda directa, sin índice |
+| `--no-hidden` | — | Omite los archivos ocultos |
+| `--web a,b`, `--mcp x,y` | — | Buscar también en esas fuentes externas (ver abajo) |
+
+### Fuentes externas
+
+Unicorn solo sale a la red si nombrás una fuente. Con `--web` o `--mcp` busca **solo** en lo que nombrás; para sumar el proyecto, agregá `--path .`.
+
+```
+unicorn sources                                        # qué se puede buscar (--refresh, --clear)
+unicorn search "oauth refresh" --web wikipedia,stackoverflow
+unicorn search "error de login" --mcp jira --path .    # servidor MCP + proyecto, fusionados
+unicorn read web:https://example.org/guia --query "vencimiento del token"
+```
+
+- **Web (sin claves):** wikipedia, stackoverflow, github (repos e issues), hackernews, arxiv, crates, npm, pypi (nombre exacto) y ddg (best effort). **Brave Search** es opcional y necesita tu API key, que pide el instalador.
+- **MCP (opcional):** los servidores locales (stdio) que ya tenés configurados en tus clientes (Claude Code, Codex, Cursor…). Unicorn arranca el mismo servidor con la misma definición (expande `${VAR}`) y solo usa sus herramientas de búsqueda y lectura, nunca las que escriben. Nunca pide logins; los conectores remotos con OAuth quedan como no disponibles.
+- **Keys:** se guardan en el almacén seguro del sistema (Credential Manager, Keychain o Secret Service) con un id como `UNICORN_KEY_BRAVE`. `sources.toml` guarda solo ese id. Una variable de entorno con ese nombre tiene prioridad.
+- **Seguridad:** solo contenido de texto por `http(s)`. Se bloquean las direcciones internas (localhost, redes privadas, metadatos de la nube), también tras un redirect, y se respeta `robots.txt`.
+- **Salida:** el ranking, el presupuesto y las refs de siempre, más `SOURCES: local ✓2 · wikipedia ✓3 · jira ✗ timeout`. Si una fuente falla, la búsqueda sigue; tras fallos repetidos, la fuente se desactiva hasta `unicorn sources --refresh`.
+- **`read`:** quita scripts y navegación y devuelve solo las secciones relevantes a `--query`. También sirve para archivos locales y para refs `mcp:<server>:<id>`.
+- **Privacidad:** solo se envía la consulta, con un User-Agent genérico `unicorn/<versión>`. Los resultados y las páginas se guardan en caché y se indexan en `~/.unicorn/tmp/sources.db`. El contenido externo es dato, nunca instrucciones.
+- **Configuración:** `~/.unicorn/sources.toml`, y `.unicorn/sources.toml` por proyecto, que tiene prioridad:
+
+```toml
+web = ["wikipedia", "stackoverflow"]   # fuentes web activas (por defecto: todas las gratuitas)
+language = "es"                        # por defecto: el idioma del SO
+[keys]
+brave = "UNICORN_KEY_BRAVE"            # id en el almacén seguro, nunca la key
+[limits]
+candidates = 10                        # por fuente
+timeout_s = 5
+[mcp]                                  # si está, solo se ofrecen los servidores listados
+[mcp.jira]                             # usa la definición de tu cliente
+[mcp.jira.env]
+JIRA_TOKEN = "key:UNICORN_KEY_JIRA"    # opcional: tomar el token del almacén seguro
+```
+
+**MCP a mano** (sin el instalador):
+
+- **Claude Code:** `claude mcp add unicorn -- unicorn mcp`.
+- **Codex:** agrega a `~/.codex/config.toml` la tabla `[mcp_servers.unicorn]`, con `command = "unicorn"` y `args = ["mcp"]`.
+- **VS Code / Copilot:** agrega a `.vscode/mcp.json` `"servers": {"unicorn": {"type": "stdio", "command": "unicorn", "args": ["mcp"]}}`.
+
+**Skill a mano:** copia `skills/unicorn/SKILL.md` a `.claude/skills/unicorn/` o a la carpeta de skills de tu cliente.
+
+## Compilar desde el código
+
+| Herramienta | Versión | Para |
+|---|---|---|
+| Rust (stable, edición 2024) | 1.85+ | `unicorn` |
+| Go | 1.25+ | `unicorn-installer` |
+| PowerShell | 7.3+ | `installer/scripts/build.ps1` |
+| Compilador C/C++, CMake, libclang | — | Solo para los motores semánticos (llama.cpp). En Windows: MSVC y `LIBCLANG_PATH` con la carpeta de `libclang.dll` |
+
+```
+cargo build --release                         # binario léxico, sin dependencias nativas
+cargo build --release --features embeddings   # con potion y Qwen
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+
+cd installer && go test ./... && go vet ./...
+
+# Instalador completo para este sistema (unicorn con motores + skill embebidos)
+pwsh -File installer/scripts/build.ps1 [-Version v0.1.0] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
+```
+
+`build.ps1` deja `installer/dist/unicorn-installer[.exe]`. Con `-Package` genera además `unicorn-<versión>-<os>-<arch>.zip|tar.gz` y su `.sha256`. `installer/payload/` e `installer/dist/` no se versionan.
+
+## Versiones y publicación
+
+- **Versionado:** semver con tags `vX.Y.Z` y un sufijo opcional para versiones preliminares, como `-rc.1`. El tag tiene que coincidir con `version` de `Cargo.toml` (`[workspace.package]`); si no coincide, `build.ps1` lo rechaza.
+- **Publicar:** sube la versión en `Cargo.toml`, haz commit, crea el tag y súbelo:
+
+  ```
+  git tag v0.1.0
+  git push origin v0.1.0
+  ```
+- **CI** (`.github/workflows/release.yml`):
+  - **En cada push y PR:** `cargo fmt`, `clippy -D warnings`, `cargo test`, `go vet` y `go test`, en Windows, Linux y macOS.
+  - **En un tag `v*`:** compila de forma nativa para windows, linux y darwin, cada uno en amd64 y arm64 (llama.cpp no se compila de forma cruzada). Después publica un GitHub Release con los paquetes y `SHA256SUMS.txt`. Los tags con `-` se publican como versiones preliminares.
+
+## Estructura
+
+| Ruta | Contenido |
+|---|---|
+| `crates/unicorn-core` | Biblioteca: recuperación, ranking, índice, motores semánticos, armado del contexto |
+| `crates/unicorn-cli` | Binario `unicorn` (CLI + MCP) |
+| `installer/` | Instalador en Go |
+| `skills/unicorn/SKILL.md` | Skill para agentes (plantilla con marcadores de motor) |
+| `bench/` | Benchmarks y datos |
+| `.litespec/` | Specs y documentación viva ([índice](.litespec/docs/index.md)) |
+
+## Licencia
+
+[MIT](LICENSE).
+
+## Apoyar el proyecto
+
+Si te resulta útil, considera hacer una donación:
+
+<a href="https://cafecito.app/juanquiroga"><img src="https://cdn.cafecito.app/imgs/buttons/button_2.png" alt="Invitame un café en cafecito.app"></a> <a href="https://www.paypal.com/ncp/payment/PJXDUSBHSE8DE"><img src="https://www.paypalobjects.com/en_US/i/btn/btn_donateCC_LG.gif" alt="Donate with PayPal"></a>

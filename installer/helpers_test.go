@@ -1,0 +1,82 @@
+package main
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/zalando/go-keyring"
+)
+
+// fakePath registra las carpetas agregadas sin tocar el PATH real.
+type fakePath struct{ dirs []string }
+
+func (fake *fakePath) Add(dir string) (string, bool, error) {
+	for _, existing := range fake.dirs {
+		if existing == dir {
+			return "fake", false, nil
+		}
+	}
+	fake.dirs = append(fake.dirs, dir)
+	return "fake", true, nil
+}
+
+func (fake *fakePath) Remove(dir string) (string, bool, error) {
+	before := len(fake.dirs)
+	fake.dirs = slices.DeleteFunc(fake.dirs, func(existing string) bool { return existing == dir })
+	return "fake", len(fake.dirs) != before, nil
+}
+
+// recordingUI guarda los mensajes y responde las confirmaciones con "sí".
+type recordingUI struct{ messages []string }
+
+var _ UI = (*recordingUI)(nil)
+
+func (ui *recordingUI) Lang() language                     { return spanish }
+func (ui *recordingUI) Info(message string)                { ui.messages = append(ui.messages, message) }
+func (ui *recordingUI) Warn(message string)                { ui.messages = append(ui.messages, message) }
+func (ui *recordingUI) Confirm(string, bool) (bool, error) { return true, nil }
+func (ui *recordingUI) Progress(string, int64, int64)      {}
+
+func (ui *recordingUI) contains(part string) bool {
+	for _, message := range ui.messages {
+		if strings.Contains(message, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// testEnvironment crea un entorno con home y userHome temporales y un payload falso.
+func testEnvironment(t *testing.T) (environment, *fakePath) {
+	t.Helper()
+	keyring.MockInit() // almacén vacío para cada test
+	paths := &fakePath{}
+	return environment{
+		home:     t.TempDir(),
+		userHome: t.TempDir(),
+		payload: fstest.MapFS{
+			binaryName():      {Data: []byte("binario falso")},
+			skillTemplateName: {Data: []byte(fakeSkillTemplate)},
+		},
+		path:   paths,
+		getenv: func(string) string { return "" },
+		models: func(Plan, string, UI) error { return nil },
+	}, paths
+}
+
+// fakeSkillTemplate es una plantilla mínima con líneas por motor.
+const fakeSkillTemplate = `# unicorn
+- lexical <!-- engine: none -->
+- potion <!-- engine: potion -->
+- qwen <!-- engine: qwen -->
+`
+
+// TestMain reemplaza el almacén seguro por uno en memoria: los tests nunca
+// tocan el real.
+func TestMain(m *testing.M) {
+	keyring.MockInit()
+	os.Exit(m.Run())
+}

@@ -1,0 +1,90 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+)
+
+const (
+	kindSkill = "skill"
+	kindMCP   = "mcp"
+	// kindSources es <home>/sources.toml; no es de ningún cliente.
+	kindSources = "sources"
+	// kindKey es una key del almacén seguro: File es su id (nunca su valor).
+	kindKey = "key"
+)
+
+// installation es un archivo que el instalador escribió: la skill o la entrada
+// MCP de un cliente. File es la clave del registro.
+type installation struct {
+	Scope       Scope     `json:"scope"`
+	Root        string    `json:"root"` // el proyecto, o el home del usuario
+	Client      string    `json:"client"`
+	Kind        string    `json:"kind"`
+	File        string    `json:"file"`
+	InstalledAt time.Time `json:"installed_at"`
+}
+
+func registryPath(home string) string { return filepath.Join(home, "installations.json") }
+
+// stillInstalled dice si el archivo existe y todavía contiene unicorn, o si la
+// key sigue en el almacén.
+func (entry installation) stillInstalled() bool {
+	switch entry.Kind {
+	case kindMCP:
+		spec, ok := mcpSpecs[entry.Client]
+		data, err := os.ReadFile(entry.File)
+		return ok && err == nil && spec.contains(data)
+	case kindKey:
+		return keyStored(entry.File)
+	}
+	return fileExists(entry.File)
+}
+
+// readRegistry lee <home>/installations.json y descarta las entradas cuyo
+// archivo ya no existe o ya no contiene unicorn.
+func readRegistry(home string) ([]installation, error) {
+	data, err := os.ReadFile(registryPath(home))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var entries []installation
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(entries, func(entry installation) bool { return !entry.stillInstalled() }), nil
+}
+
+// recordInstallation agrega o actualiza (por File) la entrada del archivo que
+// el instalador acaba de escribir.
+func recordInstallation(env environment, plan Plan, client, kind, file string) error {
+	entry := installation{Scope: plan.Scope, Root: plan.Project, Client: client, Kind: kind, File: file, InstalledAt: time.Now().UTC()}
+	if plan.Scope == scopeUser || kind == kindSources || kind == kindKey { // sources.toml y las keys son globales
+		entry.Scope, entry.Root = scopeUser, env.userHome
+	}
+	entries, err := readRegistry(env.home)
+	if err != nil {
+		return err
+	}
+	if i := slices.IndexFunc(entries, func(old installation) bool { return old.File == file }); i >= 0 {
+		entries[i] = entry
+	} else {
+		entries = append(entries, entry)
+	}
+	data, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(registryPath(env.home), 0o644, func(out *os.File) error {
+		_, err := out.Write(append(data, '\n'))
+		return err
+	})
+}

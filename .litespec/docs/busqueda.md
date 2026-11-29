@@ -1,0 +1,41 @@
+# Búsqueda y ranking
+
+- **Ruteo** (`query.rs`):
+  - `symbol`: de 1 a 3 identificadores; devuelve solo la definición;
+  - `mixed`: un identificador exacto más palabras; devuelve las definiciones con contenido y el resto como refs;
+  - `text`: cualquier otra consulta.
+- **Fragmentos:**
+  - Rust, C# y Dart: con tree-sitter (`syntax.rs`), el fragmento es la definición más interna, con su símbolo cualificado;
+  - Markdown: por encabezados;
+  - el resto: por ventanas de líneas.
+- **Scoring:**
+  - BM25F por campos, con pesos name 3, signature 2, doc 1.5, body 1 y path 0.5;
+  - suma la cobertura IDF de los términos de la consulta;
+  - penaliza los tests (×0.6) y el ruido (×0.5);
+  - corta según la distancia al primero (`LOW`/`CUT`);
+  - la línea `COVERAGE` muestra qué términos no se cubrieron.
+- **Grafo:**
+  - `related.rs` combina por RRF el PageRank personalizado (`graph.rs`) con el ranking léxico (K 60, peso del grafo 0.3);
+  - `family.rs` agrupa los fragmentos hermanos (Start, Update, Get, Stop…) en líneas `FAMILY`;
+  - `mmr.rs` diversifica los resultados (λ 0.7).
+- **Expansión** (`expand.rs`):
+  - sinónimos (`synonyms.rs`): activos por defecto; `--no-synonyms` los apaga;
+  - `--stem` (inglés y español) y `--prf`: opcionales, porque en la medición no mejoraron.
+- **Varias fuentes** (`sources/`, ver [fuentes.md](fuentes.md)):
+  - cada resultado tiene un `Origin` y una ref canónica;
+  - lo externo se puntúa con BM25F sobre título y descripción;
+  - las listas de cada fuente, y los documentos ya indexados, se fusionan por RRF con dedup por ref;
+  - con una sola fuente local, el flujo es el de siempre.
+- **Índice** (`index/`):
+  - opcional, en `.unicorn/index.db` (SQLite, esquema v3);
+  - FTS5 trigram preselecciona los archivos;
+  - incremental: solo reindexa los archivos que cambiaron;
+  - los archivos desactualizados se leen del disco;
+  - `UNICORN_INDEX_DIR` cambia su ubicación.
+- **Memoria de búsqueda** (`memory.rs`, `memory.db` junto al índice o en `~/.unicorn/tmp/` sin índice, nunca en el proyecto; dura 30 min; la clave incluye el cwd absoluto):
+  - repetir exactamente la misma búsqueda entrega los resultados siguientes;
+  - cambiar cualquier parámetro empieza de nuevo;
+  - `--offset N` salta los primeros N; `--fresh` reinicia;
+  - `UNICORN_SESSION` separa la memoria de agentes en paralelo.
+
+Detalle: pasos [02](../archived/2611282000-unicorn-mvp/02-recuperacion-directa.md), [07](../archived/2611282000-unicorn-mvp/07-tree-sitter.md), [07b](../archived/2611282000-unicorn-mvp/07b-descarte.md), [08](../archived/2611282000-unicorn-mvp/08-ruteo-bm25f-cobertura.md), [09](../archived/2611282000-unicorn-mvp/09-grafo-familias-mmr.md), [10](../archived/2611282000-unicorn-mvp/10-expansion-consulta.md), [12](../archived/2611282000-unicorn-mvp/12-indice-sqlite.md) y [14](../archived/2611282000-unicorn-mvp/14-memoria-offset.md).

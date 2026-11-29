@@ -1,0 +1,13 @@
+[package]
+name = "fake-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Servidor MCP falso por stdio, solo para las pruebas de las fuentes MCP"
+
+[dependencies]
+anyhow.workspace = true
+rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-io"] }
+serde_json.workspace = true
+tokio = { version = "1.54.1", default-features = false, features = ["rt"] }

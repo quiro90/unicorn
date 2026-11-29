@@ -1,0 +1,27 @@
+{
+  "type": "search",
+  "query": { "original": "rust async", "show_strict_warning": false },
+  "web": {
+    "type": "search",
+    "results": [
+      {
+        "title": "Asynchronous Programming in <strong>Rust</strong>",
+        "url": "https://rust-lang.github.io/async-book/",
+        "is_source_local": false,
+        "description": "Learn <strong>async</strong> &amp; await in <strong>Rust</strong>.",
+        "language": "en",
+        "family_friendly": true
+      },
+      {
+        "title": "Tokio tutorial",
+        "url": "https://tokio.rs/tokio/tutorial",
+        "description": "Get started with the Tokio runtime.",
+        "extra_snippets": ["Tokio is an asynchronous runtime."]
+      },
+      {
+        "title": "Result sin url",
+        "description": "Los resultados que no se pueden leer se saltan."
+      }
+    ]
+  }
+}

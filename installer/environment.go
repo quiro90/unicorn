@@ -1,0 +1,72 @@
+package main
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+// environment reúne lo que el instalador toma del sistema, para poder
+// reemplazarlo en los tests.
+type environment struct {
+	home     string // ~/.unicorn, o UNICORN_HOME
+	userHome string // home del usuario
+	payload  fs.FS  // contiene unicorn[.exe] y la plantilla de la skill
+	path     PathManager
+	getenv   func(string) string // os.Getenv; los tests lo reemplazan
+	// models descarga los modelos del motor; en los tests se reemplaza para no usar la red.
+	models func(plan Plan, home string, ui UI) error
+}
+
+func defaultEnvironment() (environment, error) {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return environment{}, fmt.Errorf("no se encontró el home del usuario: %w", err)
+	}
+	home := os.Getenv("UNICORN_HOME") // solo para tests
+	if home == "" {
+		home = filepath.Join(userHome, ".unicorn")
+	}
+	return environment{home: home, userHome: userHome, payload: payloadRoot(), path: newPathManager(userHome), getenv: os.Getenv, models: installModels}, nil
+}
+
+// binDir es la carpeta del binario dentro de home.
+func binDir(home string) string { return filepath.Join(home, "bin") }
+
+// ensureLayout crea <home>/{bin,models,tmp}.
+func ensureLayout(home string) error {
+	for _, name := range []string{"bin", "models", "tmp"} {
+		if err := os.MkdirAll(filepath.Join(home, name), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeAtomic escribe path a través de un archivo temporal en la misma carpeta
+// y lo renombra al terminar, de modo que nunca queda un archivo a medias.
+func writeAtomic(path string, perm os.FileMode, write func(*os.File) error) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".unicorn-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no hace nada si el rename tuvo éxito
+	if err := write(tmp); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}

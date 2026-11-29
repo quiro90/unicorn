@@ -1,0 +1,42 @@
+[package]
+name = "unicorn-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["web"]
+# Red de las fuentes externas (HTTP + deteccion de idioma); sin el, nada sale a la red.
+web = ["dep:ureq", "dep:sys-locale", "dep:quick-xml", "dep:scraper"]
+# Solo para pruebas: `Client::new` deja pasar 127.0.0.1. Nunca se activa en una compilación normal.
+test-loopback = []
+embeddings = ["dep:llama-cpp-2", "dep:model2vec-rs", "dep:tokenizers"]
+
+[dependencies]
+anyhow.workspace = true
+llama-cpp-2 = { version = "0.1.161", default-features = false, optional = true }
+# Solo activa el regex puro Rust del tokenizador: sin esaxx (su CRT estatico choca con llama.cpp) ni onig.
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
+model2vec-rs = { version = "0.2", default-features = false, features = ["local-only"], optional = true }
+toml = "0.9"
+# Cliente MCP de las fuentes externas: stdio con proceso hijo, en un runtime local a cada llamada.
+rmcp = { version = "3.12.0", default-features = false, features = ["client", "transport-child-process"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "process"] }
+ignore = "0.4.35"
+rayon = "1.12.0"
+regex = "1.13.2"
+rust-stemmers = "1.2.0"
+rusqlite = { version = "0.43.0", features = ["bundled", "fallible_uint"] }
+serde.workspace = true
+serde_json.workspace = true
+tree-sitter = "0.27.2"
+tree-sitter-c-sharp = "0.24.0"
+tree-sitter-dart = "0.3.0"
+tree-sitter-rust = "0.24.2"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"], optional = true }
+sys-locale = { version = "0.3.2", optional = true }
+quick-xml = { version = "0.42.0", optional = true }
+scraper = { version = "0.29.0", optional = true }
+keyring = "4.2.0"
+keyring-core = "1"

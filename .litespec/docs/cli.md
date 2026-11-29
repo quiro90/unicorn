@@ -1,0 +1,43 @@
+# CLI
+
+- **Crates:** `crates/unicorn-core` (biblioteca) y `crates/unicorn-cli` (binario `unicorn`).
+- **Comandos:** `search`, `read`, `sources`, `map`, `index`, `status`, `eval` y `mcp`.
+- **Fuentes externas** (detalle en [fuentes.md](fuentes.md)):
+  - `search --web a,b --mcp x` busca solo lo nombrado y `--path` suma lo local;
+  - `read <archivo|url|web:url|mcp:server:id> [--query]` devuelve las secciones relevantes con la cabecera `SOURCE`/`URL`/`DATA`;
+  - `sources [--refresh] [--clear]` lista las activas y las desactivadas;
+  - `status` suma la línea `SOURCES: web n · mcp m (k disabled)`;
+  - en el MCP, `search` agrega `web`/`mcp` (enum de las activas) y existe la herramienta `read`, pero solo si hay fuentes activas.
+  - El armado del registro está en `crates/unicorn-cli/src/catalog.rs`.
+- **Documentación de uso:** para personas, `README.md`; para agentes, `skills/unicorn/SKILL.md` (≈24 líneas, en inglés para gastar menos tokens).
+- **Defaults de `search`:**
+  - 1500 tokens, 8 fragmentos y 6 archivos;
+  - `--min-score 0.5`;
+  - `detail auto`: los 3 primeros fragmentos con contenido y el resto como refs;
+  - sinónimos activos.
+- **Presupuesto:** en caracteres, el mínimo entre max_tokens·4 y max_chars. Se mide sobre el render completo, con la cabecera incluida. Los tokens se estiman como caracteres/4.
+- **Precedencia de estado:** `empty` > `low_confidence` > `truncated` > `ok`.
+- **Salida compact:**
+  - línea por fragmento: `[n] path:a-b Symbol (kind) high|medium [términos]`;
+  - cabeceras: `ROUTE`, `COVERAGE`, `LOW`/`CUT`, `EXPANDED`, `FAMILY`, `OFFSET` y `SEMANTIC`.
+- **Salida JSON:** es contrato público. Lleva `schema_version` (2), `fragments` (lista, cada uno con `origin`: `local|web|mcp`) y `fragments_count`.
+- **Tests:** la variable oculta `UNICORN_HOME` redirige `~/.unicorn` (tmp y `sources.toml`); ningún test toca el estado real.
+- **Rutas:** relativas al directorio actual (absolutas fuera de él), con `/` como separador.
+- **Exclusiones fijas** (ningún flag las desactiva):
+  - `.git/`, `.unicorn/` y `.env*`;
+  - claves y certificados;
+  - binarios (byte NUL);
+  - archivos de más de 1 MB.
+- **Filtros:** `--include` y `--exclude` se aplican después de recorrer el árbol, así no anulan `.gitignore` ni las exclusiones fijas.
+- **`status`:** funciona sin índice y muestra `INDEX` y `SEMANTIC: qwen|potion|none`. La skill le pide a la IA consultarlo una vez.
+- **MCP** (`crates/unicorn-cli/src/mcp.rs`): `unicorn mcp` es un servidor stdio hecho con `rmcp` 3.12.
+  - Expone `search`, `map`, `status` e `index`.
+  - Los parámetros JSON se convierten en argv de la CLI y se parsean con clap. Así los defaults y la salida son idénticos a la CLI; `run(Cli)` es el código compartido.
+  - El enum de `mode` y las descripciones se calculan al arrancar con `semantic_status()`. Sin motor, no se mencionan semantic, hybrid, potion ni qwen; con motor, solo se nombra el activo.
+  - Sin `UNICORN_SESSION`, cada proceso usa la sesión `mcp-<pid>-<ts>`.
+  - Los errores salen como `isError`.
+  - Suma +17 % al binario.
+  - Probado en Claude Code; Codex y Copilot sin probar.
+- **Estado sin índice:** `memory.db` y `semantic.db` van a `~/.unicorn/tmp/` (`index::temp_state_dir`), nunca al proyecto.
+
+Detalle: pasos [01](../archived/2611282000-unicorn-mvp/01-contrato-cli.md), [03](../archived/2611282000-unicorn-mvp/03-map-y-cierre-fase1.md), [04](../archived/2611282000-unicorn-mvp/04-skill.md), [05](../archived/2611282000-unicorn-mvp/05-ahorro-tokens.md) y [13](../archived/2611282000-unicorn-mvp/13-cierre-fase3.md); MCP en [unicorn-mcp](../archived/2611282049-unicorn-mcp/spec.md).

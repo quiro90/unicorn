@@ -1,0 +1,1 @@
+{"total_count":1,"incomplete_results":false,"items":[{"id":9,"number":77,"title":"Runtime panics on shutdown","html_url":"https://github.com/tokio-rs/tokio/issues/77","repository_url":"https://api.github.com/repos/tokio-rs/tokio","state":"open","body":"Steps to reproduce:\r\n\r\n1. spawn a task\r\n2. drop the **runtime**"}]}

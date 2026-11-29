@@ -1,0 +1,105 @@
+# Benchmarks de Unicorn
+
+Registro de las pruebas de Unicorn frente a la búsqueda nativa de los asistentes de código. La primera corrida es con Claude Code. La idea es repetir las mismas tareas con Codex, GitHub Copilot u opencode y agregar sus filas a los mismos archivos de datos.
+
+| Archivo | Contenido |
+|---|---|
+| [`results/agentes.csv`](results/agentes.csv) | Una fila por agente: herramienta, modelo, variante, motor, tarea, calidad, contexto, llamadas, tiempo y costo estimado. |
+| [`results/eval-lexico.csv`](results/eval-lexico.csv) | Métricas de recuperación de `unicorn eval` (sin agentes). |
+| [`prompt-agente.md`](prompt-agente.md) | Prompt exacto que recibe cada agente. |
+| [`fixtures-basic.json`](fixtures-basic.json) | Consultas de `eval` sobre el fixture público `tests/fixtures/basic`. |
+
+## Qué se quiere saber
+
+¿Un agente que usa Unicorn resuelve las mismas tareas que uno que busca con las herramientas nativas (Grep/Glob/Read), con la misma calidad y con menos contexto consumido? ¿Y cuánto cambia según el motor semántico?
+
+## Corpus y tareas
+
+- **Corpus:** puchiapp, un repo privado (monorepo con app Flutter y microservicios .NET). Tiene 2259 archivos y 6298 fragmentos indexados; el índice ocupa 48.3 MB y se construye en 1.9 s.
+- **Tareas de flujo multiarchivo** (son las que más cuestan a un agente):
+  - **T5:** login, de la pantalla a la sesión, más la limitación de intentos en el backend.
+  - **T6:** compartir la ubicación (inicio, actualización, consulta y fin).
+  - **T7:** notificaciones push (publicación, registro de dispositivos y limpieza de suscripciones muertas).
+- Cada tarea tiene una respuesta verificada a mano. Las preguntas y las respuestas están en `bench/*.local.*`, fuera de git, porque describen código privado.
+- Las tareas por nombre y por concepto (T1–T4) y la de orientación (T8) se midieron en una ronda anterior. Su regresión la cubre `eval`.
+
+## Cómo se lanzó (Claude Code, 2026-11-28)
+
+- **Agentes:** subagentes `general-purpose` con modelo **Sonnet**, uno por tarea y variante, con una sola corrida cada uno. El agente principal (Opus) solo los lanza y califica las respuestas.
+- **Variantes:**
+  - **A, Grep/Read:** solo las herramientas nativas.
+  - **C, Explore:** delega la búsqueda al subagente explorador de Claude Code.
+  - **B, Unicorn:** solo la CLI `unicorn`, más Read limitado a los rangos que devuelve Unicorn. La guía de uso de la skill va dentro del prompt.
+- **Motores de B:** una instalación por motor, cada una con su `config.toml`.
+  - `semantic = "none"`: léxico.
+  - `semantic = "potion"`: potion-code-16M-v2.
+  - `semantic = "qwen"`: Qwen3-Embedding-0.6B Q8_0, sin reranker.
+- **Envoltorio por tarea:** fija el índice ya construido, un `UNICORN_SESSION` distinto por agente y un corte de 120 s por llamada.
+- **Orden:** las rondas léxica y potion corrieron en paralelo. Qwen corrió de forma secuencial (usa la CPU) y con la caché semántica vacía.
+- **Prohibido en todas las variantes:** leer `.claude/`, `.agents/` y `.env*`.
+- **Máquina:** Windows 11, solo CPU.
+- **Referencias:** A, C y la versión anterior de B vienen de la ronda anterior (misma fecha, paso 07c del plan) y no se repitieron, porque no dependen de Unicorn.
+
+### Métricas
+
+- **Calidad:** correcta, parcial o incorrecta, contra la respuesta verificada.
+- **Contexto final:** tokens del subagente al terminar (`subagent_tokens`).
+- **Llamadas:** herramientas usadas por el subagente.
+- **Costo estimado:** suma del contexto reenviado en cada turno, aproximada como (llamadas + 1) · (base + final) / 2.
+  - La base es 54k, el contexto mínimo observado.
+  - En C la base es 38k y se suman 110k por los turnos extra del agente principal.
+  - Es una estimación para comparar variantes, no una factura.
+- **Pared:** tiempo total del agente.
+- **Fragmentos repetidos:** encabezados `path:a-b` que el agente recibió más de una vez.
+
+## Resultados
+
+Tareas T5–T7, sumadas:
+
+| Variante | T5 login | T6 ubicación | T7 push | Costo | vs A | Pared por tarea |
+|---|---|---|---|---|---|---|
+| A Grep/Read | ✓ | ✓ | ✓ | 2263k | 100 % | — |
+| C Explore | ✓ | ✓ | ✓ (leyó un `.env`) | 1273k | 56 % | — |
+| B Unicorn, versión anterior | ✓ | parcial | parcial | 1058k | 47 % | — |
+| **B Unicorn léxico** | ✓ | ✓ | ✓ | **1285k** | **57 %** | 19–26 s |
+| B Unicorn potion | parcial (sin el lado Flutter) | ✓ | ✓ | 1087k | 48 % | 20–27 s |
+| **B Unicorn Qwen** | ✓ (la más completa) | ✓ | ✓ | **1265k** | **56 %** | 33–55 s |
+
+- **Qwen:** 7 búsquedas `hybrid` de 11.9–14.8 s cada una. Ninguna agotó el tope semántico ni el corte de 120 s. Las búsquedas por símbolo tardaron 0.13–0.19 s.
+- **Fragmentos repetidos:** 0–1 por agente, salvo potion en T5 (3) y léxico en T6 (4).
+
+### Conclusiones
+
+- Con el motor léxico o con Qwen, Unicorn resuelve las tres tareas de flujo con poco más de la mitad del costo de Grep/Read.
+- Iguala el costo de delegar a Explore sin leer archivos sensibles. Además deja el contexto del agente principal mucho más limpio que Grep/Read (unos +10–15k frente a +24k).
+- Los parciales de la versión anterior desaparecen gracias al ruteo, a las familias de archivos y a la expansión de consultas.
+- **Qwen** da las respuestas más completas, pero tarda el doble de tiempo y necesita un PC más potente.
+- **Potion** es la más barata y rápida, pero en estas tareas no superó al léxico.
+- Con una sola corrida por tarea, las diferencias de ±10 % son ruido.
+
+### Recuperación sin agentes (`unicorn eval`, léxico)
+
+| Corrida | R@10 | MRR | nDCG@10 | Tokens | p50 |
+|---|---|---|---|---|---|
+| Sin expansión | 0.75 | 0.55 | 0.60 | 480 | 306 ms |
+| `--stem --synonyms --prf` | 0.60 | 0.57 | 0.57 | 836 | 992 ms |
+| `--stem` | 0.70 | 0.57 | 0.59 | 794 | 476 ms |
+| **sinónimos (default)** | **0.80** | 0.56 | **0.61** | 501 | 362 ms |
+| `--prf` | 0.75 | 0.57 | 0.61 | 490 | 533 ms |
+
+Por este resultado, los sinónimos quedaron activos por defecto, y `--stem` y `--prf` son opcionales. Las corridas `eval` con potion y Qwen todavía no se hicieron.
+
+## Cómo agregar una corrida (Codex, GitHub Copilot, opencode…)
+
+1. Compilar Unicorn (`cargo build --release`; con motores semánticos, `--features embeddings`) y crear el índice del corpus: `unicorn index --path <repo>`.
+2. Preparar un envoltorio por tarea con `UNICORN_INDEX_DIR`, un `UNICORN_SESSION` propio y un corte de 120 s.
+3. Lanzar una sesión limpia por tarea y variante con el prompt de [`prompt-agente.md`](prompt-agente.md). Para la variante nativa, usar el mismo prompt cambiando solo la regla de herramientas.
+4. Anotar lo que la herramienta reporte:
+   - tokens: contexto final, o entrada + salida;
+   - número de llamadas;
+   - tiempo de pared;
+   - la sección `METRICS` de la respuesta.
+5. Calificar contra la respuesta verificada y agregar una fila por agente a `results/agentes.csv`, con la columna `herramienta` (`codex`, `copilot`…).
+6. Si la herramienta no expone el contexto por turno, dejar `costo_estimado_k` vacío y comparar con las demás columnas.
+
+Para comparar entre herramientas, conviene correr también su variante nativa (A) en la misma ronda. Así cada herramienta se compara contra sí misma: los números absolutos de tokens no son comparables entre proveedores.

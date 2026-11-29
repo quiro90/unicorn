@@ -1,0 +1,6 @@
+fecha,corpus,corrida,flags,r_at_10,mrr,ndcg_at_10,tokens,p50_ms
+2026-11-28,puchiapp,1 base,--no-synonyms,0.75,0.55,0.60,480,306
+2026-11-28,puchiapp,2 expansion completa,--stem --synonyms --prf,0.60,0.57,0.57,836,992
+2026-11-28,puchiapp,3a stem,--no-synonyms --stem,0.70,0.57,0.59,794,476
+2026-11-28,puchiapp,3b synonyms (default actual),,0.80,0.56,0.61,501,362
+2026-11-28,puchiapp,3c prf,--no-synonyms --prf,0.75,0.57,0.61,490,533

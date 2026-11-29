@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Platform guide</title>
+  <style>.menu { display: flex; } body { margin: 0; }</style>
+  <script>window.analytics = { track: function () { /* SCRIPT_MARKER */ } };</script>
+</head>
+<body>
+  <header><a href="/">SITELOGO</a></header>
+  <nav class="menu">
+    <ul><li><a href="/pricing">MENUPRICING</a></li><li><a href="/careers">MENUCAREERS</a></li></ul>
+  </nav>
+  <div class="layout">
+    <aside>SIDEBARRELATED links you may like</aside>
+    <article>
+      <h1>Platform guide</h1>
+      <p>This guide explains how the platform handles deployments, storage and access for
+      every team that uses the service in production.</p>
+
+      <h2>Deployments</h2>
+      <p>A deployment bundles your build output and rolls it out region by region. Each rollout
+      keeps the previous version warm so that a failed health check reverts traffic in seconds.</p>
+      <ul>
+        <li>Rollouts are canaried at five percent first</li>
+        <li>Health checks run every ten seconds</li>
+      </ul>
+
+      <h2>Authentication</h2>
+      <p>Every request to the API must be authenticated. Clients obtain credentials through the
+      standard flows described below.</p>
+
+      <h3>OAuth tokens</h3>
+      <p>The OAuth token endpoint issues a short lived access token and a refresh token. Send the
+      access token in the Authorization header. When the OAuth token expires, exchange the refresh
+      token for a new one instead of asking the user to sign in again.</p>
+      <pre><code class="language-bash">curl -X POST https://api.example.test/oauth/token \
+  -d grant_type=refresh_token -d refresh_token=$REFRESH</code></pre>
+      <table>
+        <tr><th>Token</th><th>Lifetime</th></tr>
+        <tr><td>access</td><td>one hour</td></tr>
+        <tr><td>refresh</td><td>thirty days</td></tr>
+      </table>
+
+      <h3>API keys</h3>
+      <p>Service accounts use long lived API keys that you can rotate from the dashboard without
+      any downtime for the services that already hold them.</p>
+
+      <!--FILLER-->
+    </article>
+  </div>
+  <form action="/subscribe"><input name="email"><button>NEWSLETTERFORM</button></form>
+  <footer>FOOTERLEGAL copyright notice</footer>
+  <script src="/app.js"></script>
+</body>
+</html>

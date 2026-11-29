@@ -1,0 +1,14 @@
+/target
+.unicorn/
+bench/*.local.*
+.agents/
+.claude/
+.codex/
+installer/payload/*
+!installer/payload/README.md
+installer/dist/
+# binarios y temporales del instalador y de pruebas
+*.exe
+*.part
+*.bak-unicorn
+installer/*.test

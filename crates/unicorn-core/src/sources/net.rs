@@ -1,0 +1,552 @@
+//! Cliente HTTP compartido por las fuentes web y `read`.
+//!
+//! Un único User-Agent, sin cookies, solo GET con la consulta. Cada fuente tiene su propio
+//! limitador (intervalo mínimo y paralelismo), timeouts, tope de bytes y backoff en 429;
+//! se respeta `robots.txt` de cada host (se baja una vez y se cachea) y las respuestas se
+//! guardan en la caché de [`Store`] con su TTL.
+//!
+//! Seguridad (ver `guard`): solo http(s) sin credenciales, ninguna dirección interna (ni en
+//! los redirects, que se siguen a mano) y solo contenido textual.
+use std::collections::HashMap;
+use std::fmt;
+use std::io::Read;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use ureq::http::Uri;
+use ureq::unversioned::transport::DefaultConnector;
+
+use super::config::Limits;
+use super::guard::{self, GuardedResolver};
+use super::robots::Robots;
+use super::store::{Cached, Store};
+
+/// URL del proyecto: el contacto que piden las APIs (Wikimedia) sin datos de la persona.
+pub const REPOSITORY: &str = "https://github.com/quiro90/unicorn";
+
+/// `unicorn/<versión> (+<repositorio>)`.
+pub fn user_agent() -> String {
+    format!("unicorn/{} (+{REPOSITORY})", env!("CARGO_PKG_VERSION"))
+}
+
+/// Fuente de las entradas de `robots.txt` en la caché.
+const ROBOTS: &str = "robots.txt";
+const ROBOTS_TTL: Duration = Duration::from_secs(24 * 3600);
+const ROBOTS_MAX_BYTES: usize = 512 * 1024;
+/// Respuestas que piden esperar y reintentar.
+const RETRY_STATUS: [u16; 2] = [429, 503];
+/// Respuestas que mandan a otra URL con `Location`.
+const REDIRECT_STATUS: [u16; 5] = [301, 302, 303, 307, 308];
+/// Saltos de redirect que se siguen antes de rendirse.
+const MAX_REDIRECTS: usize = 5;
+/// Motivo de un bloqueo por `robots.txt`.
+const ROBOTS_REASON: &str = "robots.txt no lo permite";
+
+/// Fallos de red que las fuentes distinguen (para la salud y el mensaje en `SOURCES`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetError {
+    /// La URL no se descarga: `robots.txt` no lo permite o es una dirección interna.
+    Blocked {
+        url: String,
+        reason: &'static str,
+    },
+    Timeout,
+    /// 429/503 sostenido; `wait` es lo que pidió el servidor (o el backoff calculado).
+    RateLimited {
+        wait: Duration,
+    },
+    Status(u16),
+    Other(String),
+}
+
+impl fmt::Display for NetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Blocked { url, reason } => write!(f, "no se descarga {url}: {reason}"),
+            Self::Timeout => f.write_str("tiempo de espera agotado"),
+            Self::RateLimited { wait } => {
+                write!(
+                    f,
+                    "límite de peticiones excedido (reintentar en {}s)",
+                    wait.as_secs()
+                )
+            }
+            Self::Status(code) => write!(f, "respuesta HTTP {code}"),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for NetError {}
+
+impl From<ureq::Error> for NetError {
+    fn from(e: ureq::Error) -> Self {
+        match e {
+            ureq::Error::Timeout(_) => Self::Timeout,
+            // el resolver con filtro devuelve su bloqueo dentro de un error de E/S
+            ureq::Error::Io(io) => match io.get_ref().and_then(|e| e.downcast_ref::<Self>()) {
+                Some(blocked) => blocked.clone(),
+                None => Self::Other(io.to_string()),
+            },
+            e => Self::Other(e.to_string()),
+        }
+    }
+}
+
+impl From<std::io::Error> for NetError {
+    fn from(e: std::io::Error) -> Self {
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            Self::Timeout
+        } else {
+            Self::Other(e.to_string())
+        }
+    }
+}
+
+/// Reglas de cortesía y de tamaño de una fuente.
+#[derive(Debug, Clone)]
+pub struct Policy {
+    /// Intervalo mínimo entre el inicio de dos peticiones.
+    pub min_interval: Duration,
+    /// Peticiones simultáneas.
+    pub max_parallel: usize,
+    pub connect_timeout: Duration,
+    /// Tiempo total de una petición, cuerpo incluido.
+    pub read_timeout: Duration,
+    /// Bytes máximos del cuerpo; el resto se descarta y se marca `truncated`.
+    pub max_bytes: usize,
+    /// Espera inicial ante 429/503 sin `Retry-After` (se duplica en cada reintento).
+    pub backoff: Duration,
+    /// Si la espera pedida supera esto, se informa `RateLimited` sin esperar.
+    pub max_wait: Duration,
+    pub retries: u32,
+    /// Vigencia de la caché; cero la desactiva.
+    pub cache_ttl: Duration,
+}
+
+impl Policy {
+    /// Política base con los límites de `sources.toml` (5 s y 1 MB por defecto).
+    pub fn new(limits: &Limits) -> Self {
+        Self {
+            min_interval: Duration::ZERO,
+            max_parallel: 4,
+            connect_timeout: Duration::from_secs(3).min(limits.timeout),
+            read_timeout: limits.timeout,
+            max_bytes: limits.page_bytes,
+            backoff: Duration::from_secs(5),
+            max_wait: Duration::from_secs(30),
+            retries: 2,
+            cache_ttl: Duration::from_secs(3600),
+        }
+    }
+}
+
+/// Respuesta de una petición.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub body: Vec<u8>,
+    /// El cuerpo se cortó en `max_bytes`.
+    pub truncated: bool,
+    /// Salió de la caché: no hubo petición.
+    pub cached: bool,
+    /// Tipo MIME declarado (en minúsculas y sin parámetros), si el servidor lo informó.
+    pub content_type: Option<String>,
+}
+
+impl Page {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    /// El servidor declaró HTML (`text/html` o `application/xhtml+xml`).
+    pub fn is_html(&self) -> bool {
+        matches!(
+            self.content_type.as_deref(),
+            Some("text/html" | "application/xhtml+xml")
+        )
+    }
+}
+
+/// Intervalo mínimo y paralelismo máximo de una fuente.
+struct Limiter {
+    min_interval: Duration,
+    max_parallel: usize,
+    state: Mutex<LimiterState>,
+    freed: Condvar,
+}
+
+struct LimiterState {
+    active: usize,
+    /// Instante más temprano para iniciar la próxima petición.
+    next: Instant,
+}
+
+/// Cupo en uso: se libera al soltarlo.
+struct Permit<'a>(&'a Limiter);
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.0.lock().active -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
+impl Limiter {
+    fn new(policy: &Policy) -> Self {
+        Self {
+            min_interval: policy.min_interval,
+            max_parallel: policy.max_parallel.max(1),
+            state: Mutex::new(LimiterState {
+                active: 0,
+                next: Instant::now(),
+            }),
+            freed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, LimiterState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Bloquea hasta que hay cupo y pasó el intervalo mínimo.
+    fn acquire(&self) -> Permit<'_> {
+        let mut state = self.lock();
+        loop {
+            let now = Instant::now();
+            if state.active >= self.max_parallel {
+                state = self.freed.wait(state).unwrap_or_else(|e| e.into_inner());
+            } else if now < state.next {
+                let wait = state.next - now;
+                state = self
+                    .freed
+                    .wait_timeout(state, wait)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            } else {
+                state.active += 1;
+                state.next = now + self.min_interval;
+                return Permit(self);
+            }
+        }
+    }
+
+    /// Nada se pide antes de `wait` (backoff).
+    fn defer(&self, wait: Duration) {
+        let mut state = self.lock();
+        state.next = state.next.max(Instant::now() + wait);
+    }
+}
+
+struct Shared {
+    agent: ureq::Agent,
+    store: Arc<Store>,
+    user_agent: String,
+    limiters: Mutex<HashMap<String, Arc<Limiter>>>,
+}
+
+/// Cliente HTTP; se clona barato y se comparte entre fuentes.
+#[derive(Clone)]
+pub struct Client(Arc<Shared>);
+
+impl Client {
+    /// Cliente que nunca llega a direcciones internas. Con la feature `test-loopback` (solo
+    /// la activan las pruebas de la CLI) deja pasar 127.0.0.1 para hablar con servidores de
+    /// prueba.
+    pub fn new(store: Arc<Store>) -> Self {
+        Self::with_loopback(store, cfg!(feature = "test-loopback"))
+    }
+
+    /// Como [`Client::new`], con el loopback permitido o no de forma explícita. Es la
+    /// excepción de las pruebas: el resto de las direcciones internas sigue bloqueado.
+    pub fn with_loopback(store: Arc<Store>, allow_loopback: bool) -> Self {
+        let user_agent = user_agent();
+        let config = ureq::Agent::config_builder()
+            .user_agent(&user_agent)
+            .http_status_as_error(false)
+            // los redirects se siguen a mano, verificando cada salto
+            .max_redirects(0)
+            // un proxy resolvería su propio host y no el destino: se ignora el del entorno
+            .proxy(None)
+            .build();
+        let resolver = GuardedResolver::new(allow_loopback);
+        let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), resolver);
+        Self(Arc::new(Shared {
+            agent,
+            store,
+            user_agent,
+            limiters: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    /// User-Agent que envía este cliente.
+    pub fn user_agent(&self) -> &str {
+        &self.0.user_agent
+    }
+
+    /// Cliente de la fuente `name`. Pedir el mismo nombre otra vez comparte su limitador.
+    pub fn source(&self, name: &str, policy: Policy) -> SourceClient {
+        let limiter = self
+            .0
+            .limiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(name.to_owned())
+            .or_insert_with(|| Arc::new(Limiter::new(&policy)))
+            .clone();
+        SourceClient {
+            client: self.clone(),
+            name: name.to_owned(),
+            policy,
+            limiter,
+            auth: None,
+        }
+    }
+}
+
+/// Cliente HTTP de una fuente, con su política y su limitador.
+pub struct SourceClient {
+    client: Client,
+    name: String,
+    policy: Policy,
+    limiter: Arc<Limiter>,
+    /// Cabecera de autenticación (nombre y valor): solo vive en memoria, nunca entra en la
+    /// URL ni, por lo tanto, en la clave de la caché.
+    auth: Option<(&'static str, String)>,
+}
+
+/// Respuesta cruda de una petición, antes de decidir qué hacer con su estado.
+struct Raw {
+    status: u16,
+    retry_after: Option<Duration>,
+    page: Page,
+}
+
+impl SourceClient {
+    /// Autentica las peticiones de esta fuente con la cabecera `name: value`. Solo se envía
+    /// al origen pedido: ni a los redirects ni a `robots.txt`.
+    pub fn with_auth(mut self, name: &'static str, value: &str) -> Self {
+        self.auth = Some((name, value.to_owned()));
+        self
+    }
+
+    /// GET de `url`: caché, `robots.txt`, limitador y backoff. Los fallos de red son
+    /// [`NetError`] (recuperables con `downcast_ref`).
+    pub fn get(&self, url: &str) -> Result<Page> {
+        let shared = &self.client.0;
+        let caching = !self.policy.cache_ttl.is_zero();
+        if caching && let Some(hit) = shared.store.cache_get(&self.name, url)? {
+            return Ok(Page {
+                body: hit.body,
+                truncated: hit.truncated,
+                cached: true,
+                content_type: hit.content_type,
+            });
+        }
+        self.ensure_allowed(&parse_url(url)?)?;
+
+        let page = self.request(url, self.policy.max_bytes)?;
+        if caching {
+            let value = Cached {
+                body: page.body.clone(),
+                truncated: page.truncated,
+                content_type: page.content_type.clone(),
+            };
+            shared
+                .store
+                .cache_put(&self.name, url, &value, self.policy.cache_ttl)?;
+        }
+        Ok(page)
+    }
+
+    /// Falla con [`NetError::Blocked`] si el `robots.txt` del origen de `uri` no la permite.
+    fn ensure_allowed(&self, uri: &Uri) -> Result<()> {
+        let origin = origin_of(uri)?;
+        let path = uri.path_and_query().map_or("/", |p| p.as_str());
+        if self.robots(&origin)?.allows(path) {
+            return Ok(());
+        }
+        Err(NetError::Blocked {
+            url: uri.to_string(),
+            reason: ROBOTS_REASON,
+        }
+        .into())
+    }
+
+    /// Pide a esta fuente que no haga peticiones durante `wait` (campo `backoff` de Stack
+    /// Exchange, por ejemplo).
+    pub fn defer(&self, wait: Duration) {
+        self.limiter.defer(wait);
+    }
+
+    /// `robots.txt` del origen: de la caché o recién bajado.
+    fn robots(&self, origin: &str) -> Result<Robots> {
+        let store = &self.client.0.store;
+        let text = match store.cache_get(ROBOTS, origin)? {
+            Some(hit) => String::from_utf8_lossy(&hit.body).into_owned(),
+            None => {
+                let text = self.fetch_robots(origin)?;
+                let value = Cached {
+                    body: text.clone().into_bytes(),
+                    truncated: false,
+                    content_type: None,
+                };
+                store.cache_put(ROBOTS, origin, &value, ROBOTS_TTL)?;
+                text
+            }
+        };
+        Ok(Robots::parse(&text, "unicorn"))
+    }
+
+    /// Texto de `robots.txt`; sin archivo (4xx) no hay restricciones. Si no se puede
+    /// comprobar (red o 5xx), la descarga se rechaza.
+    fn fetch_robots(&self, origin: &str) -> Result<String> {
+        let url = format!("{origin}/robots.txt");
+        match self.send(&url, ROBOTS_MAX_BYTES, false) {
+            Ok(raw) if raw.status < 300 => Ok(raw.page.text()),
+            Ok(raw) if raw.status < 500 => Ok(String::new()),
+            Ok(raw) => Err(NetError::Other(format!(
+                "no se pudo comprobar {url}: HTTP {}",
+                raw.status
+            ))
+            .into()),
+            // un destino bloqueado se informa tal cual, no como un robots.txt ilegible
+            Err(blocked @ NetError::Blocked { .. }) => Err(blocked.into()),
+            Err(e) => Err(NetError::Other(format!("no se pudo comprobar {url}: {e}")).into()),
+        }
+    }
+
+    /// Una petición bajo el limitador, con reintentos y espera en 429/503.
+    fn request(&self, url: &str, max_bytes: usize) -> Result<Page> {
+        let mut backoff = self.policy.backoff;
+        for attempt in 0..=self.policy.retries {
+            let raw = self.send(url, max_bytes, true)?;
+            match raw.status {
+                code if RETRY_STATUS.contains(&code) => {
+                    let wait = raw.retry_after.unwrap_or(backoff);
+                    if attempt == self.policy.retries || wait > self.policy.max_wait {
+                        return Err(NetError::RateLimited { wait }.into());
+                    }
+                    self.limiter.defer(wait);
+                    backoff *= 2;
+                }
+                200..400 => return raw.page.ensure_textual(),
+                code => return Err(NetError::Status(code).into()),
+            }
+        }
+        unreachable!("el último intento devuelve siempre")
+    }
+
+    /// Una petición, siguiendo a mano los redirects (cada salto se verifica de nuevo) y sin
+    /// interpretar el estado final. `page` es una página pedida: respeta `robots.txt` y lleva
+    /// la autenticación solo en la primera petición; el propio `robots.txt` no es una página.
+    fn send(&self, url: &str, max_bytes: usize, page: bool) -> Result<Raw, NetError> {
+        let mut uri = parse_url(url)?;
+        for hop in 0..=MAX_REDIRECTS {
+            let auth = self.auth.as_ref().filter(|_| page && hop == 0);
+            let response = self.call(&uri, auth)?;
+            let status = response.status().as_u16();
+            if !REDIRECT_STATUS.contains(&status) {
+                return Ok(read_raw(response, max_bytes)?);
+            }
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| NetError::Other(format!("redirect sin destino desde {uri}")))?;
+            uri = guard::join(&uri, location)?;
+            // el destino puede ser de otro origen: se respeta su `robots.txt` (el de la
+            // URL inicial ya se comprobó) salvo al bajar el propio `robots.txt`
+            if page {
+                self.ensure_allowed(&uri)
+                    .map_err(|e| match e.downcast::<NetError>() {
+                        Ok(net) => net,
+                        Err(other) => NetError::Other(other.to_string()),
+                    })?;
+            }
+        }
+        Err(NetError::Other(format!(
+            "demasiados redirects (más de {MAX_REDIRECTS})"
+        )))
+    }
+
+    /// Un GET bajo el limitador. El esquema y las credenciales se validan en cada salto; la
+    /// dirección, al resolver el host.
+    fn call(
+        &self,
+        uri: &Uri,
+        auth: Option<&(&'static str, String)>,
+    ) -> Result<ureq::http::Response<ureq::Body>, NetError> {
+        guard::check_url(uri)?;
+        let _permit = self.limiter.acquire();
+        let mut request = self.client.0.agent.get(uri);
+        if let Some((name, value)) = auth {
+            request = request.header(*name, value.as_str());
+        }
+        Ok(request
+            .config()
+            .timeout_connect(Some(self.policy.connect_timeout))
+            .timeout_global(Some(self.policy.read_timeout))
+            .build()
+            .call()?)
+    }
+}
+
+/// Estado, `Retry-After` y cuerpo (con tope) de una respuesta.
+fn read_raw(response: ureq::http::Response<ureq::Body>, max_bytes: usize) -> std::io::Result<Raw> {
+    let status = response.status().as_u16();
+    let header = |name| response.headers().get(name).and_then(|v| v.to_str().ok());
+    let retry_after = header("retry-after")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs);
+    let content_type = header("content-type").map(|v| {
+        let mime = v.split(';').next().unwrap_or_default();
+        mime.trim().to_ascii_lowercase()
+    });
+
+    let mut body = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut body)?;
+    let truncated = body.len() > max_bytes;
+    body.truncate(max_bytes);
+    Ok(Raw {
+        status,
+        retry_after,
+        page: Page {
+            body,
+            truncated,
+            cached: false,
+            content_type,
+        },
+    })
+}
+
+impl Page {
+    /// Rechaza lo que no es texto; sin `Content-Type` se acepta.
+    fn ensure_textual(self) -> Result<Self> {
+        match self.content_type.as_deref() {
+            Some(mime) if !guard::is_textual(mime) => {
+                Err(NetError::Other(format!("contenido no textual ({mime})")).into())
+            }
+            _ => Ok(self),
+        }
+    }
+}
+
+fn parse_url(url: &str) -> Result<Uri, NetError> {
+    let uri: Uri = url
+        .parse()
+        .map_err(|e| NetError::Other(format!("URL inválida `{url}`: {e}")))?;
+    guard::check_url(&uri)?;
+    Ok(uri)
+}
+
+/// `esquema://host[:puerto]` de una URL ya validada.
+fn origin_of(uri: &Uri) -> Result<String, NetError> {
+    let scheme = guard::check_url(uri)?;
+    let authority = uri.authority().map_or("", |a| a.as_str());
+    Ok(format!("{scheme}://{authority}"))
+}

@@ -1,0 +1,21 @@
+{
+  "root": "../tests/fixtures/basic",
+  "queries": [
+    { "id": "f1-opacity", "query": "layer opacity",
+      "relevant": [ { "path": "src/layer.rs", "lines": [13, 16] } ] },
+    { "id": "f2-flush", "query": "flush layers",
+      "relevant": [ { "path": "src/renderer.rs", "lines": [8, 10] } ] },
+    { "id": "f3-apikey", "query": "api key environment",
+      "relevant": [ { "path": "src/config.rs" } ] },
+    { "id": "f4-toggle", "query": "toggle panel visible",
+      "relevant": [ { "path": "web/panel.ts", "lines": [4, 6] } ] },
+    { "id": "f5-install", "query": "install windows",
+      "relevant": [ { "path": "README.md", "lines": [7, 9] } ] },
+    { "id": "f6-blend", "query": "blend opacity",
+      "relevant": [ { "path": "src/layer.rs", "lines": [23, 25] } ] },
+    { "id": "f7-title", "query": "set title document",
+      "relevant": [ { "path": "web/panel.ts", "lines": [8, 10] } ] },
+    { "id": "f8-drawall", "query": "draw all layers", "args": ["--include", "*.rs"],
+      "relevant": [ { "path": "src/renderer.rs", "lines": [12, 14] } ] }
+  ]
+}

@@ -1,0 +1,424 @@
+//! Pruebas del cliente HTTP contra un servidor en 127.0.0.1 levantado por cada test:
+//! ninguna sale de la máquina.
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::net::{Client, NetError, Policy};
+use super::{Limits, Store};
+
+/// Respuesta que da el servidor de prueba.
+struct Reply {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+    delay: Duration,
+}
+
+impl Reply {
+    fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: body.into(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    fn with_header(mut self, name: &'static str, value: &str) -> Self {
+        self.headers.push((name, value.to_owned()));
+        self
+    }
+
+    fn after(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+}
+
+type Log = Arc<Mutex<Vec<(String, String)>>>;
+
+/// Servidor HTTP en 127.0.0.1; `handler` recibe la ruta y cuántas veces se pidió.
+struct Server {
+    base: String,
+    /// `(ruta, User-Agent)` de cada petición recibida.
+    hits: Log,
+}
+
+impl Server {
+    fn start(handler: impl Fn(&str, usize) -> Reply + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Log::default();
+        let (log, handler) = (hits.clone(), Arc::new(handler));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (log, handler) = (log.clone(), handler.clone());
+                thread::spawn(move || answer(stream, &log, &*handler));
+            }
+        });
+        Self { base, hits }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    fn count(&self, path: &str) -> usize {
+        self.hits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == path)
+            .count()
+    }
+}
+
+fn answer(mut stream: TcpStream, log: &Log, handler: &dyn Fn(&str, usize) -> Reply) {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+    let agent = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .starts_with("user-agent:")
+                .then(|| l[11..].trim().to_owned())
+        })
+        .unwrap_or_default();
+    let seen = {
+        let mut log = log.lock().unwrap();
+        log.push((path.clone(), agent));
+        log.iter().filter(|(p, _)| *p == path).count()
+    };
+
+    let reply = handler(&path, seen);
+    thread::sleep(reply.delay);
+    let mut out = format!("HTTP/1.1 {} X\r\nConnection: close\r\n", reply.status);
+    for (name, value) in &reply.headers {
+        out.push_str(&format!("{name}: {value}\r\n"));
+    }
+    out.push_str(&format!("Content-Length: {}\r\n\r\n", reply.body.len()));
+    let _ = stream.write_all(out.as_bytes());
+    let _ = stream.write_all(&reply.body);
+}
+
+/// Servidor sin `robots.txt`; el resto lo decide `page`.
+fn open_site(page: impl Fn(&str, usize) -> Reply + Send + Sync + 'static) -> Server {
+    Server::start(move |path, seen| match path {
+        "/robots.txt" => Reply::new(404, ""),
+        _ => page(path, seen),
+    })
+}
+
+fn store() -> Arc<Store> {
+    Arc::new(Store::open(Path::new(":memory:")).unwrap())
+}
+
+/// Cliente con la excepción de loopback: el servidor de prueba vive en 127.0.0.1.
+fn client() -> Client {
+    Client::with_loopback(store(), true)
+}
+
+/// Cliente sin excepciones, como el de producción.
+fn strict_client() -> Client {
+    Client::with_loopback(store(), false)
+}
+
+fn policy() -> Policy {
+    Policy {
+        backoff: Duration::from_millis(50),
+        ..Policy::new(&Limits::default())
+    }
+}
+
+fn net_error(err: &anyhow::Error) -> &NetError {
+    err.downcast_ref::<NetError>()
+        .expect("debía ser un NetError")
+}
+
+#[test]
+fn sends_user_agent_and_caches_the_second_request() {
+    let server = open_site(|_, _| Reply::new(200, "hola"));
+    let http = client();
+    let src = http.source("t", policy());
+
+    let first = src.get(&server.url("/a?q=1")).unwrap();
+    assert_eq!((first.text().as_str(), first.cached), ("hola", false));
+    let second = src.get(&server.url("/a?q=1")).unwrap();
+    assert_eq!((second.text().as_str(), second.cached), ("hola", true));
+
+    // La segunda petición no llegó al servidor, y robots.txt se bajó una sola vez.
+    assert_eq!(server.count("/a?q=1"), 1);
+    assert_eq!(server.count("/robots.txt"), 1);
+    let agent = server.hits.lock().unwrap()[0].1.clone();
+    assert_eq!(agent, http.user_agent());
+    assert!(agent.starts_with("unicorn/"));
+    assert!(agent.ends_with("(+https://github.com/quiro90/unicorn)"));
+}
+
+#[test]
+fn robots_txt_blocks_without_downloading() {
+    let server = Server::start(|path, _| match path {
+        "/robots.txt" => Reply::new(200, "User-agent: *\nDisallow: /secreto\n"),
+        _ => Reply::new(200, "contenido"),
+    });
+    let src = client().source("t", policy());
+
+    let err = src.get(&server.url("/secreto/x")).unwrap_err();
+    assert!(matches!(net_error(&err), NetError::Blocked { .. }));
+    assert!(err.to_string().contains("robots.txt"));
+    assert_eq!(server.count("/secreto/x"), 0);
+    assert!(src.get(&server.url("/publico")).is_ok());
+}
+
+#[test]
+fn retries_after_429_honoring_retry_after() {
+    let server = open_site(|_, seen| match seen {
+        1 => Reply::new(429, "").with_header("Retry-After", "1"),
+        _ => Reply::new(200, "ok"),
+    });
+    let src = client().source("t", policy());
+
+    let started = Instant::now();
+    assert_eq!(src.get(&server.url("/x")).unwrap().text(), "ok");
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_eq!(server.count("/x"), 2);
+}
+
+#[test]
+fn gives_up_when_the_requested_wait_is_too_long() {
+    let server = open_site(|_, _| Reply::new(429, "").with_header("Retry-After", "100"));
+    let src = client().source(
+        "t",
+        Policy {
+            max_wait: Duration::from_secs(2),
+            ..policy()
+        },
+    );
+
+    let err = src.get(&server.url("/x")).unwrap_err();
+    let wait = Duration::from_secs(100);
+    assert_eq!(*net_error(&err), NetError::RateLimited { wait });
+    assert_eq!(server.count("/x"), 1);
+}
+
+#[test]
+fn times_out_on_a_slow_server() {
+    let server = open_site(|_, _| Reply::new(200, "tarde").after(Duration::from_millis(800)));
+    let src = client().source(
+        "t",
+        Policy {
+            read_timeout: Duration::from_millis(200),
+            ..policy()
+        },
+    );
+
+    let err = src.get(&server.url("/lento")).unwrap_err();
+    assert_eq!(*net_error(&err), NetError::Timeout);
+}
+
+#[test]
+fn truncates_at_the_byte_limit() {
+    let server = open_site(|_, _| Reply::new(200, vec![b'a'; 1000]));
+    let src = client().source(
+        "t",
+        Policy {
+            max_bytes: 100,
+            ..policy()
+        },
+    );
+
+    let page = src.get(&server.url("/grande")).unwrap();
+    assert_eq!((page.body.len(), page.truncated), (100, true));
+    // La caché conserva el truncado.
+    let again = src.get(&server.url("/grande")).unwrap();
+    assert_eq!(
+        (again.body.len(), again.truncated, again.cached),
+        (100, true, true)
+    );
+}
+
+#[test]
+fn rejects_http_errors_and_foreign_schemes() {
+    let server = open_site(|_, _| Reply::new(500, "boom"));
+    let src = client().source("t", policy());
+
+    let err = src.get(&server.url("/roto")).unwrap_err();
+    assert_eq!(*net_error(&err), NetError::Status(500));
+    assert!(src.get("ftp://127.0.0.1/x").is_err());
+}
+
+#[test]
+fn spaces_requests_by_the_minimum_interval() {
+    let server = open_site(|_, _| Reply::new(200, "ok"));
+    let src = client().source(
+        "t",
+        Policy {
+            min_interval: Duration::from_millis(300),
+            ..policy()
+        },
+    );
+
+    // robots.txt y las dos páginas pasan por el mismo limitador: dos esperas completas.
+    let started = Instant::now();
+    src.get(&server.url("/1")).unwrap();
+    src.get(&server.url("/2")).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(600));
+}
+
+#[test]
+fn defer_postpones_the_next_request() {
+    let server = open_site(|_, _| Reply::new(200, "ok"));
+    let src = client().source("t", policy());
+    src.get(&server.url("/1")).unwrap();
+
+    src.defer(Duration::from_millis(400));
+    let started = Instant::now();
+    src.get(&server.url("/2")).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(400));
+}
+
+#[test]
+fn reading_a_page_leaves_its_content_indexed_and_searchable() {
+    // el extractor descarta las páginas con muy poco texto
+    let html = format!(
+        "<html><head><title>Guía</title></head><body><main><h2>Fauna</h2>         <p>El ornitorrinco pone huevos. {}</p></main></body></html>",
+        "palabra ".repeat(40)
+    );
+    let server = open_site(move |_, _| {
+        Reply::new(200, html.clone()).with_header("Content-Type", "text/html")
+    });
+    let store = store();
+    let reader = super::WebReader::with_client(
+        client(),
+        Arc::clone(&store),
+        &super::SourcesConfig::parse(None, None, None).unwrap(),
+    );
+    let opened = reader.read(&server.url("/guia")).unwrap();
+    assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+
+    let found = store.search_documents("web", "ornitorrinco").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].origin, opened.origin);
+    assert_eq!(found[0].symbol.as_deref(), Some("Guía"));
+}
+
+/// El error es un bloqueo por dirección interna.
+fn assert_internal(err: &anyhow::Error) {
+    assert!(
+        matches!(net_error(err), NetError::Blocked { reason, .. } if reason.contains("interna")),
+        "{err}"
+    );
+}
+
+#[test]
+fn blocks_internal_addresses_without_connecting() {
+    let server = open_site(|_, _| Reply::new(200, "secreto"));
+    let src = strict_client().source("t", policy());
+
+    // loopback por IP, por nombre y redes privadas: ninguna llega al servidor
+    let started = Instant::now();
+    for url in [
+        server.url("/x"),
+        "http://localhost/".to_owned(),
+        "http://10.0.0.1/".to_owned(),
+        "http://169.254.169.254/latest".to_owned(),
+        "http://[::1]/".to_owned(),
+    ] {
+        assert_internal(&src.get(&url).unwrap_err());
+    }
+    assert_eq!(server.count("/x"), 0);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn blocks_a_redirect_to_an_internal_address() {
+    let server = open_site(|path, _| match path {
+        "/salto" => Reply::new(302, "").with_header("Location", "http://10.0.0.1/interno"),
+        _ => Reply::new(200, "ok"),
+    });
+    // el loopback del servidor de prueba está permitido; el destino del redirect, no
+    let src = client().source("t", policy());
+
+    let started = Instant::now();
+    assert_internal(&src.get(&server.url("/salto")).unwrap_err());
+    // 10.0.0.1 no responde: si se hubiera intentado conectar, tardaría el connect timeout
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn follows_redirects_up_to_the_limit() {
+    let server = open_site(|path, _| match path {
+        "/ok" => Reply::new(200, "llegué"),
+        "/rel" => Reply::new(301, "").with_header("Location", "ok"),
+        _ => Reply::new(302, "").with_header("Location", "/bucle"),
+    });
+    let src = client().source("t", policy());
+
+    assert_eq!(src.get(&server.url("/rel")).unwrap().text(), "llegué");
+    let err = src.get(&server.url("/bucle")).unwrap_err();
+    assert!(err.to_string().contains("redirects"), "{err}");
+    // el original más cinco saltos
+    assert_eq!(server.count("/bucle"), 6);
+}
+
+#[test]
+fn rejects_credentials_in_the_url() {
+    let server = open_site(|_, _| Reply::new(200, "ok"));
+    let src = client().source("t", policy());
+
+    let url = server.url("/x").replace("http://", "http://user:pw@");
+    let err = src.get(&url).unwrap_err();
+    assert!(err.to_string().contains("credenciales"), "{err}");
+    assert!(!err.to_string().contains("pw"));
+    assert_eq!(server.count("/x"), 0);
+}
+
+#[test]
+fn rejects_non_textual_content() {
+    let server = open_site(|path, _| match path {
+        "/foto" => Reply::new(200, vec![0x89, b'P']).with_header("Content-Type", "image/png"),
+        "/api" => Reply::new(200, "{}").with_header("Content-Type", "application/vnd.api+json"),
+        _ => Reply::new(200, "texto"),
+    });
+    let src = client().source("t", policy());
+
+    let err = src.get(&server.url("/foto")).unwrap_err();
+    assert!(err.to_string().contains("contenido no textual"), "{err}");
+    let api = src.get(&server.url("/api")).unwrap();
+    assert_eq!(
+        api.content_type.as_deref(),
+        Some("application/vnd.api+json")
+    );
+    assert!(!api.is_html());
+    // sin `Content-Type` también se acepta
+    assert!(src.get(&server.url("/sin-tipo")).is_ok());
+}
+
+#[test]
+fn robots_txt_is_checked_on_every_redirect_hop() {
+    let target = Server::start(|path, _| match path {
+        "/robots.txt" => Reply::new(200, "User-agent: *\nDisallow: /privado\n"),
+        _ => Reply::new(200, "contenido"),
+    });
+    let (to_blocked, to_allowed) = (target.url("/privado/x"), target.url("/publico"));
+    let origin = open_site(move |path, _| match path {
+        "/a" => Reply::new(302, "").with_header("Location", &to_blocked),
+        _ => Reply::new(302, "").with_header("Location", &to_allowed),
+    });
+    let src = client().source("t", policy());
+
+    let err = src.get(&origin.url("/a")).unwrap_err();
+    assert!(matches!(net_error(&err), NetError::Blocked { .. }), "{err}");
+    assert_eq!(target.count("/privado/x"), 0);
+    // un destino permitido sí se sigue
+    assert_eq!(src.get(&origin.url("/b")).unwrap().text(), "contenido");
+}
