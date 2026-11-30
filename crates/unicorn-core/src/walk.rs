@@ -166,7 +166,11 @@ fn normalize_pattern(raw: &str, root: &Path, cwd: &Path) -> Option<String> {
     }
     let dir_only = s.ends_with('/');
     let abs = normalize(&cwd.join(&s));
-    let rel = strip_root(&abs, root)?;
+    // con enlaces en el camino (macOS: `/var` → `/private/var`) se comparan las rutas reales
+    let rel = strip_root(&abs, root).or_else(|| {
+        let real = std::fs::canonicalize(&abs).ok()?;
+        strip_root(&real, &std::fs::canonicalize(root).ok()?)
+    })?;
     if rel.is_empty() {
         // la raíz entera: todo
         return Some("**".into());
