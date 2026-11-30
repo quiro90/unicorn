@@ -26,7 +26,7 @@ Registro de las pruebas de Unicorn frente a la búsqueda nativa de los asistente
 - Cada tarea tiene una respuesta verificada a mano. Las preguntas y las respuestas están en `bench/*.local.*`, fuera de git, porque describen código privado.
 - Las tareas por nombre y por concepto (T1–T4) y la de orientación (T8) se midieron en una ronda anterior. Su regresión la cubre `eval`.
 
-## Cómo se lanzó (Claude Code, 2026-11-28)
+## Cómo se lanzó (Claude Code, 2026-11-28, v0.1.0)
 
 - **Agentes:** subagentes `general-purpose` con modelo **Sonnet**, uno por tarea y variante, con una sola corrida cada uno. El agente principal (Opus) solo los lanza y califica las respuestas.
 - **Variantes:**
@@ -92,7 +92,7 @@ Tareas T5–T7, sumadas:
 
 Por este resultado, los sinónimos quedaron activos por defecto, y `--stem` y `--prf` son opcionales. Las corridas `eval` con potion y Qwen todavía no se hicieron.
 
-## Calidad del contexto (cambio `unicorn-context-eval`, 2026-11-29)
+## Calidad del contexto (cambio `unicorn-context-eval`, 2026-11-29, v0.1.1)
 
 ¿El contexto que entrega Unicorn alcanza para que un agente responda bien, con evidencia y al menor costo total?
 

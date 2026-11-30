@@ -28,7 +28,7 @@ Unicorn funciona con cualquier modelo de agente y puede usarse sin un LLM genera
 
 ## Benchmark (resumen)
 
-Prueba con Claude Code (subagentes Sonnet) en 3 tareas sobre flujos que abarcan varios archivos, en un repo privado (Flutter + .NET, 2 259 archivos). Se hizo una corrida por tarea. El costo es el contexto reenviado en cada turno, relativo a Grep/Read.
+Medido con **v0.1.0**: Claude Code (subagentes Sonnet) en 3 tareas sobre flujos que abarcan varios archivos, en un repo privado (Flutter + .NET, 2 259 archivos). Se hizo una corrida por tarea. El costo es el contexto reenviado en cada turno, relativo a Grep/Read.
 
 | Variante | Tareas resueltas | Costo vs Grep/Read | Tiempo por tarea |
 |---|---|---|---|
@@ -38,7 +38,11 @@ Prueba con Claude Code (subagentes Sonnet) en 3 tareas sobre flujos que abarcan 
 | Unicorn + potion | 2/3 | 48 % | 20–27 s |
 | **Unicorn + Qwen** | 3/3 (la más completa) | **56 %** | 33–55 s |
 
-En búsquedas de un nombre exacto, Unicorn no ahorra tokens. Con una sola corrida por tarea, ±10 % es ruido. El método, el prompt y los datos están en [bench/BENCHMARKS.md](bench/BENCHMARKS.md).
+En v0.1.0, buscar un nombre exacto no ahorraba tokens. Con una sola corrida por tarea, ±10 % es ruido.
+
+**v0.1.1 frente a v0.1.0** (otro repo privado, Flutter + Rust, 13 preguntas, Sonnet, léxico): misma corrección y **−18 %** de costo (−27 % en las preguntas reservadas), sobre todo por hacer menos búsquedas; buscar una constante por su nombre exacto devuelve −86 % de tokens. La comparación contra Grep/Read todavía no se repitió con v0.1.1.
+
+El método, el prompt y los datos están en [bench/BENCHMARKS.md](bench/BENCHMARKS.md).
 
 ## Instalación
 

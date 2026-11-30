@@ -16,7 +16,7 @@ Para comparar con otras herramientas (Codex, Copilot), cada una se mide contra s
 
 ## Resultados
 
-Claude Code con Sonnet, tareas de flujo T5–T7:
+Claude Code con Sonnet, tareas de flujo T5–T7 (v0.1.0):
 
 | Variante | Tareas resueltas | Costo frente a Grep/Read |
 |---|---|---|

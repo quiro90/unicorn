@@ -24,7 +24,7 @@ Unicorn works with any agent model and runs without a generative LLM. Local sear
 
 ## Benchmark (summary)
 
-Claude Code (Sonnet subagents) on 3 tasks that each follow a flow across several files, in a private repo (Flutter + .NET, 2 259 files), one run per task. Cost is the context re-sent on every turn, relative to Grep/Read.
+Measured with **v0.1.0**: Claude Code (Sonnet subagents) on 3 tasks that each follow a flow across several files, in a private repo (Flutter + .NET, 2 259 files), one run per task. Cost is the context re-sent on every turn, relative to Grep/Read.
 
 | Variant | Tasks solved | Cost vs Grep/Read | Time per task |
 |---|---|---|---|
@@ -34,7 +34,11 @@ Claude Code (Sonnet subagents) on 3 tasks that each follow a flow across several
 | Unicorn + potion | 2/3 | 48 % | 20–27 s |
 | **Unicorn + Qwen** | 3/3 (most complete) | **56 %** | 33–55 s |
 
-Unicorn does not save tokens when you look up an exact name. With one run per task, ±10 % is noise. Method, prompt and raw data: [bench/BENCHMARKS.md](bench/BENCHMARKS.md).
+In v0.1.0, Unicorn did not save tokens when you looked up an exact name. With one run per task, ±10 % is noise.
+
+**v0.1.1 against v0.1.0** (another private repo, Flutter + Rust, 13 questions, Sonnet, lexical): same correctness and **−18 %** cost (−27 % on held-out questions), mostly from fewer searches; exact-name lookups of constants return −86 % tokens. The comparison against Grep/Read has not been repeated with v0.1.1 yet.
+
+Method, prompt and raw data: [bench/BENCHMARKS.md](bench/BENCHMARKS.md).
 
 ## Install
 
