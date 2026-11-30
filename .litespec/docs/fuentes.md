@@ -83,5 +83,5 @@ Release en Windows, sin embeddings: base de 18,8 MB; **25,3 MB con `web`** (+35 
 - Las APIs reales: todo se probó con fixtures y servidores en 127.0.0.1.
 - El límite de crates.io y los términos de DDG para acceso automatizado.
 - MCP reales y el primer arranque vía `npx` (puede pasar los 5 s).
-- Escribir con Go y leer con Rust contra el almacén real, y los builds de Linux y macOS con `keyring`.
+- Los builds de Linux y macOS con `keyring` (en Windows, escribir con Go y leer con Rust contra el Credential Manager real quedó verificado el 2026-11-29 con una key de prueba: lee el mismo valor y, tras borrarla, `None`; ver [unicorn-context-eval, paso 09](../archived/2611292342-unicorn-context-eval/09-cierre.md)).
 - En Windows, los procesos nietos de un MCP pueden sobrevivir al cierre.
