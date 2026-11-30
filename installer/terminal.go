@@ -66,8 +66,22 @@ func newTerminal(input io.Reader, output io.Writer, lang language, plain bool) (
 	return menu, func() { _ = restore() }
 }
 
+// accentColor es el color principal de Unicorn (verde agua).
+const accentColor = "#2EB89E"
+
 func (menu terminal) accent() lipgloss.Style {
-	return menu.renderer.NewStyle().Foreground(lipgloss.Color("#FA8072"))
+	return menu.renderer.NewStyle().Foreground(lipgloss.Color(accentColor))
+}
+
+// header muestra el título con la versión. Solo en una terminal interactiva: con --plain o
+// con la salida redirigida no se imprime nada (sin emoji ni color en logs).
+func (menu terminal) header(version string) {
+	if !menu.interactive {
+		return
+	}
+	title := menu.accent().Bold(true).Render("🦄 Unicorn")
+	dim := menu.renderer.NewStyle().Foreground(lipgloss.Color("#808080")).Render(version)
+	fmt.Fprintf(menu.out, "\n%s %s\n\n", title, dim)
 }
 
 func (menu terminal) status(symbol, color, message string) {

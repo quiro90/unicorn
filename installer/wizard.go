@@ -137,8 +137,8 @@ func askSources(plan *Plan, opts options, menu *terminal, env environment, ask b
 		plan.OtherMCP = *opts.otherMCP
 	case ask:
 		plan.OtherMCP, err = menu.confirm(text(
-			"¿Usar tus otros MCP como fuentes de búsqueda? Se intenta con los configurados en tus clientes; los que no funcionen se ignoran.",
-			"Use your other MCP servers as search sources? It tries the ones configured in your clients; those that fail are ignored."), false)
+			"¿Usar tus otros MCP como fuentes de búsqueda? (experimental) Se intenta con los configurados en tus clientes; los que no funcionen se ignoran.",
+			"Use your other MCP servers as search sources? (experimental) It tries the ones configured in your clients; those that fail are ignored."), false)
 		if err != nil {
 			return err
 		}
@@ -150,8 +150,8 @@ func askSources(plan *Plan, opts options, menu *terminal, env environment, ask b
 	plan.Brave = opts.brave
 	if !plan.Brave && ask {
 		plan.Brave, err = menu.confirm(text(
-			"¿Activar Brave Search? Requiere API key (tarjeta; USD 5/mes de crédito ≈ 1 000 búsquedas)",
-			"Enable Brave Search? Requires an API key (card; USD 5/month credit ≈ 1,000 searches)"), false)
+			"¿Activar Brave Search? (experimental) Requiere API key (tarjeta; USD 5/mes de crédito ≈ 1 000 búsquedas)",
+			"Enable Brave Search? (experimental) Requires an API key (card; USD 5/month credit ≈ 1,000 searches)"), false)
 		if err != nil {
 			return err
 		}

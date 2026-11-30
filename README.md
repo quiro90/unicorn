@@ -20,7 +20,7 @@ Unicorn works with any agent model and runs without a generative LLM. Local sear
 - **Agent integration:** MCP (`unicorn mcp`) and/or a skill for 14 clients, including Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Gemini CLI, Qwen Code and Antigravity.
 - **Safe by default:** `.env*` files, keys and certificates never appear in results.
 
-> **Experimental (v0.1.0).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.1.1).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## Benchmark (summary)
 
@@ -67,7 +67,7 @@ unicorn-installer --yes --lang en --scope user --clients "Claude Code,Codex" --c
 | `--scope project\|user`, `--project <path>` | Where the skill and MCP go |
 | `--clients <a,b>`, `--components skill,mcp` | Which agents, and what to install |
 | `--engine qwen\|potion\|none`, `--rerank` | Semantic engine; `--rerank` also downloads the Qwen reranker |
-| `--other-mcp yes\|no`, `--brave` | Use the MCP servers from your clients as search sources (default `no`); enable Brave Search (asks for the API key, kept only in the system secure store; with `--yes` it is read from `UNICORN_KEY_BRAVE`). Free web sources are always on |
+| `--other-mcp yes\|no`, `--brave` | Experimental: use the MCP servers from your clients as search sources (default `no`); enable Brave Search (asks for the API key, kept only in the system secure store; with `--yes` it is read from `UNICORN_KEY_BRAVE`). Free web sources are always on |
 | `--no-path` | Leave the PATH unchanged |
 | `--uninstall` | Remove everything Unicorn installed |
 | `--yes` | Accept the defaults without asking |
@@ -126,7 +126,7 @@ unicorn search "login error" --mcp jira --path .       # MCP server + project, m
 unicorn read web:https://example.org/guide --query "token expiry"
 ```
 
-- **Web (no keys):** wikipedia, stackoverflow, github (repos and issues), hackernews, arxiv, crates, npm, pypi (exact name) and ddg (best effort). **Brave Search** is optional and needs your API key (the installer asks for it).
+- **Web (no keys):** wikipedia, stackoverflow, github (repos and issues), hackernews, arxiv, crates, npm, pypi (exact name) and ddg (best effort). **Brave Search** (experimental) is optional and needs your API key (the installer asks for it).
 - **MCP (opt-in):** local (stdio) servers already configured in your clients (Claude Code, Codex, Cursor…). Unicorn starts the same server with the same definition (`${VAR}` is expanded) and only uses its read/search tools, never the ones that write. It never asks for logins; remote OAuth connectors are reported as unavailable.
 - **Keys:** stored in the system secure store (Credential Manager, Keychain, Secret Service) under an id such as `UNICORN_KEY_BRAVE`; `sources.toml` only holds the id. An environment variable with that name takes priority.
 - **Safety:** only `http(s)` text content; internal addresses (localhost, private networks, cloud metadata) are blocked, also after redirects; `robots.txt` is respected.
@@ -175,7 +175,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cd installer && go test ./... && go vet ./...
 
 # Full installer for this system (unicorn with engines + skill embedded)
-pwsh -File installer/scripts/build.ps1 [-Version v0.1.0] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
+pwsh -File installer/scripts/build.ps1 [-Version v0.1.1] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
 ```
 
 `build.ps1` writes `installer/dist/unicorn-installer[.exe]`. With `-Package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`. `installer/payload/` and `installer/dist/` are not versioned.
@@ -186,8 +186,8 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.1.0] [-Package] [-TargetDir 
 - **Releasing:** bump the version in `Cargo.toml`, commit, then tag and push:
 
   ```
-  git tag v0.1.0
-  git push origin v0.1.0
+  git tag v0.1.1
+  git push origin v0.1.1
   ```
 - **CI** (`.github/workflows/release.yml`):
   - **Every push and PR:** `cargo fmt`, `clippy -D warnings`, `cargo test`, `go vet` and `go test`, on Windows, Linux and macOS.

@@ -42,6 +42,7 @@ func run(args []string, input io.Reader, out io.Writer, env environment) error {
 
 	menu, restore := newTerminal(input, out, opts.lang, opts.plain)
 	defer restore()
+	menu.header(version)
 	plan, err := buildPlan(opts, &menu, env)
 	if err != nil {
 		return err

@@ -29,7 +29,7 @@ Los pasos del asistente, o los flags equivalentes, arman un `Plan` que ejecuta `
 
 **Fuentes** (`sources.go`, `keys.go`): las web gratuitas siempre están activas (no se escribe `web`). El asistente hace solo dos preguntas:
 - **Otros MCP:** con sí, `sources.toml` sin la clave `mcp` (Rust ofrece todos los stdio descubiertos); con no, `[mcp]` vacío. Las entradas `[mcp.x]` con contenido se conservan; si existen, mandan.
-- **Brave:** pide la key con entrada oculta (con `--yes`, se toma de `UNICORN_KEY_BRAVE`). La guarda con `go-keyring` (`Set("unicorn", "UNICORN_KEY_BRAVE", key)`) y escribe `[keys] brave = "UNICORN_KEY_BRAVE"`. Si el almacén falla, avisa que se use la variable de entorno y no escribe la key en ningún lado. El registro anota `kind: key` con el id, y la desinstalación borra la entrada.
+- **Brave** (marcado «experimental» en el asistente, igual que los otros MCP como fuentes): pide la key con entrada oculta (con `--yes`, se toma de `UNICORN_KEY_BRAVE`). La guarda con `go-keyring` (`Set("unicorn", "UNICORN_KEY_BRAVE", key)`) y escribe `[keys] brave = "UNICORN_KEY_BRAVE"`. Si el almacén falla, avisa que se use la variable de entorno y no escribe la key en ningún lado. El registro anota `kind: key` con el id, y la desinstalación borra la entrada.
 - Al final hay un resumen: `web (…) · Brave ✓ · otros MCP: se intentará con …`.
 - La skill filtra `<!-- sources: mcp -->` y reemplaza `{{web_sources}}` (suma `brave` si está activo); no nombra servidores MCP. Queda en ≤25 líneas.
 - Los tests usan `keyring.MockInit()`, nunca el almacén real.

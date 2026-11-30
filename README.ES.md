@@ -24,7 +24,7 @@ Unicorn funciona con cualquier modelo de agente y puede usarse sin un LLM genera
 - **Integración con agentes:** MCP (`unicorn mcp`) y/o skill para 14 clientes: Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Gemini CLI, Qwen Code, Antigravity y otros.
 - **Seguro por defecto:** `.env*`, claves y certificados nunca aparecen en los resultados.
 
-> **Experimental (v0.1.0).** Verificado en Windows. Linux y macOS los compila el CI, pero no se probaron en máquinas reales.
+> **Experimental (v0.1.1).** Verificado en Windows. Linux y macOS los compila el CI, pero no se probaron en máquinas reales.
 
 ## Benchmark (resumen)
 
@@ -78,7 +78,7 @@ unicorn-installer --yes --lang es --scope user --clients "Claude Code,Codex" --c
 | `--scope project\|user`, `--project <ruta>` | Dónde van la skill y el MCP |
 | `--clients <a,b>`, `--components skill,mcp` | Qué agentes y qué instalar |
 | `--engine qwen\|potion\|none`, `--rerank` | Motor semántico (`--rerank` también descarga el reranker de Qwen) |
-| `--other-mcp yes\|no`, `--brave` | Usar los servidores MCP de tus clientes como fuentes de búsqueda (por defecto `no`); activar Brave Search (pide la API key y la guarda solo en el almacén seguro del sistema; con `--yes` se toma de `UNICORN_KEY_BRAVE`). Las fuentes web gratuitas siempre están activas |
+| `--other-mcp yes\|no`, `--brave` | Experimental: usar los servidores MCP de tus clientes como fuentes de búsqueda (por defecto `no`); activar Brave Search (pide la API key y la guarda solo en el almacén seguro del sistema; con `--yes` se toma de `UNICORN_KEY_BRAVE`). Las fuentes web gratuitas siempre están activas |
 | `--no-path` | No modifica el PATH |
 | `--uninstall` | Quita todo |
 | `--yes` | No hace preguntas |
@@ -137,7 +137,7 @@ unicorn search "error de login" --mcp jira --path .    # servidor MCP + proyecto
 unicorn read web:https://example.org/guia --query "vencimiento del token"
 ```
 
-- **Web (sin claves):** wikipedia, stackoverflow, github (repos e issues), hackernews, arxiv, crates, npm, pypi (nombre exacto) y ddg (best effort). **Brave Search** es opcional y necesita tu API key, que pide el instalador.
+- **Web (sin claves):** wikipedia, stackoverflow, github (repos e issues), hackernews, arxiv, crates, npm, pypi (nombre exacto) y ddg (best effort). **Brave Search** (experimental) es opcional y necesita tu API key, que pide el instalador.
 - **MCP (opcional):** los servidores locales (stdio) que ya tenés configurados en tus clientes (Claude Code, Codex, Cursor…). Unicorn arranca el mismo servidor con la misma definición (expande `${VAR}`) y solo usa sus herramientas de búsqueda y lectura, nunca las que escriben. Nunca pide logins; los conectores remotos con OAuth quedan como no disponibles.
 - **Keys:** se guardan en el almacén seguro del sistema (Credential Manager, Keychain o Secret Service) con un id como `UNICORN_KEY_BRAVE`. `sources.toml` guarda solo ese id. Una variable de entorno con ese nombre tiene prioridad.
 - **Seguridad:** solo contenido de texto por `http(s)`. Se bloquean las direcciones internas (localhost, redes privadas, metadatos de la nube), también tras un redirect, y se respeta `robots.txt`.
@@ -186,7 +186,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cd installer && go test ./... && go vet ./...
 
 # Instalador completo para este sistema (unicorn con motores + skill embebidos)
-pwsh -File installer/scripts/build.ps1 [-Version v0.1.0] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
+pwsh -File installer/scripts/build.ps1 [-Version v0.1.1] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
 ```
 
 `build.ps1` deja `installer/dist/unicorn-installer[.exe]`. Con `-Package` genera además `unicorn-<versión>-<os>-<arch>.zip|tar.gz` y su `.sha256`. `installer/payload/` e `installer/dist/` no se versionan.
@@ -197,8 +197,8 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.1.0] [-Package] [-TargetDir 
 - **Publicar:** sube la versión en `Cargo.toml`, haz commit, crea el tag y súbelo:
 
   ```
-  git tag v0.1.0
-  git push origin v0.1.0
+  git tag v0.1.1
+  git push origin v0.1.1
   ```
 - **CI** (`.github/workflows/release.yml`):
   - **En cada push y PR:** `cargo fmt`, `clippy -D warnings`, `cargo test`, `go vet` y `go test`, en Windows, Linux y macOS.

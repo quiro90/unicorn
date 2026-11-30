@@ -32,9 +32,9 @@ func newConsoleUI(menu terminal, yes bool) *consoleUI {
 
 func (ui *consoleUI) Lang() language { return ui.menu.language }
 
-func (ui *consoleUI) Info(message string) { ui.menu.status("✓", "#64C49D", message) }
+func (ui *consoleUI) Info(message string) { ui.menu.status("✓", accentColor, message) }
 
-func (ui *consoleUI) Warn(message string) { ui.menu.status("!", "#FA8072", message) }
+func (ui *consoleUI) Warn(message string) { ui.menu.status("!", accentColor, message) }
 
 func (ui *consoleUI) Confirm(question string, def bool) (bool, error) {
 	if ui.yes {
