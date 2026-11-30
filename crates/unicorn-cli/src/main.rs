@@ -634,7 +634,7 @@ struct EvalArgs {
     /// Fuerza el modo de recuperación para todas las consultas.
     #[arg(long, value_enum)]
     mode: Option<ModeArg>,
-    /// Archivo JSON de consultas (ver `bench/`).
+    /// Archivo JSON de consultas (ejemplo: `tests/fixtures/basic-queries.json`).
     queries: PathBuf,
     /// Corte de Recall/Precision/nDCG.
     #[arg(long, default_value_t = 10)]

@@ -1,5 +1,5 @@
 {
-  "root": "../tests/fixtures/basic",
+  "root": "basic",
   "queries": [
     { "id": "f1-opacity", "query": "layer opacity",
       "relevant": [ { "path": "src/layer.rs", "lines": [13, 16] } ] },

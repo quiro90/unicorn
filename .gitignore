@@ -1,6 +1,8 @@
 /target
 .unicorn/
 bench/*.local.*
+bench/llama.cpp/
+bench/work/
 .agents/
 .claude/
 .codex/

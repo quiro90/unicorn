@@ -9,7 +9,7 @@ Registro de las pruebas de Unicorn frente a la búsqueda nativa de los asistente
 | [`results/agentes.csv`](results/agentes.csv) | Una fila por agente: herramienta, modelo, variante, motor, tarea, calidad, contexto, llamadas, tiempo y costo estimado. |
 | [`results/eval-lexico.csv`](results/eval-lexico.csv) | Métricas de recuperación de `unicorn eval` (sin agentes). |
 | [`prompt-agente.md`](prompt-agente.md) | Prompt exacto que recibe cada agente. |
-| [`fixtures-basic.json`](fixtures-basic.json) | Consultas de `eval` sobre el fixture público `tests/fixtures/basic`. |
+| [`basic-queries.json`](../../../tests/fixtures/basic-queries.json) (antes `bench/fixtures-basic.json`) | Consultas de `eval` sobre el fixture público `tests/fixtures/basic`. |
 | [`results/contexto-A.csv`](results/contexto-A.csv) | Calidad del contexto sin agentes (`visible.py`): líneas decisivas visibles, tokens y COVERAGE por consulta y versión. |
 | [`results/contexto-B.csv`](results/contexto-B.csv) | Agentes Sonnet por pregunta y variante del cambio `unicorn-context-eval`. |
 | [`prompt-contexto.md`](prompt-contexto.md) · [`visible.py`](visible.py) | Prompt del experimento B y script del experimento A. |

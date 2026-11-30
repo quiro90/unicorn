@@ -3,7 +3,7 @@
 Plantilla usada en la corrida del 2026-11-28 con Claude Code. Reemplazar `<REPO>`, `<UNICORN>` y `<PREGUNTA>`. Para otra herramienta (Codex, GitHub Copilot, opencode), usar el mismo texto y cambiar solo el nombre de las herramientas permitidas.
 
 - `<UNICORN>` es un envoltorio por tarea y por motor que fija `UNICORN_INDEX_DIR` (índice ya construido), un `UNICORN_SESSION` propio y un corte de 120 s (`timeout 120 unicorn "$@"`).
-- El bloque "Unicorn usage guide" es el contenido de [`skills/unicorn/SKILL.md`](../skills/unicorn/SKILL.md) sin el encabezado YAML.
+- El bloque "Unicorn usage guide" es el contenido de [`skills/unicorn/SKILL.md`](../../../skills/unicorn/SKILL.md) sin el encabezado YAML.
 
 Para las variantes de referencia se cambia solo la primera regla:
 

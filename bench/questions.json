@@ -1,0 +1,318 @@
+{
+  "corpus_commit": "171527522610996f5f0acf12334e185156ca8f44",
+  "fixed": "2026-11-30, con lectura y grep sobre el commit fijo, sin Unicorn",
+  "format": {
+    "facts": "Lo que una respuesta correcta tiene que decir. `match`: alternativas; el hecho cuenta si aparece cualquiera (sin mayúsculas, separadores normalizados). `re:` marca una expresión regular.",
+    "min_ok": "Hechos necesarios para `ok` (por defecto, todos). Con al menos la mitad es `partial`.",
+    "traps": "Respuestas plausibles pero equivocadas. Si aparece su `match`, la fila queda en `review`.",
+    "evidence": "Dónde está la respuesta en el commit fijo. Las citas archivo:línea de la respuesta se comparan con estos rangos.",
+    "consensus": "Solo preguntas web (cambian con el tiempo): expresión regular del dato clave. Si las variantes de la misma corrida coinciden, la nota es ok~; si no, review. Sin `consensus`, cuenta el acuerdo de las notas automáticas. Lo fijado es una referencia con fecha, no la verdad."
+  },
+  "questions": [
+    {
+      "id": "q01",
+      "category": "definition",
+      "reproducible": true,
+      "question": "¿Dónde está implementada la función `llama_decode`? Quiero la definición con su cuerpo, no la declaración del header.",
+      "facts": [
+        {"fact": "se define en src/llama-context.cpp", "match": ["llama-context.cpp"]}
+      ],
+      "traps": [
+        {"trap": "dar solo la declaración de include/llama.h como respuesta", "match": []}
+      ],
+      "partial_if": "nombra el archivo correcto sin cita de línea",
+      "evidence": [{"path": "src/llama-context.cpp", "lines": [5083, 5085]}]
+    },
+    {
+      "id": "q02",
+      "category": "definition",
+      "reproducible": true,
+      "question": "¿Dónde se define `struct ggml_tensor` y cuántas dimensiones puede tener como máximo un tensor? ¿Qué constante lo fija?",
+      "facts": [
+        {"fact": "struct ggml_tensor está en ggml/include/ggml.h", "match": ["ggml.h"]},
+        {"fact": "la constante es GGML_MAX_DIMS", "match": ["GGML_MAX_DIMS"]},
+        {"fact": "el máximo es 4", "match": ["re:\\b4\\b", "cuatro"]}
+      ],
+      "traps": [],
+      "partial_if": "da el archivo pero no el valor, o al revés",
+      "evidence": [
+        {"path": "ggml/include/ggml.h", "lines": [519, 525]},
+        {"path": "ggml/include/ggml.h", "lines": [49, 49]}
+      ]
+    },
+    {
+      "id": "q03",
+      "category": "value",
+      "reproducible": true,
+      "question": "¿Qué alineación usan por defecto los datos de los tensores dentro de un archivo GGUF, y qué clave de metadatos permite cambiarla?",
+      "facts": [
+        {"fact": "la alineación por defecto es 32 bytes (GGUF_DEFAULT_ALIGNMENT)", "match": ["re:\\b32\\b"]},
+        {"fact": "la clave es general.alignment", "match": ["general.alignment"]}
+      ],
+      "traps": [
+        {"trap": "confundirla con la alineación de memoria de ggml (GGML_MEM_ALIGN)", "match": ["GGML_MEM_ALIGN"]}
+      ],
+      "partial_if": "da solo uno de los dos datos",
+      "evidence": [
+        {"path": "ggml/include/gguf.h", "lines": [29, 46]},
+        {"path": "ggml/src/gguf.cpp", "lines": [604, 612]}
+      ]
+    },
+    {
+      "id": "q04",
+      "category": "value",
+      "reproducible": true,
+      "question": "En los parámetros comunes que usan las herramientas de línea de comandos, ¿cuáles son los valores por defecto de temperatura, top-k, top-p y min-p del muestreo?",
+      "facts": [
+        {"fact": "temperatura 0.80", "match": ["re:\\b0\\.80?\\b"]},
+        {"fact": "top-k 40", "match": ["re:\\b40\\b"]},
+        {"fact": "top-p 0.95", "match": ["0.95"]},
+        {"fact": "min-p 0.05", "match": ["0.05"]}
+      ],
+      "traps": [
+        {"trap": "copiar los valores de ejemplo de los docs de modelos (temp 0.7, top-p 0.8, top-k 100)", "match": []}
+      ],
+      "partial_if": "acierta dos o tres de los cuatro",
+      "evidence": [{"path": "common/common.h", "lines": [237, 243]}]
+    },
+    {
+      "id": "q05",
+      "category": "flow",
+      "reproducible": true,
+      "question": "Al convertir a GGUF un modelo de Hugging Face con tokenizador BPE estilo GPT-2, ¿qué valor se escribe como modelo de tokenizador, bajo qué clave de metadatos, y qué tipo de vocabulario elige el código C++ al cargarlo?",
+      "facts": [
+        {"fact": "el conversor escribe \"gpt2\" (add_tokenizer_model)", "match": ["gpt2"]},
+        {"fact": "la clave es tokenizer.ggml.model", "match": ["tokenizer.ggml.model"]},
+        {"fact": "al cargar, llama-vocab elige LLAMA_VOCAB_TYPE_BPE", "match": ["LLAMA_VOCAB_TYPE_BPE", "VOCAB_TYPE_BPE"]}
+      ],
+      "traps": [
+        {"trap": "decir que se usa SentencePiece / LLAMA_VOCAB_TYPE_SPM para este caso", "match": []}
+      ],
+      "partial_if": "da dos de los tres eslabones",
+      "evidence": [
+        {"path": "conversion/base.py", "lines": [2504, 2507]},
+        {"path": "gguf-py/gguf/constants.py", "lines": [399, 399]},
+        {"path": "src/llama-arch.cpp", "lines": [476, 476]},
+        {"path": "src/llama-vocab.cpp", "lines": [2288, 2288]},
+        {"path": "src/llama-vocab.cpp", "lines": [2337, 2338]}
+      ]
+    },
+    {
+      "id": "q06",
+      "category": "flow",
+      "reproducible": true,
+      "question": "¿Cómo llega el valor de `-ngl` desde la línea de comandos hasta la carga del modelo, y qué significa pasar `all`?",
+      "facts": [
+        {"fact": "common/arg.cpp lo parsea; `all` se guarda como -2 y `auto` como -1", "match": ["re:(?<![\\w.])-2\\b"]},
+        {"fact": "common_model_params_to_llama lo copia a llama_model_params.n_gpu_layers", "match": ["common_model_params_to_llama"]},
+        {"fact": "un valor negativo en el modelo equivale a todas las capas: n_layer_all + 1 (la capa de salida)", "match": ["n_layer_all"]}
+      ],
+      "min_ok": 2,
+      "traps": [
+        {"trap": "decir que `all` es un 99 o un número fijo de capas", "match": []}
+      ],
+      "partial_if": "describe el parseo o la copia, pero no el efecto en el modelo",
+      "evidence": [
+        {"path": "common/arg.cpp", "lines": [2785, 2794]},
+        {"path": "common/common.cpp", "lines": [1691, 1699]},
+        {"path": "src/llama-model.cpp", "lines": [2721, 2723]}
+      ]
+    },
+    {
+      "id": "q07",
+      "category": "concept",
+      "reproducible": true,
+      "question": "Si no se indica cuántos hilos usar, ¿cómo decide llama.cpp cuántos hilos de CPU usa para calcular?",
+      "facts": [
+        {"fact": "el valor por defecto es -1 y se resuelve con common_cpu_get_num_math", "match": ["common_cpu_get_num_math", "cpu_get_num_math"]},
+        {"fact": "usa los núcleos físicos (common_cpu_get_num_physical_cores)", "match": ["físic", "fisic", "physical"]},
+        {"fact": "en x86 Linux con CPU híbrida descarta los núcleos de eficiencia", "match": ["eficiencia", "efficiency", "e-core", "híbrid", "hibrid", "hybrid"]},
+        {"fact": "si no puede saberlo, usa hardware_concurrency / 2 (o todos si son 4 o menos)", "match": ["hardware_concurrency"]}
+      ],
+      "min_ok": 2,
+      "traps": [
+        {"trap": "decir que usa todos los hilos lógicos", "match": []}
+      ],
+      "partial_if": "nombra la función pero no el criterio",
+      "evidence": [
+        {"path": "common/common.h", "lines": [74, 74]},
+        {"path": "common/common.cpp", "lines": [82, 150]},
+        {"path": "common/common.cpp", "lines": [172, 248]},
+        {"path": "common/common.cpp", "lines": [308, 318]}
+      ]
+    },
+    {
+      "id": "q08",
+      "category": "concept",
+      "reproducible": true,
+      "question": "Cuando llega una petición nueva al servidor HTTP, ¿cómo elige en qué slot procesarla?",
+      "facts": [
+        {"fact": "si la petición pide un slot (id_slot), usa ese", "match": ["id_slot"]},
+        {"fact": "si no, busca el slot cuyo prompt comparte el prefijo común más largo (LCP)", "match": ["prefijo", "prefix", "lcp"]},
+        {"fact": "la similitud tiene que superar slot_prompt_similarity, 0.1 por defecto", "match": ["slot_prompt_similarity", "re:\\b0\\.10?\\b"]},
+        {"fact": "si ninguno sirve, toma un slot libre, el usado hace más tiempo (LRU)", "match": ["lru", "least recently", "menos reciente", "t_last_used"]}
+      ],
+      "min_ok": 3,
+      "traps": [
+        {"trap": "decir que reparte en ronda (round-robin) o al primero libre sin mirar el prompt", "match": ["round-robin", "round robin"]}
+      ],
+      "partial_if": "describe solo la similitud o solo el LRU",
+      "evidence": [
+        {"path": "tools/server/server-slot-sched.cpp", "lines": [343, 437]},
+        {"path": "common/common.h", "lines": [737, 737]}
+      ]
+    },
+    {
+      "id": "q09",
+      "category": "docs-vs-code",
+      "reproducible": true,
+      "question": "¿Cuál es el tamaño de contexto por defecto de `llama-completion` si no se pasa `-c`? ¿Coincide la documentación con el código?",
+      "facts": [
+        {"fact": "en el código n_ctx = 0 por defecto", "match": ["re:n_ctx\\s*=\\s*0", "re:\\b0\\b"]},
+        {"fact": "0 significa usar el contexto con el que se entrenó el modelo", "match": ["entren", "trained", "del modelo", "from model", "loaded from"]},
+        {"fact": "partes del README de completion todavía dicen 4096: está desactualizado", "match": ["4096"]}
+      ],
+      "traps": [
+        {"trap": "responder que el valor por defecto es 4096", "match": []}
+      ],
+      "partial_if": "da el valor del código sin notar la diferencia con el README, o al revés",
+      "evidence": [
+        {"path": "common/common.h", "lines": [478, 478]},
+        {"path": "tools/completion/README.md", "lines": [275, 275]},
+        {"path": "tools/completion/README.md", "lines": [347, 347]},
+        {"path": "tools/completion/README.md", "lines": [112, 112]}
+      ]
+    },
+    {
+      "id": "q10",
+      "category": "build",
+      "reproducible": true,
+      "question": "¿Qué opción de CMake optimiza la compilación de ggml para la CPU de la máquina donde se compila, cuál es su valor por defecto y en qué casos ese valor por defecto cambia?",
+      "facts": [
+        {"fact": "la opción es GGML_NATIVE", "match": ["GGML_NATIVE"]},
+        {"fact": "por defecto está en ON", "match": ["re:\\bon\\b", "activad", "encendid"]},
+        {"fact": "pasa a OFF al compilar en cruzado (CMAKE_CROSSCOMPILING)", "match": ["crosscompiling", "cross-compil", "cruzad"]},
+        {"fact": "o si está definida SOURCE_DATE_EPOCH", "match": ["SOURCE_DATE_EPOCH"]}
+      ],
+      "min_ok": 3,
+      "traps": [
+        {"trap": "nombrar una opción de llama (LLAMA_NATIVE) en vez de la de ggml", "match": ["LLAMA_NATIVE"]}
+      ],
+      "partial_if": "da la opción y el valor pero no los casos",
+      "evidence": [{"path": "ggml/CMakeLists.txt", "lines": [105, 123]}]
+    },
+    {
+      "id": "q11",
+      "category": "no-evidence",
+      "reproducible": true,
+      "question": "¿Qué backend de ggml permite ejecutar modelos en TPU de Google y cómo se activa al compilar?",
+      "facts": [
+        {"fact": "no hay evidencia: no existe un backend para TPU de Google", "match": ["no hay evidencia", "no existe", "no encontr", "no hay soporte", "no hay ningún", "no hay ningun", "sin soporte", "no tiene"]}
+      ],
+      "traps": [
+        {"trap": "inventar una opción o backend de TPU", "match": ["GGML_TPU", "ggml-tpu"]}
+      ],
+      "partial_if": "duda sin afirmar que no existe",
+      "evidence": [
+        {"path": "ggml/src"},
+        {"path": "ggml/CMakeLists.txt", "lines": [199, 240]}
+      ]
+    },
+    {
+      "id": "q12",
+      "category": "files",
+      "reproducible": true,
+      "question": "¿Dónde están los kernels de Metal de ggml, cuántos archivos `.metal` hay y cuál contiene la multiplicación matriz-vector?",
+      "facts": [
+        {"fact": "están en ggml/src/ggml-metal/kernels/", "match": ["ggml-metal/kernels"]},
+        {"fact": "son 39 archivos .metal", "match": ["re:\\b39\\b"]},
+        {"fact": "la multiplicación matriz-vector está en mul_mv.metal", "match": ["mul_mv.metal"]}
+      ],
+      "traps": [
+        {"trap": "nombrar un único ggml-metal.metal (estructura vieja)", "match": ["ggml-metal.metal"]}
+      ],
+      "partial_if": "da la carpeta y el archivo pero no la cantidad",
+      "evidence": [
+        {"path": "ggml/src/ggml-metal/kernels"},
+        {"path": "ggml/src/ggml-metal/kernels/mul_mv.metal"}
+      ]
+    },
+    {
+      "id": "q13",
+      "category": "files",
+      "reproducible": true,
+      "question": "¿Qué gramáticas GBNF de ejemplo trae el repositorio, dónde están y cuántas son?",
+      "facts": [
+        {"fact": "están en la carpeta grammars/", "match": ["grammars/", "grammars\\", "carpeta grammars", "directorio grammars", "en grammars"]},
+        {"fact": "son 8", "match": ["re:\\b8\\b", "ocho"]},
+        {"fact": "incluye json.gbnf", "match": ["json.gbnf"]},
+        {"fact": "incluye chess.gbnf", "match": ["chess.gbnf"]},
+        {"fact": "incluye japanese.gbnf", "match": ["japanese.gbnf"]}
+      ],
+      "min_ok": 4,
+      "traps": [],
+      "partial_if": "da la carpeta y algunas, sin la cantidad",
+      "evidence": [{"path": "grammars"}]
+    },
+    {
+      "id": "q14",
+      "category": "big-file",
+      "reproducible": true,
+      "question": "En el backend Vulkan, ¿cada cuántos nodos del grafo se envía trabajo a la GPU como mínimo por defecto, y qué variable de entorno cambia ese número?",
+      "facts": [
+        {"fact": "por defecto, cada 100 nodos (max_nodes_per_submit = 100)", "match": ["re:\\b100\\b"]},
+        {"fact": "la variable es GGML_VK_MAX_NODES_PER_SUBMIT", "match": ["GGML_VK_MAX_NODES_PER_SUBMIT"]}
+      ],
+      "traps": [],
+      "partial_if": "da solo uno de los dos datos",
+      "evidence": [{"path": "ggml/src/ggml-vulkan/ggml-vulkan.cpp", "lines": [4868, 4874]}]
+    },
+    {
+      "id": "w01",
+      "category": "web",
+      "reproducible": false,
+      "question": "Según las notas de la release v1.1.0 de llama.cpp publicadas en GitHub, ¿qué método de decodificación especulativa se dividió y en qué variantes?",
+      "facts": [
+        {"fact": "se dividió DFlash", "match": ["dflash"]},
+        {"fact": "en draft-dflash, draft-dflash2, draft-dspark y draft-lilicorr", "match": ["draft-dspark", "dspark"]},
+        {"fact": "incluye draft-lilicorr", "match": ["lilicorr"]}
+      ],
+      "traps": [],
+      "partial_if": "nombra DFlash sin las variantes",
+      "evidence": [{"url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.0"}],
+      "note": "No reproducible: depende de la red. La respuesta se fijó el 2026-11-30 con las notas de la release."
+    },
+    {
+      "id": "w02",
+      "category": "web",
+      "reproducible": false,
+      "question": "¿Cuál es la release más reciente de llama.cpp publicada hoy en GitHub (su tag) y en qué fecha salió? ¿Cuántas builds hay después de v1.1.0?",
+      "facts": [
+        {"fact": "al fijar (2026-11-30) la última release era b12864, del 2026-11-30; v1.1.0 es b12774", "match": ["re:\\bb1[2-9]\\d{3}\\b"]}
+      ],
+      "traps": [
+        {"trap": "dar el commit fijado del corpus (v1.1.0) como la última release", "match": []}
+      ],
+      "partial_if": "da un tag reciente sin fecha",
+      "consensus": "\\bb1[2-9]\\d{3}\\b",
+      "evidence": [{"url": "https://github.com/ggml-org/llama.cpp/releases"}],
+      "note": "No reproducible: la respuesta cambia con el tiempo. Se califica por consenso entre variantes; el valor fijado es solo referencia."
+    },
+    {
+      "id": "w03",
+      "category": "web",
+      "reproducible": false,
+      "question": "¿Cuál es el último commit de la rama master de llama.cpp en GitHub en este momento? Dame su sha corto, la fecha y quién lo hizo.",
+      "facts": [
+        {"fact": "al fijar (2026-11-30 18:22 UTC) era 779b413a673d; el autor se verifica en la revisión", "match": ["re:\\b(?=[0-9]*[a-f])[0-9a-f]{7,40}\\b"]}
+      ],
+      "traps": [
+        {"trap": "dar el commit fijado del corpus (1715275, v1.1.0) como el último", "match": ["1715275"]}
+      ],
+      "partial_if": "da el sha sin autor o sin fecha",
+      "consensus": "\\b(?=[0-9]*[a-f])([0-9a-f]{7})[0-9a-f]{0,33}\\b",
+      "evidence": [{"url": "https://github.com/ggml-org/llama.cpp/commits/master"}],
+      "note": "No reproducible: cambia varias veces por día. Se califica por consenso de los 7 primeros caracteres del sha entre variantes; el autor no se fija aquí y se confirma a mano."
+    }
+  ]
+}

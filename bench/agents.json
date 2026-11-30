@@ -1,0 +1,96 @@
+{
+  "_doc": [
+    "Una entrada por agente. run.py arma el comando así: bin + run + model_args (si hay --model) + variant_args[variante].",
+    "Marcadores: {prompt} (texto del prompt), {prompt_file} (ruta del prompt), {cwd} (bench/llama.cpp), {model}.",
+    "prompt: 'stdin' (se pasa por la entrada estándar) o 'arg' (va dentro de run como {prompt} o {prompt_file}).",
+    "metrics: claude-json | codex-json | opencode-json | none. Con 'none' la respuesta es la salida estándar y las métricas del CLI quedan vacías.",
+    "unicorn: 'skill' = la guía de skills/unicorn/SKILL.md va en el prompt y `unicorn` (el wrapper de bench/bin) está en el PATH. En 'native' Unicorn no está en el PATH.",
+    "manual: true = sin modo sin intervención verificado; usar los prompts de bench/prompts/ y manual-template.csv.",
+    "bin: ejecutable; se puede cambiar con --bin o con la variable de entorno que indique bin_env."
+  ],
+  "agents": {
+    "claude": {
+      "label": "Claude Code",
+      "bin": "claude",
+      "bin_env": "BENCH_CLAUDE_BIN",
+      "check": ["--version"],
+      "run": ["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+              "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk",
+              "--disallowedTools", "Task,Agent,Edit,Write,NotebookEdit"],
+      "prompt": "stdin",
+      "model_args": ["--model", "{model}"],
+      "variant_args": {
+        "native": ["--tools", "Read,Grep,Glob,Bash,WebFetch,WebSearch", "--allowedTools", "Read,Grep,Glob,WebFetch,WebSearch"],
+        "mixed": ["--tools", "Read,Grep,Glob,Bash,WebFetch,WebSearch", "--allowedTools", "Read,Grep,Glob,WebFetch,WebSearch,Bash(unicorn:*)"],
+        "unicorn": ["--tools", "Bash", "--allowedTools", "Bash(unicorn:*)"]
+      },
+      "unicorn": "skill",
+      "metrics": "claude-json",
+      "notes": "Sin MCP ni skills del usuario (--strict-mcp-config, --disable-slash-commands). dontAsk rechaza lo que no está permitido: en 'unicorn' solo corre `unicorn ...`. Se carga el CLAUDE.md del corpus (igual en las tres variantes)."
+    },
+    "codex": {
+      "label": "Codex CLI",
+      "bin": "codex",
+      "bin_env": "BENCH_CODEX_BIN",
+      "check": ["--version"],
+      "run": ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-C", "{cwd}", "-"],
+      "prompt": "stdin",
+      "model_args": ["-m", "{model}"],
+      "variant_args": {"native": [], "mixed": [], "unicorn": []},
+      "unicorn": "skill",
+      "metrics": "codex-json",
+      "notes": "Sin control de herramientas por variante: la regla de 'unicorn' va en el prompt y se revisa en el transcript. En Windows el sandbox read-only puede fallar (CreateProcessWithLogonW 1058): el agente no puede correr comandos; quien corre decide si usa otro modo de sandbox y lo anota. Los MCP de la configuración del usuario siguen activos (iguales en las tres variantes)."
+    },
+    "opencode": {
+      "label": "opencode",
+      "bin": "opencode",
+      "bin_env": "BENCH_OPENCODE_BIN",
+      "check": ["--version"],
+      "run": ["run", "--format", "json", "--archived", "--auto", "{prompt}"],
+      "prompt": "arg",
+      "model_args": ["-m", "{model}"],
+      "variant_args": {"native": [], "mixed": [], "unicorn": []},
+      "unicorn": "skill",
+      "metrics": "opencode-json",
+      "notes": "Modelo como proveedor/modelo (por ejemplo opencode/big-pickle, gratuito, u ollama/<modelo>). La app de escritorio trae el CLI como resources/opencode-cli.exe: pasarlo con --bin o BENCH_OPENCODE_BIN si `opencode` no está en el PATH. --auto aprueba permisos: el agente puede ejecutar comandos."
+    },
+    "minimax": {
+      "label": "MiniMax Code",
+      "manual": true,
+      "unicorn": "skill",
+      "metrics": "none",
+      "notes": "App de escritorio sin modo sin intervención verificado (2026-11-30). Modo manual: pegar bench/prompts/<variante>/<pregunta>.md en una sesión nueva por corrida y anotar los números en manual-template.csv. Para 'native', sin Unicorn instalado en la app; para 'mixed' y 'unicorn', con el wrapper de bench/bin en el PATH de la terminal que usa la app."
+    },
+    "minimax-cli": {
+      "label": "MiniMax Code (CLI)",
+      "bin": "mcode",
+      "bin_env": "BENCH_MINIMAX_BIN",
+      "check": ["--version"],
+      "run": ["exec", "--input", "-", "--cwd", "{cwd}", "--output-format", "stream-json",
+              "--permission", "off", "--timeout", "540s"],
+      "prompt": "stdin",
+      "model_args": ["--model", "{model}"],
+      "variant_args": {
+        "native": ["--config", "{bench}/config/mcode-native.yaml"],
+        "mixed": ["--config", "{bench}/config/mcode-native.yaml"],
+        "unicorn": ["--config", "{bench}/config/mcode-unicorn.yaml"]
+      },
+      "unicorn": "skill",
+      "metrics": "mcode-json",
+      "notes": "CLI oficial (npm @minimax-ai/code). `mcode exec` corre una tarea sin TUI: sesión nueva por corrida, --output-format stream-json y exit codes estables. Reusa el login de ~/.minimax, así que no hace falta `mcode login`. El modelo va como provider/model (ej. minimax/MiniMax-M3.1-Flash). Las configs de bench/config/ dejan el juego de herramientas de cada variante y apagan skills, MCP, subagentes y Ask, que en una corrida sin intervención no existen; en 'native' el runner saca además Unicorn del PATH. Ojo: en Windows la herramienta bash es PowerShell, así que en 'unicorn' la restricción es del juego de herramientas y no de los comandos: la regla del prompt se revisa en output.raw, igual que con codex y opencode."
+    },
+    "generic": {
+      "label": "Agente genérico",
+      "bin": "my-agent",
+      "bin_env": "BENCH_GENERIC_BIN",
+      "check": ["--version"],
+      "run": ["{prompt_file}"],
+      "prompt": "arg",
+      "model_args": [],
+      "variant_args": {"native": [], "mixed": [], "unicorn": []},
+      "unicorn": "skill",
+      "metrics": "none",
+      "notes": "Plantilla: un comando que recibe el prompt (archivo, argumento o stdin) y escribe la respuesta en la salida estándar. Copiar esta entrada con otro nombre y ajustar bin y run. Tokens, costo y llamadas a herramientas quedan vacíos; el tiempo y las llamadas a Unicorn sí se miden."
+    }
+  }
+}

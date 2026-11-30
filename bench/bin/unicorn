@@ -1,0 +1,3 @@
+#!/bin/sh
+# Wrapper del benchmark: registra cada llamada y ejecuta el unicorn real (ver unicorn_wrap.py).
+exec "${UNICORN_BENCH_PYTHON:-python3}" "$(dirname "$0")/unicorn_wrap.py" "$@"

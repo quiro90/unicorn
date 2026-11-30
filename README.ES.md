@@ -220,7 +220,7 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.1.2] [-Package] [-TargetDir 
 | `crates/unicorn-cli` | Binario `unicorn` (CLI + MCP) |
 | `installer/` | Instalador en Go |
 | `skills/unicorn/SKILL.md` | Skill para agentes (plantilla con marcadores de motor) |
-| `bench/` | Benchmarks y datos |
+| `bench/` | Kit portable de medición con agentes ([README](bench/README.md)) |
 | `.litespec/` | Specs y documentación viva ([índice](.litespec/docs/index.md)) |
 
 ## Licencia

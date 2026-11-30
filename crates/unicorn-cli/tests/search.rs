@@ -746,7 +746,8 @@ fn paths_are_relative_to_cwd_not_to_path_arg() {
 
 #[test]
 fn eval_fixtures_basic_has_full_recall() {
-    let bench = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/fixtures-basic.json");
+    let bench =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic-queries.json");
     // cwd distinto de los fixtures: las rutas relativas del archivo se resuelven contra él
     let out = unicorn()
         .args([
