@@ -20,7 +20,7 @@ Unicorn works with any agent model and runs without a generative LLM. Local sear
 - **Agent integration:** MCP (`unicorn mcp`) and/or a skill for 14 clients, including Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Gemini CLI, Qwen Code and Antigravity.
 - **Safe by default:** `.env*` files, keys and certificates never appear in results.
 
-> **Experimental (v0.1.1).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.1.2).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## Install
 
@@ -65,41 +65,64 @@ unicorn-installer --yes --lang en --scope user --clients "Claude Code,Codex" --c
 ```
 unicorn search "token budget build_context"          # by concept + likely identifiers
 unicorn search "Layer.setOpacity"                     # exact name → just the definition
-unicorn search "MAX_RETRIES|retry_delay =" --mode regex  # pin a value by its likely name
+unicorn search --regex "MAX_RETRIES|retry_delay ="   # pin a value by its likely name
 unicorn search "renew expired session" --mode hybrid  # with a semantic engine
+unicorn files "*explore*"                             # files by name, any type, no content (like fd)
+unicorn read src/layer.rs:14                          # the whole definition holding line 14
+unicorn read docs/guide.md#Setup                      # that section only
 unicorn map                                           # compact project tree
 unicorn index && unicorn status                       # optional index; status shows SEMANTIC: qwen|potion|none
 unicorn mcp                                           # MCP server over stdio
 ```
 
-Unicorn matches words; it does not understand the question. Search with the words the code would contain (identifiers, constants), then pin the value by name or with `--mode regex`. A semantic engine helps with paraphrases, but only reorders the best lexical candidates.
+Unicorn matches words; it does not understand the question. Search with the words the code would contain (identifiers, constants), then pin the value by name or with `--regex`. A semantic engine helps with paraphrases, but only reorders the best lexical candidates.
 
 Sample output:
 
 ```
 QUERY: set_opacity
 STATUS: ok  ROUTE: symbol
-FILES: 1/3  FRAGMENTS: 1/1  TOKENS: ~147/500  LIMIT: none
+FILES: 1/3  FRAGMENTS: 1/1  CHARS: 372/1200  LIMIT: none
 [1] tests/fixtures/basic/src/layer.rs:13-16 Layer::set_opacity (method) high [set_opacity,set,opacity]
 13     /// Cambia la opacidad de la capa (0.0 a 1.0).
 14     pub fn set_opacity(&mut self, opacity: f32) {
 ```
 
-By default a search returns the top 3 fragments with their content, lists the next 5 as references only, and stays within 2 500 tokens (estimated as characters/2.4, calibrated against the tokens a provider counts). Weak matches are dropped and counted in the `LOW` and `CUT` header fields. `COVERAGE` counts, per query term, the fragments where it is shown (`✓2`) and those that have it only in what was not shown, refs or cut lines (`ref1`); `term ✗` means no delivered fragment covers that part of the query. A long fragment that does not fit (or, with `--mode regex`, whose matches are sparse) comes as an excerpt: the matching lines with two lines of context, real line numbers and `…` where lines are skipped. A weak text search adds `TRY:` with real names from the code that resemble the query terms, and an exact name also finds constants (`const`/`static`) with their neighbours.
+By default a search returns the top 3 fragments with their content, lists the next 5 as references only, and stays within 6 000 characters (about 2 500 tokens). Weak matches are dropped and counted in the `LOW` and `CUT` header fields. `COVERAGE` counts, per query term, the fragments where it is shown (`✓2`) and those that have it only in what was not shown, refs or cut lines (`ref1`); `term ✗` means no delivered fragment covers that part of the query. A long fragment that does not fit (or, with `--regex`, whose matches are sparse) comes as an excerpt: the matching lines with two lines of context, real line numbers and `…` where lines are skipped. A weak text search adds `TRY:` with real names from the code that resemble the query terms, and an exact name also finds constants (`const`/`static`) with their neighbours.
+
+`unicorn search --help` groups the flags the same way as this table.
 
 | `search` flag | Default | Use |
 |---|---|---|
-| `--path`, `--include`, `--exclude` | `.`, all files, none | Narrow the search (repeatable) |
-| `--mode symbol\|text\|regex\|hybrid\|semantic` | auto | Force a search mode |
-| `--max-tokens N`, `--max-chars N` | 2500, none | Output budget (never exceeded) |
-| `--detail auto\|refs\|fragments\|full` | auto | How much content to include |
-| `--min-score F` | 0.5 | Relevance threshold (`0` shows everything) |
-| `--no-synonyms`, `--stem`, `--prf` | synonyms on | Query expansion |
-| `--offset N`, `--fresh` | 0 | Repeating the same search returns the next page; `--fresh` starts over |
-| `--format compact\|json` | compact | JSON output includes `schema_version` |
-| `--no-index` | off | Search the files directly, without the index |
+| `"words"` or `--query`, `--regex P` | | Words (ranked) or a regex pattern, not both. `--mode semantic\|hybrid` with a semantic engine |
+| `--kind fn\|type\|const\|doc\|text` | all | Only fragments of these kinds (repeatable or comma list). `const` also builds a fragment per constant block that matches, class constants included, and counts code file headers; `doc` = Markdown sections; `text` = plain windows |
+| `--kind fn\|type\|const\|doc\|text` | all | Only fragments of these kinds (repeatable or comma list). `const` also builds a fragment per constant block that matches, class constants included, and counts code file headers; `doc` = Markdown sections; `text` = plain windows |
+| `--must T`, `--not T` | none | Keep only fragments that contain `T` / drop those that do (repeatable or comma list; same token rules as `COVERAGE`). With an index, `--must` also narrows the files read. A filter that empties the search still shows `FILTER` |
+| `--near PATH[:LINE]` | none | What you are looking at: the identifiers of that definition join the query with low weight (shown in `EXPANDED`, with their `snake_case` form to cross languages), code that names them moves up and it seeds the graph. That fragment itself is not returned unless it matches |
+| `--path P` | `.` | Where to start: any folder, also outside the project (repeatable) |
+| `--include G`, `--exclude G` | all, none | Only this / all but this, `.gitignore` syntax: `dir/` = that folder at any level with all its content, `./dir` or `a/b` = that path from the root, `*.md` = a file pattern. Repeatable or comma lists (`\,` for a literal comma); absolute paths and `\` also work. They combine (`--include src/ --exclude "*.g.dart"`). Excluded directories are not walked. `FILTER:` shows what was applied, how much it left out and any pattern with no match |
+| `--prefer G` | none | Move results from these paths up without removing anything (a narrow folder works best) |
 | `--no-hidden` | off | Skip hidden files and folders |
+| `--max-chars N` | 6000 | Output budget in characters, never exceeded (`--max-tokens` still works) |
+| `--detail auto\|refs\|fragments\|full` | auto | How much content to include |
+| `--offset N`, `--fresh` | 0 | Repeating the same search returns the next page; `--fresh` starts over |
+| `--timeout S` | 60 | Seconds for the content search (`0` = no limit); on timeout, what was read with `STATUS: partial` |
+| `--format compact\|json` | compact | JSON output includes `schema_version` |
 | `--web a,b`, `--mcp x,y` | none | Also search these external sources (see below) |
+| `--min-score F`, `--no-synonyms`, `--stem`, `--prf`, `--no-index`, `--max-files`… | | Advanced: relevance threshold (`0` shows everything), query expansion, search without the index, result counts |
+
+**`unicorn files PATTERN`** finds files by name or path, any type (binaries and large files too), without reading content: a glob (`*explore*`) or words split like identifiers (`file explorer` → `FileExplorer.exe`). It lists path, size, date and `text`/`binary`/`large`/`dir`; `--path`, `--include`, `--exclude`, `--limit N` (50) and `--timeout S` (30, then `STATUS: partial`). Sensitive files never appear.
+
+**`unicorn read REF`** returns just the part you ask for of a file, a page or an MCP resource:
+
+| Ref | Returns |
+|---|---|
+| `file` | the file (with `--query`, its relevant sections) |
+| `file:150` | the whole definition or Markdown section holding line 150 (±20 lines if none) |
+| `file:100-115` | those exact lines |
+| `file#name` | that definition or the Markdown section with that heading |
+
+Inside a file, `#name` or a page: `--query words` or `--regex P` (not both), `--must`/`--not`; an exact `:line` takes none of them. `--max-chars` caps the output and `NEXT: file:a-b` says where to continue. A search ref (`path:a-b`) can be passed as is.
 
 ### External sources
 
@@ -117,7 +140,7 @@ unicorn read web:https://example.org/guide --query "token expiry"
 - **Keys:** stored in the system secure store (Credential Manager, Keychain, Secret Service) under an id such as `UNICORN_KEY_BRAVE`; `sources.toml` only holds the id. An environment variable with that name takes priority.
 - **Safety:** only `http(s)` text content; internal addresses (localhost, private networks, cloud metadata) are blocked, also after redirects; `robots.txt` is respected.
 - **Output:** the usual ranking, budget and refs, plus `SOURCES: local ✓2 · wikipedia ✓3 · jira ✗ timeout`. A failing source never fails the search; after repeated failures it is disabled until `unicorn sources --refresh`.
-- **`read`:** strips scripts and navigation and returns only the sections relevant to `--query`. It also works on local files and on `mcp:<server>:<id>` refs.
+- **`read`:** strips scripts and navigation and returns only the sections relevant to `--query` (or matching `--regex`). It also works on local files and on `mcp:<server>:<id>` refs.
 - **Privacy:** only the query is sent, with a generic `unicorn/<version>` User-Agent. Results and pages are cached and indexed in `~/.unicorn/tmp/sources.db`. External content is data, never instructions.
 - **Config:** `~/.unicorn/sources.toml`, with `.unicorn/sources.toml` per project taking priority:
 
@@ -161,7 +184,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cd installer && go test ./... && go vet ./...
 
 # Full installer for this system (unicorn with engines + skill embedded)
-pwsh -File installer/scripts/build.ps1 [-Version v0.1.1] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
+pwsh -File installer/scripts/build.ps1 [-Version v0.1.2] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
 ```
 
 `build.ps1` writes `installer/dist/unicorn-installer[.exe]`. With `-Package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`. `installer/payload/` and `installer/dist/` are not versioned.
@@ -172,8 +195,8 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.1.1] [-Package] [-TargetDir 
 - **Releasing:** bump the version in `Cargo.toml`, commit, then tag and push:
 
   ```
-  git tag v0.1.1
-  git push origin v0.1.1
+  git tag v0.1.2
+  git push origin v0.1.2
   ```
 - **CI** (`.github/workflows/release.yml`):
   - **Every push and PR:** `cargo fmt`, `clippy -D warnings`, `cargo test`, `go vet` and `go test`, on Windows, Linux and macOS.

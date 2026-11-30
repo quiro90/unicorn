@@ -17,7 +17,7 @@
   - en búsquedas flojas, `TRY` propone identificadores reales de los 30 primeros candidatos cuyas partes coinciden con un término o un sinónimo o comparten prefijo de ≥4 letras (`suggest.rs`). No interpreta: son nombres que existen en el código.
 - **Sin juicio de vigencia:** Unicorn no decide si un doc o un spec archivado está desactualizado; da los datos (ruta, valor en el código) y la skill pide confirmar en código.
 - **Grafo:**
-  - `related.rs` combina por RRF el PageRank personalizado (`graph.rs`) con el ranking léxico (K 60, peso del grafo 0.3);
+  - `related.rs` combina por RRF el PageRank personalizado (`graph.rs`) con el ranking léxico (K 60, peso del grafo 0.3); las semillas son los 10 primeros (`SEED_COUNT`) más, con `--near`, los fragmentos del lugar mirado (`relate_seeded`, con el peso del mejor);
   - `family.rs` agrupa los fragmentos hermanos (Start, Update, Get, Stop…) en líneas `FAMILY`;
   - `mmr.rs` diversifica los resultados (λ 0.7).
 - **Expansión** (`expand.rs`):

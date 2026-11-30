@@ -9,6 +9,11 @@ pub fn estimate_tokens(s: &str) -> usize {
     (s.chars().count() * TOKENS).div_ceil(CHARS)
 }
 
+/// Tokens estimados de `chars` caracteres (redondeo hacia arriba).
+pub fn tokens_for(chars: usize) -> usize {
+    chars.saturating_mul(TOKENS).div_ceil(CHARS)
+}
+
 /// Caracteres que caben en `tokens`.
 pub fn chars_for(tokens: usize) -> usize {
     tokens.saturating_mul(CHARS) / TOKENS

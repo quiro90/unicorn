@@ -303,3 +303,79 @@ fn a_local_html_file_goes_through_the_same_extractor() {
         assert!(!out.contains(noise), "{noise}");
     }
 }
+
+#[test]
+fn a_location_brings_exactly_that_part() {
+    let sb = Sandbox::new();
+    sb.write(
+        "lib.rs",
+        "pub fn first() -> u32 {\n    let a = 1;\n    a + 1\n}\n\npub fn second() -> u32 {\n    2\n}\n",
+    );
+    let line = stdout_of(&sb.read(&["lib.rs:2"]));
+    assert!(line.contains("[1] lib.rs:1-4 first (fn)"), "{line}");
+    assert!(!line.contains("second"), "{line}");
+    let name = stdout_of(&sb.read(&["lib.rs#second"]));
+    assert!(name.contains("[1] lib.rs:6-8 second (fn)"), "{name}");
+    let exact = stdout_of(&sb.read(&["lib.rs:2-3"]));
+    assert!(
+        exact.contains("2     let a = 1;") && exact.contains("3     a + 1"),
+        "{exact}"
+    );
+    assert!(!exact.contains("pub fn first"), "{exact}");
+    let found = stdout_of(&sb.read(&["lib.rs", "--regex", r"fn s\w+"]));
+    assert!(
+        found.contains("second") && !found.contains("first"),
+        "{found}"
+    );
+    let kept = stdout_of(&sb.read(&["lib.rs", "--not", "let a"]));
+    assert!(kept.contains("second") && !kept.contains("first"), "{kept}");
+}
+
+#[test]
+fn a_markdown_heading_and_the_cap_say_where_to_continue() {
+    let sb = Sandbox::new();
+    let body: String = (1..=40).map(|i| format!("line {i} of billing\n")).collect();
+    sb.write(
+        "notes.md",
+        &format!("# Setup\ninstall\n\n# Billing\n{body}# Later\nx\n"),
+    );
+    let out = stdout_of(&sb.read(&["notes.md#billing", "--max-chars", "400"]));
+    assert!(out.contains("notes.md:4-"), "{out}");
+    assert!(
+        !out.contains("install") && !out.contains("# Later"),
+        "{out}"
+    );
+    let next = out
+        .lines()
+        .find(|l| l.starts_with("NEXT: notes.md:"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(next.ends_with("-44"), "{out}");
+}
+
+#[test]
+fn an_exact_location_takes_no_search() {
+    let sb = Sandbox::new();
+    sb.write("lib.rs", "pub fn first() {}\n");
+    assert!(!sb.read(&["lib.rs:1", "--query", "first"]).status.success());
+    assert!(
+        !sb.read(&["lib.rs", "--query", "a", "--regex", "b"])
+            .status
+            .success()
+    );
+    assert!(!sb.read(&["lib.rs#missing"]).status.success());
+}
+
+#[test]
+fn a_line_in_a_big_class_body_brings_its_constant_block_not_the_class() {
+    let sb = Sandbox::new();
+    let methods: String = (0..12)
+        .map(|i| format!("  int m{i}() {{\n    return {i};\n  }}\n\n"))
+        .collect();
+    sb.write(
+        "budget.dart",
+        &format!("class Budget {{\n  /// Tope absoluto.\n  static const maxLayers = 100;\n\n{methods}}}\n"),
+    );
+    let out = stdout_of(&sb.read(&["budget.dart:3"]));
+    assert!(out.contains("3   static const maxLayers = 100;"), "{out}");
+    assert!(!out.contains("int m5()"), "{out}");
+}

@@ -17,8 +17,8 @@ use crate::model::{DEFAULT_MIN_SCORE, Ranked, Relevance};
 use crate::render::render_compact;
 use crate::walk::{display_in_cwd, is_sensitive_file, path_has_excluded_dir};
 use crate::{
-    Candidate, Detail, Limits, Origin, Query, Ref, Response, Retrieved, build_context,
-    estimate_tokens, render_json,
+    Candidate, Detail, Limits, Origin, Query, Ref, Response, Retrieved, build_context, render_json,
+    tokens_for,
 };
 
 /// Secciones que se consideran a la vez: el resto del documento queda como refs.
@@ -34,8 +34,57 @@ pub enum Target {
     Web(String),
     /// `mcp:<server>:<id>`.
     Mcp { server: String, id: String },
-    /// Cualquier otra cosa es la ruta de un archivo.
-    File(PathBuf),
+    /// Cualquier otra cosa es la ruta de un archivo, con una ubicación opcional.
+    File(PathBuf, Option<Locate>),
+}
+
+/// Dónde leer dentro de un archivo: va pegado a la ruta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Locate {
+    /// `:150`: la definición o sección que contiene esa línea (1-based).
+    Line(usize),
+    /// `:100-115`: esas líneas exactas (1-based, inclusivas).
+    Lines(usize, usize),
+    /// `#nombre`: la definición con ese nombre o la sección Markdown con ese título.
+    Name(String),
+}
+
+impl Locate {
+    /// Ubicación exacta: no se le aplica búsqueda ni filtros.
+    fn is_exact(&self) -> bool {
+        !matches!(self, Self::Name(_))
+    }
+}
+
+/// `ruta:150`, `ruta:100-115` o `ruta#nombre`. Una ruta que existe tal cual gana.
+fn parse_file(reference: &str) -> Target {
+    let whole = || Target::File(PathBuf::from(reference), None);
+    if Path::new(reference).is_file() {
+        return whole();
+    }
+    if let Some((path, name)) = reference.rsplit_once('#')
+        && !name.is_empty()
+        && Path::new(path).is_file()
+    {
+        return Target::File(path.into(), Some(Locate::Name(name.to_owned())));
+    }
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    if let Some((path, spec)) = reference.rsplit_once(':')
+        && Path::new(path).is_file()
+    {
+        let at = match spec.split_once('-') {
+            Some((a, b)) if digits(a) && digits(b) => Some(Locate::Lines(
+                a.parse().unwrap_or(0),
+                b.parse().unwrap_or(0),
+            )),
+            None if digits(spec) => Some(Locate::Line(spec.parse().unwrap_or(0))),
+            _ => None,
+        };
+        if let Some(at) = at {
+            return Target::File(path.into(), Some(at));
+        }
+    }
+    whole()
 }
 
 impl Target {
@@ -57,7 +106,7 @@ impl Target {
         }
         Ok(match is_http(reference) {
             true => Self::Web(reference.to_owned()),
-            false => Self::File(PathBuf::from(reference)),
+            false => parse_file(reference),
         })
     }
 }
@@ -139,19 +188,60 @@ struct Meta<'a> {
     title: Option<&'a str>,
 }
 
+/// Qué traer de un documento abierto: ubicación, búsqueda y tope.
+#[derive(Debug, Default)]
+pub struct ReadOptions<'a> {
+    pub at: Option<&'a Locate>,
+    /// Palabras: secciones relevantes, ordenadas.
+    pub query: Option<&'a str>,
+    /// Patrón: secciones que coinciden, en el orden del documento.
+    pub regex: Option<&'a str>,
+    /// Cada sección entregada contiene todos estos términos (sin distinguir mayúsculas).
+    pub must: &'a [String],
+    /// Ninguna sección entregada contiene alguno de estos.
+    pub not: &'a [String],
+    pub max_chars: usize,
+}
+
 /// Resultado de `read`: la cabecera de la fuente y el contexto armado.
 pub struct Read {
     header: String,
     response: Response,
     meta: serde_json::Value,
+    /// `NEXT: ruta:desde-hasta` si el tope cortó lo pedido.
+    next: Option<String>,
 }
 
 impl Read {
-    /// Las secciones de `opened` que responden a `query` (o las primeras, sin ella) dentro de
-    /// `max_tokens`. La cabecera de la fuente también cuenta en el presupuesto.
-    pub fn new(query: Option<&str>, max_tokens: usize, opened: &Opened) -> Self {
-        let query = query.map_or("", str::trim);
-        let candidates = sections(opened);
+    /// Lo pedido de `opened` dentro de `max_chars`; la cabecera de la fuente también cuenta.
+    pub fn new(o: &ReadOptions, opened: &Opened) -> Result<Self> {
+        let query = o.query.map_or("", str::trim);
+        let filtered =
+            !query.is_empty() || o.regex.is_some() || !o.must.is_empty() || !o.not.is_empty();
+        if !query.is_empty() && o.regex.is_some() {
+            bail!("usá --query o --regex, no los dos");
+        }
+        if o.at.is_some_and(Locate::is_exact) && filtered {
+            bail!("el rango ya es exacto: --query, --regex, --must y --not van sin :línea");
+        }
+        if o.at.is_some() && !matches!(opened.origin, Origin::Local { .. }) {
+            bail!("`:línea` y `#nombre` son solo para archivos");
+        }
+        let regex = o
+            .regex
+            .map(|r| regex::RegexBuilder::new(r).case_insensitive(false).build())
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("--regex inválido: {e}"))?;
+        let (mut candidates, span_lines) = match o.at {
+            None => (sections(opened), 0),
+            Some(at) => located(opened, at, filtered)?,
+        };
+        let lower = |c: &Candidate| c.content.to_lowercase();
+        candidates.retain(|c| {
+            regex.as_ref().is_none_or(|r| r.is_match(&c.content))
+                && o.must.iter().all(|t| lower(c).contains(&t.to_lowercase()))
+                && !o.not.iter().any(|t| lower(c).contains(&t.to_lowercase()))
+        });
         let mut warnings = opened.warnings.clone();
         if candidates.is_empty() {
             warnings.push(
@@ -163,37 +253,60 @@ impl Read {
             );
         }
         let header = header(opened, &warnings);
-        let header_tokens = estimate_tokens(&header);
+        let header_chars = header.chars().count();
+        let max_chars = o.max_chars;
+        let avail = max_chars.saturating_sub(header_chars);
 
         let mut q = Query::new(query);
         q.limits = Limits {
             max_files: 1,
             max_fragments: MAX_SECTIONS,
-            max_fragment_lines: MAX_CHUNK_LINES,
-            max_tokens: max_tokens.saturating_sub(header_tokens),
-            max_chars: None,
+            // una ubicación se entrega entera (el tope de caracteres sigue mandando)
+            max_fragment_lines: MAX_CHUNK_LINES.max(span_lines),
+            max_tokens: tokens_for(avail),
+            max_chars: Some(avail),
             min_score: Some(DEFAULT_MIN_SCORE),
             detail: Detail::Fragments,
         };
+        let ends: Vec<(u32, u32)> = candidates
+            .iter()
+            .map(|c| {
+                (
+                    c.origin.lines().unwrap_or_default()[0],
+                    c.origin.lines().unwrap_or_default()[1],
+                )
+            })
+            .collect();
         let mut response = build_context(&q, retrieve(&q, candidates));
         response.warnings.extend(warnings);
-        response.tokens.used += header_tokens;
-        response.tokens.budget = max_tokens;
+        let next = next_line(&response, &ends);
+        response.chars.used += header_chars;
+        response.chars.budget = max_chars;
 
         let meta = Meta {
             origin: &opened.origin,
             reference: &opened.document.reference,
             title: opened.document.title.as_deref(),
         };
-        Self {
+        let next = next.map(|(line, end)| match &opened.origin {
+            Origin::Local { path, .. } => format!("NEXT: {path}:{line}-{end}\n"),
+            _ => String::new(),
+        });
+        Ok(Self {
             header,
             response,
             meta: serde_json::to_value(meta).expect("Meta es serializable"),
-        }
+            next,
+        })
     }
 
     pub fn render_compact(&self) -> String {
-        format!("{}{}", self.header, render_compact(&self.response))
+        format!(
+            "{}{}{}",
+            self.header,
+            render_compact(&self.response),
+            self.next.as_deref().unwrap_or("")
+        )
     }
 
     /// Una línea JSON: la respuesta de `search` más el documento leído.
@@ -201,6 +314,9 @@ impl Read {
         let mut json: serde_json::Value =
             serde_json::from_str(&render_json(&self.response)).expect("JSON válido");
         json["document"] = self.meta.clone();
+        if let Some(next) = &self.next {
+            json["next"] = next.trim_start_matches("NEXT: ").trim_end().into();
+        }
         json.to_string()
     }
 }
@@ -272,6 +388,234 @@ fn section(opened: &Opened, lines: &[&str], chunk: Chunk) -> Candidate {
     }
 }
 
+/// Las secciones de una ubicación y el largo del tramo más largo (para no cortarlo).
+/// `filtered`: con `#nombre` y búsqueda, se buscan secciones dentro del símbolo.
+fn located(opened: &Opened, at: &Locate, filtered: bool) -> Result<(Vec<Candidate>, usize)> {
+    let text = &opened.document.content;
+    let lines: Vec<&str> = text.lines().collect();
+    let path = match &opened.origin {
+        Origin::Local { path, .. } => path.clone(),
+        _ => unreachable!("solo archivos"),
+    };
+    let n = lines.len();
+    if n == 0 {
+        bail!("{path} está vacío");
+    }
+    let row = |l: usize| -> Result<usize> {
+        match l {
+            1.. if l <= n => Ok(l - 1),
+            _ => bail!("{path} tiene {n} líneas, no hay línea {l}"),
+        }
+    };
+    let spans: Vec<Span> = match at {
+        Locate::Line(l) => vec![enclosing(&path, text, row(*l)?, n)],
+        Locate::Lines(a, b) => {
+            let (a, b) = (row(*a)?, row((*b).min(n))?);
+            if a > b {
+                bail!("rango vacío: {a}-{b}", a = a + 1, b = b + 1);
+            }
+            vec![Span {
+                start: a,
+                end: b,
+                symbol: None,
+                kind: None,
+            }]
+        }
+        Locate::Name(name) => {
+            let found = named(&path, text, name);
+            if found.is_empty() {
+                bail!("no hay `{name}` en {path} (ni definición ni título)");
+            }
+            found
+        }
+    };
+    if filtered {
+        let inside = sections(opened)
+            .into_iter()
+            .filter(|c| {
+                let [s, e] = c.origin.lines().unwrap_or_default();
+                spans
+                    .iter()
+                    .any(|sp| s as usize > sp.start && e as usize <= sp.end + 1)
+            })
+            .collect();
+        return Ok((inside, 0));
+    }
+    let longest = spans.iter().map(|s| s.end - s.start + 1).max().unwrap_or(0);
+    let out = spans
+        .into_iter()
+        .map(|s| Candidate {
+            origin: Origin::local(&path, s.start as u32 + 1, s.end as u32 + 1),
+            content: lines[s.start..=s.end].join("\n"),
+            symbol: s.symbol,
+            kind: s.kind,
+            matches: vec![],
+            signature: None,
+            name_match: false,
+            decl_line: s.start as u32 + 1,
+            members: vec![],
+        })
+        .collect();
+    Ok((out, longest))
+}
+
+/// Un tramo de líneas 0-based, inclusivo, con su símbolo si es una definición.
+struct Span {
+    start: usize,
+    end: usize,
+    symbol: Option<String>,
+    kind: Option<String>,
+}
+
+/// Líneas a cada lado cuando la línea pedida no cae en ninguna definición ni sección.
+const READ_WINDOW: usize = 20;
+
+/// Un contenedor más largo que esto, con la línea en su cuerpo (fuera de sus métodos), no se
+/// entrega entero: se entrega el bloque de constantes que la contiene o una ventana.
+const BIG_CONTAINER_LINES: usize = 40;
+
+/// La definición más chica que contiene `row`, la sección Markdown, o una ventana.
+fn enclosing(path: &str, text: &str, row: usize, n: usize) -> Span {
+    if let Some(o) = crate::syntax::outline(path, text)
+        && let Some(d) = o
+            .defs
+            .iter()
+            .filter(|d| d.start <= row && row <= d.end)
+            .min_by_key(|d| d.end - d.start)
+    {
+        let has_members = o.defs.iter().any(|m| m.start > d.start && m.end <= d.end);
+        if has_members && d.end - d.start + 1 > BIG_CONTAINER_LINES {
+            return in_container(path, text, row, d);
+        }
+        return Span {
+            start: d.start,
+            end: d.end,
+            symbol: Some(d.symbol.clone()),
+            kind: Some(d.kind.clone()),
+        };
+    }
+    if let Some(h) = headings(text)
+        .into_iter()
+        .rev()
+        .find(|h| h.start <= row && row <= h.end)
+    {
+        return h;
+    }
+    Span {
+        start: row.saturating_sub(READ_WINDOW),
+        end: (row + READ_WINDOW).min(n - 1),
+        symbol: None,
+        kind: None,
+    }
+}
+
+/// Una línea del cuerpo de un contenedor grande (un campo, una constante): el bloque de
+/// constantes que la contiene, como en `--kind const`, o ±`READ_WINDOW` líneas dentro del
+/// contenedor.
+fn in_container(path: &str, text: &str, row: usize, d: &crate::syntax::Def) -> Span {
+    let mut hits = vec![false; text.lines().count()];
+    hits[row] = true;
+    let block =
+        crate::chunk::constant_chunks_at_hits(path, text, &crate::syntax::Structure::Parse, &hits)
+            .into_iter()
+            .find(|c| c.start <= row && row <= c.end);
+    if let Some(c) = block {
+        return Span {
+            start: c.start,
+            end: c.end,
+            symbol: c.symbol.or_else(|| Some(d.symbol.clone())),
+            kind: Some("const".into()),
+        };
+    }
+    Span {
+        start: row.saturating_sub(READ_WINDOW).max(d.start),
+        end: (row + READ_WINDOW).min(d.end),
+        symbol: Some(d.symbol.clone()),
+        kind: Some(d.kind.clone()),
+    }
+}
+
+/// Definiciones con ese nombre (corto o cualificado) o secciones con ese título.
+fn named(path: &str, text: &str, name: &str) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    if let Some(o) = crate::syntax::outline(path, text) {
+        for d in &o.defs {
+            let hit = d.name == name
+                || d.symbol == name
+                || d.symbol.ends_with(&format!(".{name}"))
+                || d.symbol.ends_with(&format!("::{name}"));
+            if hit {
+                out.push(Span {
+                    start: d.start,
+                    end: d.end,
+                    symbol: Some(d.symbol.clone()),
+                    kind: Some(d.kind.clone()),
+                });
+            }
+        }
+    }
+    if out.is_empty() {
+        out = headings(text)
+            .into_iter()
+            .filter(|h| {
+                h.symbol
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case(name.trim()))
+            })
+            .collect();
+    }
+    out
+}
+
+/// Secciones Markdown: cada título hasta el siguiente de su nivel o superior (fuera de bloques
+/// de código).
+fn headings(text: &str) -> Vec<Span> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found: Vec<(usize, usize, String)> = Vec::new();
+    let mut fence = false;
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = !fence;
+            continue;
+        }
+        if fence {
+            continue;
+        }
+        let level = t.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&level) && t[level..].starts_with(' ') {
+            let title = t[level..].trim().trim_end_matches('#').trim().to_owned();
+            found.push((i, level, title));
+        }
+    }
+    found
+        .iter()
+        .enumerate()
+        .map(|(k, (start, level, title))| {
+            let end = found[k + 1..]
+                .iter()
+                .find(|(_, l, _)| l <= level)
+                .map_or(lines.len() - 1, |(s, _, _)| s - 1);
+            Span {
+                start: *start,
+                end,
+                symbol: Some(title.clone()),
+                kind: Some("section".into()),
+            }
+        })
+        .collect()
+}
+
+/// Si el tope cortó un tramo pedido: desde qué línea seguir y hasta dónde llegaba.
+fn next_line(r: &Response, spans: &[(u32, u32)]) -> Option<(u32, u32)> {
+    let f = r.fragments.iter().rev().find(|f| f.truncated)?;
+    let [start, _] = f.lines();
+    let shown = f.content.as_deref().map_or(0, |c| c.lines().count()) as u32;
+    let end = spans.iter().find(|(s, _)| *s == start).map(|(_, e)| *e)?;
+    let line = start + shown;
+    (line <= end).then_some((line, end))
+}
+
 /// Con consulta, secciones puntuadas; sin ella, todas en el orden del documento.
 fn retrieve(q: &Query, candidates: Vec<Candidate>) -> Retrieved {
     if !q.text.is_empty() {
@@ -318,7 +662,10 @@ mod tests {
                 id: "A:1".into()
             }
         );
-        assert_eq!(parse("src/main.rs"), Target::File("src/main.rs".into()));
+        assert_eq!(
+            parse("src/main.rs"),
+            Target::File("src/main.rs".into(), None)
+        );
         assert!(Target::parse("web:ftp://x").is_err());
         assert!(Target::parse("mcp:jira").is_err());
     }
@@ -343,7 +690,15 @@ mod tests {
     #[test]
     fn without_a_query_the_sections_keep_the_document_order() {
         let opened = markdown("# Uno\nprimero\n## Dos\nsegundo\n## Tres\ntercero\n");
-        let out = Read::new(None, 1500, &opened).render_compact();
+        let out = Read::new(
+            &ReadOptions {
+                max_chars: 1500,
+                ..ReadOptions::default()
+            },
+            &opened,
+        )
+        .unwrap()
+        .render_compact();
         let positions: Vec<usize> = ["primero", "segundo", "tercero"]
             .iter()
             .map(|t| out.find(t).unwrap())
@@ -357,7 +712,15 @@ mod tests {
 
     #[test]
     fn an_empty_page_asks_for_javascript() {
-        let out = Read::new(None, 1500, &markdown("")).render_compact();
+        let out = Read::new(
+            &ReadOptions {
+                max_chars: 1500,
+                ..ReadOptions::default()
+            },
+            &markdown(""),
+        )
+        .unwrap()
+        .render_compact();
         assert!(out.contains("STATUS: empty"), "{out}");
         assert!(
             out.contains("WARNING: la página requiere JavaScript"),

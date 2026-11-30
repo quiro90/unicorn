@@ -8,7 +8,7 @@ use crate::render::{render_compact, render_fragment};
 use crate::suggest::suggestions;
 use crate::symbol::{identifiers, short_name};
 use crate::tokenize::unique_tokens;
-use crate::tokens::{chars_for, estimate_tokens};
+use crate::tokens::chars_for;
 
 const MAX_OMITTED_REFS: usize = 5;
 /// Mínimo de líneas que deben caber al recortar por presupuesto.
@@ -105,11 +105,9 @@ fn plan(q: &Query, r: &Retrieved) -> Plan {
 pub fn build_context(q: &Query, r: Retrieved) -> Response {
     let l = &q.limits;
     let tok_chars = chars_for(token_budget(q, &r));
-    // Presupuesto duro en caracteres: el más restrictivo de ambos.
-    let (budget, label) = match l.max_chars {
-        Some(c) if c < tok_chars => (c, LimitKind::Chars),
-        _ => (tok_chars, LimitKind::Tokens),
-    };
+    // Presupuesto duro en caracteres: el del usuario, acotado por el tope de la vía.
+    let budget = l.max_chars.map_or(tok_chars, |c| c.min(tok_chars));
+    let label = LimitKind::Chars;
 
     // La cabecera global y la línea OMITTED también cuentan: se reserva su
     // tamaño iterando hasta que el render completo cabe.
@@ -118,9 +116,10 @@ pub fn build_context(q: &Query, r: Retrieved) -> Response {
     let mut resp = assemble(q, &r, &plan, 0, label);
     for _ in 0..64 {
         resp = assemble(q, &r, &plan, budget.saturating_sub(reserve), label);
-        // dos pasadas: el número de tokens usados forma parte del render
-        resp.tokens.used = estimate_tokens(&render_compact(&resp));
-        resp.tokens.used = estimate_tokens(&render_compact(&resp));
+        resp.chars.budget = budget;
+        // dos pasadas: el número de caracteres usados forma parte del render
+        resp.chars.used = render_compact(&resp).chars().count();
+        resp.chars.used = render_compact(&resp).chars().count();
         let len = render_compact(&resp).chars().count();
         if len <= budget {
             return resp;
@@ -680,6 +679,8 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     } else {
         Status::Ok
     };
+    // un plazo vencido manda sobre el resto: la IA tiene que saber que falta algo
+    let status = if r.partial { Status::Partial } else { status };
     // búsqueda de texto floja (sin contenido o con algún término sin ver): nombres del código
     let weak = matches!(status, Status::LowConfidence) || coverage.iter().any(|c| c.visible == 0);
     let suggestions = match r.route {
@@ -690,7 +691,7 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     };
 
     Response {
-        schema_version: 3,
+        schema_version: 5,
         sources: r.sources.clone(),
         query: q.text.clone(),
         status,
@@ -702,9 +703,9 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
             delivered: frags.len(),
             found: r.ranked.len(),
         },
-        tokens: TokenUsage {
+        chars: CharUsage {
             used: 0,
-            budget: token_budget(q, r),
+            budget: chars_for(token_budget(q, r)),
         },
         limit,
         fragments: frags,
@@ -720,6 +721,7 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
         families,
         warnings: r.warnings.clone(),
         stale: r.stale,
+        filters: r.filters.clone(),
         offset: q.offset,
     }
 }
@@ -728,6 +730,7 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
 mod tests {
     use super::*;
     use crate::render::{render_compact, render_json};
+    use crate::tokens::estimate_tokens;
 
     fn cand(path: &str, start: u32, n: u32) -> Candidate {
         Candidate {
@@ -773,6 +776,8 @@ mod tests {
             warnings: vec![],
             stale: 0,
             sources: vec![],
+            filters: None,
+            partial: false,
         }
     }
     fn many(n: usize, lines: u32) -> Retrieved {
@@ -793,7 +798,7 @@ mod tests {
         let q = Query::new("x");
         let r = build_context(&q, Retrieved::default());
         assert_eq!(r.status, Status::Empty);
-        assert_eq!(r.schema_version, 3);
+        assert_eq!(r.schema_version, 5);
         assert!(render_json(&r).contains("\"status\":\"empty\""));
     }
 
@@ -806,13 +811,13 @@ mod tests {
         let r = build_context(&q, many(30, 50));
         let out = render_compact(&r);
         assert!(estimate_tokens(&out) <= 1000, "{}", estimate_tokens(&out));
-        assert_eq!(r.limit, Some(LimitKind::Tokens));
+        assert_eq!(r.limit, Some(LimitKind::Chars));
         assert_eq!(r.status, Status::Truncated);
         assert!(!r.fragments.is_empty());
         assert_eq!(r.omitted_count, 30 - r.fragments.len());
         assert_eq!(r.omitted.len(), 5);
         assert!(out.contains(&format!("(+{})", r.omitted_count - 5)));
-        assert_eq!(r.tokens.used, estimate_tokens(&out));
+        assert_eq!(r.chars.used, out.chars().count());
     }
 
     #[test]
@@ -946,10 +951,10 @@ mod tests {
         let out = render_compact(&r);
         // líneas numeradas; sin `sig:` porque el contenido ya empieza por la declaración
         let expected = format!(
-            "QUERY: opacity\nSTATUS: ok  ROUTE: text\nFILES: 1/1  FRAGMENTS: 1/1  TOKENS: ~{}/2500  LIMIT: none\n\
+            "QUERY: opacity\nSTATUS: ok  ROUTE: text\nFILES: 1/1  FRAGMENTS: 1/1  CHARS: {}/6000  LIMIT: none\n\
              [1] a/layer.rs:45-46 Layer.set_opacity (method) high [opacity,layer]\n\
              45 fn set_opacity() {{\n46 }}\n",
-            estimate_tokens(&out)
+            out.chars().count()
         );
         assert_eq!(out, expected);
     }
@@ -1309,14 +1314,14 @@ mod tests {
         let mut rt = many(3, 60);
         rt.token_cap = Some(167);
         let r = build_context(&q, rt);
-        assert_eq!(r.tokens.budget, 167);
+        assert_eq!(r.chars.budget, chars_for(167));
         assert!(estimate_tokens(&render_compact(&r)) <= 167);
         // el tope nunca amplía el presupuesto del usuario
         let mut q = Query::new("x");
         q.limits.max_tokens = 83;
         let mut rt = many(1, 3);
         rt.token_cap = Some(500);
-        assert_eq!(build_context(&q, rt).tokens.budget, 83);
+        assert_eq!(build_context(&q, rt).chars.budget, chars_for(83));
     }
 
     #[test]

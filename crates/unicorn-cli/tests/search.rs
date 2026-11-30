@@ -216,7 +216,7 @@ fn indexed_and_direct_search_have_identical_output() {
 #[test]
 fn local_results_carry_their_origin_and_no_sources_line() {
     let v = json("set_opacity", &["--include", "src/**"]);
-    assert_eq!(v["schema_version"], 3);
+    assert_eq!(v["schema_version"], 5);
     assert_eq!(v["fragments"][0]["origin"], "local");
     assert!(v.get("sources").is_none());
     let (code, out) = run(&[
@@ -383,8 +383,8 @@ fn identifier_query_routes_to_the_exact_definition_within_300_tokens() {
     let frs = v["fragments"].as_array().unwrap();
     assert_eq!(frs.len(), 1, "{v}");
     assert_eq!(frs[0]["symbol"], "Layer::set_opacity");
-    assert_eq!(v["tokens"]["budget"], 500);
-    assert!(v["tokens"]["used"].as_u64().unwrap() <= 300, "{v}");
+    assert_eq!(v["chars"]["budget"], 1200);
+    assert!(v["chars"]["used"].as_u64().unwrap() <= 720, "{v}");
     let (_, out) = run(&["search", "Mixer.SetGain"]);
     assert!(out.contains("STATUS: ok  ROUTE: symbol"), "{out}");
 }
@@ -407,7 +407,7 @@ fn mixed_query_gives_exact_definition_with_content_and_text_as_refs() {
     assert!(frs[0]["content"].is_string());
     assert!(frs.len() > 1, "{v}");
     assert!(frs[1..].iter().all(|f| f.get("content").is_none()), "{v}");
-    assert_eq!(v["tokens"]["budget"], 670);
+    assert_eq!(v["chars"]["budget"], 1608);
     let (_, out) = run(&["search", q]);
     assert!(out.contains("ROUTE: mixed"), "{out}");
     assert!(out.contains("COVERAGE:"), "{out}");
@@ -1049,4 +1049,521 @@ fn search_without_index_keeps_state_out_of_the_project() {
     assert!(!root.join("src/.unicorn").exists());
     assert!(home.join(".unicorn/tmp/memory.db").is_file());
     let _ = fs::remove_dir_all(&home);
+}
+
+/// Las formas de escribir una ruta en `--exclude` excluyen lo mismo y lo dicen en `FILTER`.
+#[test]
+fn exclude_accepts_relative_dot_absolute_and_backslash_paths() {
+    let abs = fixtures().join("src");
+    let abs = abs.to_string_lossy();
+    let mut forms = vec!["src", "src/", "./src", abs.as_ref()];
+    if cfg!(windows) {
+        forms.push(r".\src");
+    }
+    for form in forms {
+        let v = json("API_KEY", &["--exclude", form]);
+        let ps = paths(&v);
+        assert!(ps.iter().all(|p| !p.starts_with("src/")), "{form}: {ps:?}");
+        assert_eq!(v["filters"]["excluded_dirs"], 1, "{form}: {}", v["filters"]);
+        assert!(
+            v["filters"]["unmatched"].as_array().unwrap().is_empty(),
+            "{form}"
+        );
+    }
+    let ps = paths(&json("API_KEY", &[]));
+    assert!(ps.contains(&"src/config.rs".to_string()), "{ps:?}");
+}
+
+#[test]
+fn exclude_parent_path_from_a_subdirectory() {
+    let (code, out) = run_in(
+        &fixtures().join("lib"),
+        &["search", "API_KEY", "--path", "..", "--exclude", "../src"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("FILTER: -/src"), "{out}");
+    assert!(!out.contains("src/config.rs"), "{out}");
+}
+
+#[test]
+fn exclude_takes_a_comma_list() {
+    let v = json("API_KEY", &["--exclude", "src/,generated/**"]);
+    let ps = paths(&v);
+    assert!(
+        ps.iter()
+            .all(|p| !p.starts_with("src/") && !p.starts_with("generated/")),
+        "{ps:?}"
+    );
+    assert_eq!(
+        v["filters"]["exclude"],
+        serde_json::json!(["src/", "generated/**"])
+    );
+}
+
+#[test]
+fn a_pattern_that_matches_nothing_is_reported() {
+    let (code, out) = run(&["search", "API_KEY", "--path", ".", "--exclude", "nada/"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("FILTER: -nada/") && out.contains("no match: nada/"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_path_outside_the_search_is_an_error() {
+    let (code, _) = run(&[
+        "search",
+        "API_KEY",
+        "--path",
+        ".",
+        "--exclude",
+        "../elsewhere",
+    ]);
+    assert_ne!(code, 0);
+}
+
+#[test]
+fn without_filters_there_is_no_filter_line() {
+    let (code, out) = run(&["search", "API_KEY", "--path", "."]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("FILTER"), "{out}");
+    assert!(json("API_KEY", &[]).get("filters").is_none());
+}
+
+/// Carpeta de prueba para `--include`/`--exclude`: carpetas, nombres y patrones.
+fn include_tree() -> TestIndex {
+    let project = TestIndex::new("include");
+    let root = &project.0;
+    for dir in ["docs/api", "src/docs", "other"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for file in [
+        "docs/a.md",
+        "docs/api/b.rs",
+        "src/main.rs",
+        "src/docs/c.rs",
+        "other/docs",
+        "README.md",
+    ] {
+        fs::write(root.join(file), format!("zebra marker {file}\n")).unwrap();
+    }
+    project
+}
+
+fn found_in(root: &Path, flags: &[&str]) -> Vec<String> {
+    let mut args = vec![
+        "search",
+        "zebra",
+        "--no-index",
+        "--min-score",
+        "0",
+        "--format",
+        "json",
+    ];
+    args.extend_from_slice(flags);
+    let (code, out) = run_in(root, &args);
+    assert_eq!(code, 0, "{flags:?}: {out}");
+    let mut found = paths(&serde_json::from_str(&out).unwrap());
+    found.sort();
+    found
+}
+
+#[test]
+fn include_takes_folders_names_and_file_patterns() {
+    let project = include_tree();
+    let root = &project.0;
+    // `docs/`: cualquier carpeta llamada docs; `./docs`: solo la de la raíz
+    let docs = ["docs/a.md", "docs/api/b.rs"];
+    assert_eq!(
+        found_in(root, &["--include", "docs/"]),
+        ["docs/a.md", "docs/api/b.rs", "src/docs/c.rs"]
+    );
+    assert_eq!(found_in(root, &["--include", "./docs"]), docs);
+    assert_eq!(
+        found_in(root, &["--include", "src/docs"]),
+        ["src/docs/c.rs"]
+    );
+    assert_eq!(
+        found_in(root, &["--include", "docs"]),
+        ["docs/a.md", "docs/api/b.rs", "other/docs", "src/docs/c.rs"]
+    );
+    assert_eq!(
+        found_in(root, &["--include", "*.md"]),
+        ["README.md", "docs/a.md"]
+    );
+    assert_eq!(found_in(root, &["--include", "docs/*.md"]), ["docs/a.md"]);
+    let abs = root.join("docs").to_string_lossy().into_owned();
+    assert_eq!(found_in(root, &["--include", &abs]), docs);
+}
+
+#[test]
+fn include_and_exclude_combine() {
+    let project = include_tree();
+    let root = &project.0;
+    assert_eq!(
+        found_in(root, &["--include", "docs/", "--exclude", "*.rs"]),
+        ["docs/a.md"]
+    );
+    assert_eq!(
+        found_in(root, &["--exclude", "docs/"]),
+        ["README.md", "other/docs", "src/main.rs"]
+    );
+    let (code, _) = run_in(root, &["search", "zebra", "--only", "code"]);
+    assert_ne!(code, 0, "--only ya no existe");
+}
+
+#[test]
+fn kind_const_returns_only_constants() {
+    let project = TestIndex::new("kind-const");
+    let root = &project.0;
+    fs::write(
+        root.join("limits.rs"),
+        "use std::fmt;\n\n/// Tope de capas.\npub const MAX_LAYERS: u32 = 100;\n\npub fn max_layers_for(width: u32) -> u32 {\n    // capas según el ancho\n    MAX_LAYERS.min(width / 10)\n}\n\npub struct Layers {\n    count: u32,\n}\n",
+    )
+    .unwrap();
+    let all = project.run(
+        root,
+        &["search", "max layers", "--fresh", "--format", "json"],
+    );
+    let all: Value = serde_json::from_str(&all).unwrap();
+    assert!(
+        all["fragments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["kind"] == "fn"),
+        "{all}"
+    );
+    let out = project.run(
+        root,
+        &[
+            "search",
+            "max layers",
+            "--kind",
+            "const",
+            "--fresh",
+            "--format",
+            "json",
+        ],
+    );
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let kinds: Vec<_> = v["fragments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(!kinds.is_empty(), "{out}");
+    assert!(
+        kinds.iter().all(|k| k == "const" || k == "header"),
+        "{kinds:?}"
+    );
+    assert_eq!(v["filters"]["kind"], serde_json::json!(["const"]));
+    let compact = project.run(
+        root,
+        &["search", "max layers", "--kind", "const", "--fresh"],
+    );
+    assert!(compact.contains("FILTER: kind: const\n"), "{compact}");
+}
+
+#[test]
+fn unknown_kind_lists_the_valid_ones() {
+    let mut cmd = unicorn();
+    let out = cmd
+        .current_dir(fixtures())
+        .args(["search", "layer", "--kind", "funcion"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("fn, type, const, doc, text"), "{err}");
+}
+
+fn must_not_project() -> TestIndex {
+    let project = TestIndex::new("must-not");
+    let root = &project.0;
+    fs::write(
+        root.join("save.dart"),
+        "class Saver {\n  /// guarda el documento\n  void save() {\n    if (_isBusy()) return;\n    write();\n  }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("load.dart"),
+        "class Loader {\n  /// guarda una copia al cargar\n  void load() {\n    read();\n  }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("proto.dart"),
+        "class ProtoSaver {\n  /// guarda en proto\n  void saveProto() {\n    proto.write();\n  }\n}\n",
+    )
+    .unwrap();
+    project
+}
+
+#[test]
+fn must_keeps_only_fragments_with_the_term_and_not_drops_them() {
+    let project = must_not_project();
+    let root = &project.0;
+    let base = project.run(root, &["search", "guarda", "--fresh", "--min-score", "0"]);
+    assert!(
+        base.contains("proto.dart") && base.contains("save.dart"),
+        "{base}"
+    );
+    let must = project.run(
+        root,
+        &[
+            "search",
+            "guarda",
+            "--must",
+            "isBusy",
+            "--fresh",
+            "--min-score",
+            "0",
+        ],
+    );
+    assert!(
+        must.contains("save.dart") && !must.contains("load.dart"),
+        "{must}"
+    );
+    assert!(!must.contains("proto.dart"), "{must}");
+    assert!(must.contains("FILTER: must: isBusy\n"), "{must}");
+    let not = project.run(
+        root,
+        &[
+            "search",
+            "guarda",
+            "--not",
+            "proto",
+            "--fresh",
+            "--min-score",
+            "0",
+        ],
+    );
+    assert!(
+        !not.contains("proto.dart") && not.contains("save.dart"),
+        "{not}"
+    );
+}
+
+#[test]
+fn a_must_that_empties_the_search_shows_the_filter() {
+    let project = must_not_project();
+    let root = &project.0;
+    let out = project.run(root, &["search", "guarda", "--must", "nowhere", "--fresh"]);
+    assert!(out.contains("STATUS: empty"), "{out}");
+    assert!(out.contains("FILTER: must: nowhere"), "{out}");
+}
+
+#[test]
+fn prefer_moves_a_path_up_without_dropping_the_rest() {
+    let project = TestIndex::new("prefer");
+    let root = &project.0;
+    fs::create_dir_all(root.join("ui")).unwrap();
+    fs::create_dir_all(root.join("state")).unwrap();
+    fs::write(
+        root.join("ui/panel.dart"),
+        "/// autosave delay shown in the panel\nvoid panelLabel() {\n  show();\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("state/saver.dart"),
+        "/// autosave delay: the autosave waits this delay\nvoid saveLater() {\n  wait();\n}\n",
+    )
+    .unwrap();
+    let order = |extra: &[&str]| -> Vec<String> {
+        let mut args = vec![
+            "search",
+            "autosave delay",
+            "--fresh",
+            "--format",
+            "json",
+            "--min-score",
+            "0",
+        ];
+        args.extend_from_slice(extra);
+        let v: Value = serde_json::from_str(&project.run(root, &args)).unwrap();
+        paths(&v)
+    };
+    let base = order(&[]);
+    assert_eq!(
+        base.first().map(String::as_str),
+        Some("state/saver.dart"),
+        "{base:?}"
+    );
+    let preferred = order(&["--prefer", "./ui/"]);
+    assert_eq!(
+        preferred.first().map(String::as_str),
+        Some("ui/panel.dart"),
+        "{preferred:?}"
+    );
+    assert!(
+        preferred.contains(&"state/saver.dart".to_string()),
+        "{preferred:?}"
+    );
+    let compact = project.run(
+        root,
+        &["search", "autosave delay", "--fresh", "--prefer", "state/"],
+    );
+    assert!(compact.contains("FILTER: prefer: state/\n"), "{compact}");
+}
+
+#[test]
+fn near_lifts_what_the_viewed_code_calls() {
+    let project = TestIndex::new("near");
+    let root = &project.0;
+    fs::write(
+        root.join("ui.dart"),
+        "void showTiles() {\n  engine.paintTiles(count);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("core.rs"),
+        "pub fn pe_paint_tiles(count: u32) {\n    push(count);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("other.rs"),
+        "/// tiles count\npub fn tiles_count_total() -> u32 {\n    0\n}\n",
+    )
+    .unwrap();
+    let order = |extra: &[&str]| -> Vec<String> {
+        let mut args = vec![
+            "search",
+            "tiles count",
+            "--fresh",
+            "--format",
+            "json",
+            "--min-score",
+            "0",
+        ];
+        args.extend_from_slice(extra);
+        let v: Value = serde_json::from_str(&project.run(root, &args)).unwrap();
+        paths(&v)
+    };
+    let base = order(&[]);
+    let near = order(&["--near", "ui.dart:2"]);
+    let at = |v: &[String], p: &str| v.iter().position(|x| x == p);
+    assert!(
+        at(&near, "core.rs") < at(&base, "core.rs").or(Some(usize::MAX)),
+        "{base:?} → {near:?}"
+    );
+    assert!(at(&near, "core.rs") < at(&near, "other.rs"), "{near:?}");
+    let compact = project.run(
+        root,
+        &["search", "tiles count", "--fresh", "--near", "ui.dart:2"],
+    );
+    assert!(compact.contains("FILTER: near: ui.dart:2\n"), "{compact}");
+    assert!(compact.contains("+paint_tiles"), "{compact}");
+}
+
+fn files_project() -> TestIndex {
+    let project = TestIndex::new("files");
+    let root = &project.0;
+    fs::create_dir_all(root.join("tools/file_explorer")).unwrap();
+    fs::write(root.join("tools/explorer.bin"), b"AB\0\0binary").unwrap();
+    fs::write(root.join("tools/FileExplorer.bin"), b"AB\0\0binary").unwrap();
+    fs::write(
+        root.join("tools/file_explorer/readme.txt"),
+        "how to explore\n",
+    )
+    .unwrap();
+    fs::write(root.join("tools/notes.txt"), "nothing\n").unwrap();
+    fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+    fs::write(root.join("explore.pem"), "key\n").unwrap();
+    project
+}
+
+#[test]
+fn files_finds_binaries_by_glob_and_never_sensitive_ones() {
+    let project = files_project();
+    let root = &project.0;
+    let out = project.run(root, &["files", "*explore*"]);
+    assert!(out.starts_with("FILES: *explore*\nSTATUS: ok\n"), "{out}");
+    assert!(
+        out.contains("tools/explorer.bin ·") && out.contains("· binary"),
+        "{out}"
+    );
+    assert!(out.contains("tools/FileExplorer.bin"), "{out}");
+    assert!(
+        out.contains("tools/file_explorer/ · 1 files · dir"),
+        "{out}"
+    );
+    assert!(!out.contains(".pem") && !out.contains(".env"), "{out}");
+    let excluded = project.run(
+        root,
+        &["files", "*explore*", "--exclude", "tools/file_explorer/"],
+    );
+    assert!(
+        !excluded.contains("readme.txt") && excluded.contains("FILTER: -tools/file_explorer/"),
+        "{excluded}"
+    );
+}
+
+#[test]
+fn files_terms_prefer_the_name_and_json_lists_items() {
+    let project = files_project();
+    let root = &project.0;
+    let out = project.run(root, &["files", "file explorer", "--format", "json"]);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["schema_version"], 5);
+    let items = v["names"]["items"].as_array().unwrap();
+    assert_eq!(items[0]["path"], "tools/FileExplorer.bin", "{out}");
+    assert_eq!(items[0]["kind"], "binary");
+    assert!(
+        items.iter().all(|i| i["path"] != "tools/notes.txt"),
+        "{out}"
+    );
+}
+
+#[test]
+fn files_limits_apply_and_search_no_longer_takes_files() {
+    let project = files_project();
+    let root = &project.0;
+    let limited = project.run(root, &["files", "*explore*", "--limit", "1"]);
+    assert!(
+        limited.contains("NAMES: 1/") && limited.contains("MORE: "),
+        "{limited}"
+    );
+    let partial = project.run(root, &["files", "*", "--timeout", "0.000001"]);
+    assert!(partial.contains("STATUS: partial"), "{partial}");
+    let (code, _) = run_in(root, &["search", "explore", "--files", "*.txt"]);
+    assert_ne!(code, 0, "search --files ya no existe");
+}
+
+#[test]
+fn search_without_query_is_an_error() {
+    let (code, _) = run(&["search", "--path", "."]);
+    assert_ne!(code, 0);
+}
+
+#[test]
+fn content_timeout_marks_the_search_partial() {
+    let (code, out) = run(&[
+        "search",
+        "layer opacity",
+        "--path",
+        ".",
+        "--timeout",
+        "0.000001",
+        "--no-index",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("STATUS: partial"), "{out}");
+}
+
+#[test]
+fn regex_flag_equals_mode_regex_and_query_flag_equals_positional() {
+    let pattern = r"fn\s+set_\w+";
+    let (c1, flag) = run(&["search", "--regex", pattern, "--fresh"]);
+    let (c2, mode) = run(&["search", pattern, "--mode", "regex", "--fresh"]);
+    assert_eq!((c1, c2), (0, 0), "{flag}\n{mode}");
+    assert_eq!(flag, mode);
+    let (_, by_flag) = run(&["search", "--query", "layer opacity", "--fresh"]);
+    let (_, positional) = run(&["search", "layer opacity", "--fresh"]);
+    assert_eq!(by_flag, positional);
+    let (code, _) = run(&["search", "layer", "--regex", "x"]);
+    assert_ne!(code, 0, "palabras y --regex a la vez");
+    let (code, out) = run(&["search", "--regex", "x", "--mode", "semantic"]);
+    assert_ne!(code, 0, "{out}");
 }

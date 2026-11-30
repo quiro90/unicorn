@@ -1,5 +1,7 @@
 # Benchmarks
 
+> **Estado:** pruebas de desarrollo, no resultados definitivos. La medición comparativa final (varios agentes y corridas) va en el cambio `unicorn-final-eval`.
+
 ## Dónde está todo
 
 - `bench/BENCHMARKS.md`: objetivo, método y resultados.

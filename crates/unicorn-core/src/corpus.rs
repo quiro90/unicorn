@@ -8,10 +8,11 @@ use anyhow::Result;
 use rayon::prelude::*;
 
 use crate::index::{self, FileKind, FileState, Index};
+use crate::model::Filters;
 use crate::model::Query;
 use crate::prefilter::Prefilter;
 use crate::syntax::Structure;
-use crate::walk::{MAX_FILE_BYTES, SourceFile, walk};
+use crate::walk::{MAX_FILE_BYTES, SourceFile, walk_all};
 
 /// Bytes iniciales que se inspeccionan para detectar archivos binarios.
 const BINARY_PROBE: usize = 8 * 1024;
@@ -67,13 +68,16 @@ pub struct Corpus {
     files: Vec<SourceFile>,
     backend: Backend,
     warnings: Vec<String>,
+    filters: Option<Filters>,
+    partial: bool,
 }
 
 impl Corpus {
     /// Recorre los archivos de la consulta y, si hay un índice utilizable que
     /// cubre las rutas buscadas, lo compara con ellos (solo metadatos).
     pub fn open(q: &Query) -> Result<Corpus> {
-        let files = walk(q)?;
+        let walked = walk_all(q, q.deadline)?;
+        let (files, filters, partial) = (walked.files, walked.filters, walked.partial);
         let mut warnings = Vec::new();
         let backend = match open_index(q, &files) {
             Ok(Some(backend)) => backend,
@@ -87,6 +91,8 @@ impl Corpus {
             files,
             backend,
             warnings,
+            filters,
+            partial,
         })
     }
 
@@ -122,6 +128,16 @@ impl Corpus {
     }
 
     /// Avisos de la apertura (índice descartado y por qué).
+    /// Filtros de ruta aplicados al recorrido (`None` sin `--include`/`--exclude`).
+    pub fn filters(&self) -> Option<&Filters> {
+        self.filters.as_ref()
+    }
+
+    /// El recorrido se cortó por el plazo de la consulta.
+    pub fn partial(&self) -> bool {
+        self.partial
+    }
+
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }

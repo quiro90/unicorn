@@ -1,14 +1,16 @@
 //! Enumeración de archivos: `.gitignore` (sin exigir repo), ocultos fuera,
 //! exclusiones sensibles fijas y filtros `--include`/`--exclude`.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::time::Instant;
 
 use anyhow::{Result, bail};
-use ignore::overrides::{Override, OverrideBuilder};
-use ignore::{WalkBuilder, WalkState};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::{Match, WalkBuilder, WalkState};
 
-use crate::model::Query;
+use crate::model::{Filters, Query};
 
 /// Tamaño máximo de archivo legible (1 MB).
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -100,41 +102,261 @@ pub(crate) fn to_slash(p: &Path) -> String {
         .join("/")
 }
 
-/// Filtros del usuario. Se evalúan aparte del walker para que un
+/// Separa una lista con comas (`"*.md,archived/"`); `\,` es una coma literal.
+pub fn split_list(v: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = v.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&',') => {
+                cur.push(',');
+                chars.next();
+            }
+            ',' => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// `rel` relativa a `root` comparando componentes (sin distinguir mayúsculas en Windows).
+fn strip_root(abs: &Path, root: &Path) -> Option<String> {
+    let mut a = abs.components();
+    for r in root.components() {
+        let x = a.next()?;
+        let same = if cfg!(windows) {
+            x.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&r.as_os_str().to_string_lossy())
+        } else {
+            x == r
+        };
+        if !same {
+            return None;
+        }
+    }
+    Some(to_slash(a.as_path()))
+}
+
+/// Un patrón de `--include`/`--exclude` llevado a un glob relativo a `root`.
+///
+/// - `\` pasa a `/` en Windows.
+/// - `./x`, `../x` y las rutas absolutas son rutas del sistema: se resuelven contra el
+///   directorio actual y se anclan a la raíz (`/x`). Fuera de la raíz: `None`.
+/// - El resto es un glob de `.gitignore` y queda igual.
+fn normalize_pattern(raw: &str, root: &Path, cwd: &Path) -> Option<String> {
+    let s = if cfg!(windows) {
+        raw.replace('\\', "/")
+    } else {
+        raw.to_string()
+    };
+    let fs_path = s == "."
+        || s == ".."
+        || s.starts_with("./")
+        || s.starts_with("../")
+        || Path::new(&s).is_absolute()
+        || (!cfg!(windows) && s.starts_with('/') && Path::new(&s).starts_with(root));
+    if !fs_path {
+        return Some(s);
+    }
+    let dir_only = s.ends_with('/');
+    let abs = normalize(&cwd.join(&s));
+    let rel = strip_root(&abs, root)?;
+    if rel.is_empty() {
+        // la raíz entera: todo
+        return Some("**".into());
+    }
+    Some(format!("/{rel}{}", if dir_only { "/" } else { "" }))
+}
+
+/// Patrones pedidos ya separados por comas, en el orden en que se escribieron.
+struct Patterns {
+    include: Vec<String>,
+    exclude: Vec<String>,
+}
+
+impl Patterns {
+    fn new(q: &Query) -> Self {
+        let split = |v: &[String]| v.iter().flat_map(|g| split_list(g)).collect();
+        Self {
+            include: split(&q.include),
+            exclude: split(&q.exclude),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
+
+    fn all(&self) -> impl Iterator<Item = &String> {
+        self.include.iter().chain(&self.exclude)
+    }
+}
+
+/// Lo que se cuenta mientras se recorre, compartido por los hilos y las raíces.
+struct FilterStats {
+    /// Un indicador por patrón (`include` y luego `exclude`): coincidió con algo.
+    hits: Vec<AtomicBool>,
+    files: AtomicUsize,
+    dirs: AtomicUsize,
+    /// Entradas recorridas (archivos y directorios).
+    entries: AtomicUsize,
+    /// Se venció el plazo y se dejó de recorrer.
+    partial: AtomicBool,
+}
+
+/// Filtros del usuario para una raíz. Se evalúan aparte del walker para que un
 /// `--include` nunca reactive archivos ignorados por `.gitignore`.
+///
+/// Se arma sobre `Gitignore` (lo mismo que usa `Override`, invertido) para saber qué
+/// patrón coincidió: los `include` son líneas normales y los `exclude`, líneas `!`, así un
+/// `exclude` gana sobre un `include` (en `.gitignore` gana la última línea que coincide).
 struct UserFilter {
-    ov: Option<Override>,
+    gi: Option<Gitignore>,
+    has_include: bool,
+    /// Línea del `Gitignore` (sin `!`) → índice del patrón en `FilterStats::hits`.
+    index: HashMap<String, usize>,
 }
 
 impl UserFilter {
-    fn new(q: &Query) -> Result<Self> {
-        if q.include.is_empty() && q.exclude.is_empty() {
-            return Ok(Self { ov: None });
+    /// `None` si algún patrón de ruta queda fuera de esta raíz (otra raíz puede contenerlo).
+    fn new(p: &Patterns, root: &Path, cwd: &Path) -> Result<(Self, Vec<Option<String>>)> {
+        let mut norm = Vec::new();
+        for raw in p.all() {
+            norm.push(normalize_pattern(raw, root, cwd));
         }
-        let mut b = OverrideBuilder::new(".");
-        for g in &q.include {
-            b.add(g)
-                .map_err(|e| anyhow::anyhow!("glob --include inválido '{g}': {e}"))?;
+        if p.is_empty() {
+            return Ok((
+                Self {
+                    gi: None,
+                    has_include: false,
+                    index: HashMap::new(),
+                },
+                norm,
+            ));
         }
-        for g in &q.exclude {
-            b.add(&format!("!{g}"))
-                .map_err(|e| anyhow::anyhow!("glob --exclude inválido '{g}': {e}"))?;
+        let mut b = GitignoreBuilder::new(".");
+        let mut index = HashMap::new();
+        let mut has_include = false;
+        for (i, n) in norm.iter().enumerate() {
+            let Some(g) = n else { continue };
+            let is_include = i < p.include.len();
+            let (flag, line) = if is_include {
+                has_include = true;
+                ("--include", g.clone())
+            } else {
+                ("--exclude", format!("!{g}"))
+            };
+            b.add_line(None, &line).map_err(|e| {
+                anyhow::anyhow!("glob {flag} inválido '{}': {e}", p.all().nth(i).unwrap())
+            })?;
+            index.insert(g.clone(), i);
+        }
+        Ok((
+            Self {
+                gi: Some(b.build()?),
+                has_include,
+                index,
+            },
+            norm,
+        ))
+    }
+
+    fn hit(&self, glob: &ignore::gitignore::Glob, stats: &FilterStats) {
+        let key = glob.original().trim_start_matches('!');
+        if let Some(&i) = self.index.get(key) {
+            stats.hits[i].store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// El directorio queda fuera por un `--exclude`: no se entra en él.
+    fn prunes(&self, rel: &str, stats: &FilterStats) -> bool {
+        let Some(gi) = &self.gi else { return false };
+        match gi.matched(rel, true) {
+            Match::Whitelist(g) => {
+                self.hit(g, stats);
+                stats.dirs.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+            Match::Ignore(g) => {
+                self.hit(g, stats);
+                false
+            }
+            Match::None => false,
+        }
+    }
+
+    fn allows(&self, rel: &str, stats: &FilterStats) -> bool {
+        let Some(gi) = &self.gi else { return true };
+        // la carpeta que contiene al archivo también cuenta: `--include docs/` trae todo lo de adentro
+        let ok = match gi.matched_path_or_any_parents(rel, false) {
+            Match::Whitelist(g) => {
+                self.hit(g, stats);
+                false
+            }
+            Match::Ignore(g) => {
+                self.hit(g, stats);
+                true
+            }
+            Match::None => !self.has_include,
+        };
+        if !ok {
+            stats.files.fetch_add(1, Ordering::Relaxed);
+        }
+        ok
+    }
+}
+
+/// `--prefer`: rutas que la búsqueda sube en el orden sin quitar nada. Mismas formas de ruta
+/// que `--include`/`--exclude`, normalizadas contra la primera raíz de búsqueda.
+#[derive(Debug, Clone, Default)]
+pub struct Prefer {
+    gi: Option<Gitignore>,
+    /// Patrones ya normalizados (para `FILTER`).
+    pub applied: Vec<String>,
+}
+
+impl Prefer {
+    pub fn new(values: &[String], root: &Path) -> Result<Self> {
+        let raw: Vec<String> = values.iter().flat_map(|v| split_list(v)).collect();
+        if raw.is_empty() {
+            return Ok(Self::default());
+        }
+        let cwd = std::env::current_dir()
+            .ok()
+            .map(|c| normalize(&c))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let root_abs = normalize(&std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf()));
+        let mut b = GitignoreBuilder::new(".");
+        let mut applied = Vec::new();
+        for r in &raw {
+            let Some(g) = normalize_pattern(r, &root_abs, &cwd) else {
+                bail!("--prefer fuera de la búsqueda: {r} (no está dentro de --path)");
+            };
+            b.add_line(None, &g)
+                .map_err(|e| anyhow::anyhow!("glob --prefer inválido '{r}': {e}"))?;
+            applied.push(g);
         }
         Ok(Self {
-            ov: Some(b.build()?),
+            gi: Some(b.build()?),
+            applied,
         })
     }
 
-    fn allows(&self, rel: &str) -> bool {
-        let Some(ov) = &self.ov else { return true };
-        let p = Path::new(rel);
-        // un directorio ancestro excluido excluye todo lo que contiene
-        for a in p.ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()) {
-            if ov.matched(a, true).is_ignore() {
-                return false;
-            }
-        }
-        !ov.matched(p, false).is_ignore()
+    pub fn is_empty(&self) -> bool {
+        self.gi.is_none()
+    }
+
+    /// `rel`, relativa a la raíz, o algún directorio que la contiene coincide.
+    pub fn matches(&self, rel: &str) -> bool {
+        self.gi
+            .as_ref()
+            .is_some_and(|gi| gi.matched_path_or_any_parents(rel, false).is_ignore())
     }
 }
 
@@ -155,7 +377,9 @@ struct Scan<'a> {
     /// La raíz es un archivo suelto: su ruta relativa es su nombre.
     root_is_file: bool,
     filter: &'a UserFilter,
+    stats: &'a FilterStats,
     cwd: Option<&'a Path>,
+    deadline: Option<Instant>,
 }
 
 impl Scan<'_> {
@@ -175,7 +399,7 @@ impl Scan<'_> {
         } else {
             to_slash(path.strip_prefix(self.root).unwrap_or(path))
         };
-        if rel.is_empty() || !self.filter.allows(&rel) {
+        if rel.is_empty() || !self.filter.allows(&rel, self.stats) {
             return None;
         }
         let (size, mtime) = entry
@@ -212,7 +436,19 @@ fn scan_root(root: &Path, hidden: bool, scan: &Scan) -> Vec<SourceFile> {
                 let Ok(entry) = entry else {
                     return WalkState::Continue;
                 };
+                scan.stats.entries.fetch_add(1, Ordering::Relaxed);
+                if scan.deadline.is_some_and(|d| Instant::now() >= d) {
+                    scan.stats.partial.store(true, Ordering::Relaxed);
+                    return WalkState::Quit;
+                }
                 if is_excluded_entry(&entry) {
+                    return WalkState::Skip;
+                }
+                if entry.depth() > 0
+                    && entry.file_type().is_some_and(|t| t.is_dir())
+                    && let Ok(rel) = entry.path().strip_prefix(scan.root)
+                    && scan.filter.prunes(&to_slash(rel), scan.stats)
+                {
                     return WalkState::Skip;
                 }
                 if let Some(file) = scan.accept(&entry) {
@@ -227,11 +463,44 @@ fn scan_root(root: &Path, hidden: bool, scan: &Scan) -> Vec<SourceFile> {
 }
 
 pub fn walk(q: &Query) -> Result<Vec<SourceFile>> {
-    let filter = UserFilter::new(q)?;
+    Ok(walk_filtered(q)?.0)
+}
+
+/// Recorre las raíces de la consulta y devuelve también qué filtros se aplicaron
+/// (`None` sin `--include`/`--exclude`).
+pub fn walk_filtered(q: &Query) -> Result<(Vec<SourceFile>, Option<Filters>)> {
+    let w = walk_all(q, None)?;
+    Ok((w.files, w.filters))
+}
+
+/// Resultado completo de un recorrido.
+pub struct Walked {
+    pub files: Vec<SourceFile>,
+    pub filters: Option<Filters>,
+    /// Entradas recorridas (archivos y directorios).
+    pub entries: usize,
+    /// Se venció `deadline`: `files` es lo recorrido hasta ahí.
+    pub partial: bool,
+}
+
+/// Como [`walk_filtered`], con un plazo opcional y los conteos del recorrido.
+pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
+    let patterns = Patterns::new(q);
+    let n = patterns.include.len() + patterns.exclude.len();
+    let stats = FilterStats {
+        hits: (0..n).map(|_| AtomicBool::new(false)).collect(),
+        files: AtomicUsize::new(0),
+        dirs: AtomicUsize::new(0),
+        entries: AtomicUsize::new(0),
+        partial: AtomicBool::new(false),
+    };
     let multi_root = q.paths.len() > 1;
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut files = Vec::new();
     let cwd = std::env::current_dir().ok().map(|c| normalize(&c));
+    let cwd_or_dot = cwd.clone().unwrap_or_else(|| PathBuf::from("."));
+    // patrón normalizado con que se aplicó cada uno (de la primera raíz que lo contiene)
+    let mut applied: Vec<Option<String>> = vec![None; n];
     for root in &q.paths {
         if !root.exists() {
             bail!("la ruta no existe: {}", root.display());
@@ -239,11 +508,20 @@ pub fn walk(q: &Query) -> Result<Vec<SourceFile>> {
         if path_has_excluded_dir(root) {
             continue;
         }
+        let root_abs = normalize(&std::path::absolute(root).unwrap_or_else(|_| root.clone()));
+        let (filter, norm) = UserFilter::new(&patterns, &root_abs, &cwd_or_dot)?;
+        for (a, b) in applied.iter_mut().zip(norm) {
+            if a.is_none() {
+                *a = b;
+            }
+        }
         let scan = Scan {
             root,
             root_is_file: root.is_file(),
             filter: &filter,
+            stats: &stats,
             cwd: cwd.as_deref(),
+            deadline,
         };
         let mut found = scan_root(root, q.hidden, &scan);
         // con varias raíces gana la primera: se decide en orden de ruta, no de hilo
@@ -255,7 +533,53 @@ pub fn walk(q: &Query) -> Result<Vec<SourceFile>> {
         );
     }
     files.sort_by(|a, b| a.display.cmp(&b.display));
-    Ok(files)
+    let entries = stats.entries.load(Ordering::Relaxed);
+    let partial = stats.partial.load(Ordering::Relaxed);
+    if patterns.is_empty() {
+        return Ok(Walked {
+            files,
+            filters: None,
+            entries,
+            partial,
+        });
+    }
+    let raw: Vec<&String> = patterns.all().collect();
+    if let Some(i) = applied.iter().position(Option::is_none) {
+        let flag = if i < patterns.include.len() {
+            "--include"
+        } else {
+            "--exclude"
+        };
+        bail!(
+            "{flag} fuera de la búsqueda: {} (no está dentro de ninguna --path)",
+            raw[i]
+        );
+    }
+    let applied: Vec<String> = applied.into_iter().flatten().collect();
+    let unmatched = raw
+        .iter()
+        .zip(&stats.hits)
+        .filter(|(_, h)| !h.load(Ordering::Relaxed))
+        .map(|(r, _)| (*r).clone())
+        .collect();
+    let (inc, exc) = applied.split_at(patterns.include.len());
+    Ok(Walked {
+        files,
+        entries,
+        partial,
+        filters: Some(Filters {
+            include: inc.to_vec(),
+            exclude: exc.to_vec(),
+            excluded_files: stats.files.into_inner(),
+            excluded_dirs: stats.dirs.into_inner(),
+            unmatched,
+            kind: vec![],
+            must: vec![],
+            not: vec![],
+            prefer: vec![],
+            near: None,
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -288,5 +612,34 @@ mod tests {
     fn excluded_dirs_in_path() {
         assert!(path_has_excluded_dir(Path::new("a/.git/b")));
         assert!(!path_has_excluded_dir(Path::new("a/git/b")));
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn lists_split_on_unescaped_commas() {
+        assert_eq!(split_list("*.md, archived/ ,"), ["*.md", "archived/"]);
+        assert_eq!(split_list(r"a\,b.txt,c"), ["a,b.txt", "c"]);
+    }
+
+    #[test]
+    fn filesystem_paths_are_anchored_to_the_root() {
+        let root = Path::new(if cfg!(windows) {
+            "C:/p/root"
+        } else {
+            "/p/root"
+        });
+        let cwd = root.join("lib");
+        let n = |s: &str| normalize_pattern(s, root, &cwd);
+        assert_eq!(n("*.md").as_deref(), Some("*.md"));
+        assert_eq!(n("docs/archived").as_deref(), Some("docs/archived"));
+        assert_eq!(n("./x").as_deref(), Some("/lib/x"));
+        assert_eq!(n("../docs/").as_deref(), Some("/docs/"));
+        assert_eq!(n("../../other"), None);
+        let abs = format!("{}/docs", root.display());
+        assert_eq!(n(&abs).as_deref(), Some("/docs"));
     }
 }

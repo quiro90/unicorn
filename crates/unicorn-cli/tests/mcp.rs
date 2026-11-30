@@ -151,7 +151,7 @@ fn without_sources_the_surface_is_the_local_one_and_has_no_engine_words() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["search", "map", "status", "index"]);
+    assert_eq!(names, ["search", "files", "map", "status", "index", "read"]);
     assert_eq!(
         search_properties(&reply),
         [
@@ -160,14 +160,21 @@ fn without_sources_the_surface_is_the_local_one_and_has_no_engine_words() {
             "format",
             "fresh",
             "include",
-            "max_tokens",
+            "kind",
+            "max_chars",
             "mode",
+            "must",
+            "near",
             "no_synonyms",
+            "not",
             "offset",
             "path",
+            "prefer",
             "prf",
             "query",
-            "stem"
+            "regex",
+            "stem",
+            "timeout"
         ]
     );
     let everything = format!("{} {}", reply["result"], server.instructions).to_lowercase();
@@ -303,4 +310,41 @@ fn status_works_without_index_and_errors_are_tool_results() {
     assert!(!is_error && status.starts_with("INDEX:"), "{status}");
     let (message, is_error) = server.call("search", json!({"query": "x", "mode": "semantic"}));
     assert!(is_error && message.contains("mode"), "{message}");
+}
+
+#[test]
+fn files_and_regex_match_the_cli() {
+    let mut server = Server::start("mcp-files");
+    let (names, is_error) = server.call("files", json!({"pattern": ["*.rs"], "path": "."}));
+    assert!(!is_error, "{names}");
+    // el tiempo del recorrido varía entre corridas
+    let no_ms = |s: &str| {
+        s.lines()
+            .filter(|l| !l.starts_with("NAMES:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        no_ms(&names),
+        no_ms(&cli(&["files", "*.rs", "--path", "."], "cli-files"))
+    );
+    let (found, is_error) = server.call(
+        "search",
+        json!({"regex": r"fn\s+set_\w+", "path": ".", "fresh": true}),
+    );
+    assert!(!is_error, "{found}");
+    assert_eq!(
+        found,
+        cli(
+            &[
+                "search",
+                "--regex",
+                r"fn\s+set_\w+",
+                "--path",
+                ".",
+                "--fresh"
+            ],
+            "cli-regex"
+        )
+    );
 }

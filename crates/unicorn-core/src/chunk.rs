@@ -341,6 +341,62 @@ pub fn symbol_chunks_in(
     out
 }
 
+/// Bloque de una constante declarada en la línea `i`: la declaración hasta su `;`, los
+/// comentarios de encima y las constantes vecinas del mismo bloque.
+fn const_block(lines: &[&str], i: usize) -> (usize, usize) {
+    let mut start = i;
+    while start > 0 && i - start < CONST_DOC_LINES && is_comment_line(lines[start - 1]) {
+        start -= 1;
+    }
+    let mut end = i;
+    while !lines[end].contains(';') && end < i + CONST_TAIL_LINES && end + 1 < lines.len() {
+        end += 1;
+    }
+    // constantes vecinas del mismo bloque (el resto de un rango, un valor por defecto)
+    let sibling = |k: usize| is_comment_line(lines[k]) || CONST_RE.is_match(lines[k]);
+    while start > 0 && i - start < CONST_DOC_LINES + CONST_BLOCK_LINES && sibling(start - 1) {
+        start -= 1;
+    }
+    let tail = end;
+    while end + 1 < lines.len() && end - tail < CONST_BLOCK_LINES && sibling(end + 1) {
+        end += 1;
+    }
+    while end > tail && is_comment_line(lines[end]) {
+        end -= 1;
+    }
+    (start, end)
+}
+
+/// Las constantes del archivo: `(línea de la declaración, nombre, símbolo cualificado con la
+/// definición que la contiene, p. ej. `Limits.maxPalette`)`.
+fn constants<'a>(
+    lines: &'a [&'a str],
+    o: Option<&'a Outline>,
+) -> impl Iterator<Item = (usize, String, String)> + 'a {
+    lines.iter().enumerate().filter_map(move |(i, line)| {
+        if is_comment_line(line) || o.is_some_and(|o| o.defs.iter().any(|d| d.decl == i)) {
+            return None;
+        }
+        let name = CONST_RE.captures(line).map(|c| c[1].to_string())?;
+        let owner = o.and_then(|o| {
+            o.defs
+                .iter()
+                .filter(|d| d.start <= i && i <= d.end)
+                .min_by_key(|d| d.end - d.start)
+        });
+        let symbol = owner.map_or(name.clone(), |d| format!("{}.{name}", d.symbol));
+        Some((i, name, symbol))
+    })
+}
+
+fn const_chunk(lines: &[&str], i: usize, symbol: String) -> Chunk {
+    let (start, end) = const_block(lines, i);
+    let mut chunk = Chunk::plain(start, end, Some(symbol), Some("const".into()));
+    chunk.decl = i;
+    chunk.signature = Some(lines[i].trim().chars().take(100).collect());
+    chunk
+}
+
 /// Constantes (`CONST_RE`) que se parecen a la consulta: la declaración con sus comentarios de
 /// encima, cualificada con la definición que la contiene (`Limits.maxPalette`).
 fn constant_chunks(
@@ -350,46 +406,38 @@ fn constant_chunks(
     terms: &[String],
 ) -> Vec<(Chunk, f32)> {
     let mut out = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        if is_comment_line(line) || o.defs.iter().any(|d| d.decl == i) {
-            continue;
-        }
-        let Some(name) = CONST_RE.captures(line).map(|c| c[1].to_string()) else {
-            continue;
-        };
-        let owner = o
-            .defs
-            .iter()
-            .filter(|d| d.start <= i && i <= d.end)
-            .min_by_key(|d| d.end - d.start);
-        let symbol = owner.map_or(name.clone(), |d| format!("{}.{name}", d.symbol));
+    for (i, name, symbol) in constants(lines, Some(o)) {
         let Some(score) = symbol_score(q_norm, terms, &name, &symbol) else {
             continue;
         };
-        let mut start = i;
-        while start > 0 && i - start < CONST_DOC_LINES && is_comment_line(lines[start - 1]) {
-            start -= 1;
+        out.push((const_chunk(lines, i, symbol), score));
+    }
+    out
+}
+
+/// Para `--kind const` en búsquedas de texto: un fragmento por bloque de constantes que contiene
+/// alguna línea que coincide (la declaración, sus comentarios o una vecina), aunque la
+/// constante viva dentro de una clase.
+pub fn constant_chunks_at_hits(
+    path: &str,
+    text: &str,
+    structure: &Structure,
+    hits: &[bool],
+) -> Vec<Chunk> {
+    if is_markdown(path) {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let o = structure.outline(path, text);
+    let mut out: Vec<Chunk> = Vec::new();
+    for (i, _, symbol) in constants(&lines, o.as_deref()) {
+        let (start, end) = const_block(&lines, i);
+        if !hits[start..=end].iter().any(|&h| h)
+            || out.iter().any(|c| c.start == start && c.end == end)
+        {
+            continue;
         }
-        let mut end = i;
-        while !lines[end].contains(';') && end < i + CONST_TAIL_LINES && end + 1 < lines.len() {
-            end += 1;
-        }
-        // constantes vecinas del mismo bloque (el resto de un rango, un valor por defecto)
-        let sibling = |k: usize| is_comment_line(lines[k]) || CONST_RE.is_match(lines[k]);
-        while start > 0 && i - start < CONST_DOC_LINES + CONST_BLOCK_LINES && sibling(start - 1) {
-            start -= 1;
-        }
-        let tail = end;
-        while end + 1 < lines.len() && end - tail < CONST_BLOCK_LINES && sibling(end + 1) {
-            end += 1;
-        }
-        while end > tail && is_comment_line(lines[end]) {
-            end -= 1;
-        }
-        let mut chunk = Chunk::plain(start, end, Some(symbol), Some("const".into()));
-        chunk.decl = i;
-        chunk.signature = Some(line.trim().chars().take(100).collect());
-        out.push((chunk, score));
+        out.push(const_chunk(&lines, i, symbol));
     }
     out
 }

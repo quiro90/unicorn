@@ -54,6 +54,27 @@ impl Prefilter {
         }
     }
 
+    /// Además, el archivo tiene que contener todas estas subcadenas (`--must`).
+    pub fn require_all(mut self, must: &[String]) -> Self {
+        let must: Vec<String> = must
+            .iter()
+            .map(|l| l.to_lowercase())
+            .filter(|l| l.is_ascii() && l.len() >= MIN_LITERAL_CHARS)
+            .collect();
+        if must.is_empty() {
+            return self;
+        }
+        match &mut self.groups {
+            Some(groups) => groups
+                .iter_mut()
+                .for_each(|g| g.extend(must.iter().cloned())),
+            None => self.groups = Some(vec![must]),
+        }
+        // las formas flexionadas no saben de `--must`: sin ellas la preselección es exacta
+        self.stems.clear();
+        self
+    }
+
     pub(crate) fn with_stems(mut self, stems: Vec<String>) -> Self {
         self.stems = stems;
         self
@@ -96,6 +117,22 @@ mod tests {
         assert_eq!(
             p.fts_query().as_deref(),
             Some("(\"layer\") OR (\"opacity\")")
+        );
+    }
+
+    #[test]
+    fn must_terms_are_required_in_every_group() {
+        let p = Prefilter::any_substring(&s(&["layer", "opacity"])).require_all(&s(&["isBusy"]));
+        assert_eq!(
+            p.fts_query().as_deref(),
+            Some("(\"layer\" AND \"isbusy\") OR (\"opacity\" AND \"isbusy\")")
+        );
+        assert_eq!(
+            Prefilter::all()
+                .require_all(&s(&["isBusy"]))
+                .fts_query()
+                .as_deref(),
+            Some("(\"isbusy\")")
         );
     }
 

@@ -27,14 +27,30 @@ pub struct Related {
 /// `min_score` decide qué miembros de una familia entran solo por ella (su score
 /// léxico no lo alcanza). Se conservan `max_candidates`.
 pub fn relate(ranked: Vec<Ranked>, min_score: f32, max_candidates: usize) -> Related {
+    relate_seeded(ranked, min_score, max_candidates, &[])
+}
+
+/// Como [`relate`], con semillas extra del PageRank (`--near`): pesan como el mejor resultado.
+pub fn relate_seeded(
+    ranked: Vec<Ranked>,
+    min_score: f32,
+    max_candidates: usize,
+    extra_seeds: &[usize],
+) -> Related {
     let graph = graph::build(&ranked);
     let n = ranked.len();
-    let seeds: Vec<(usize, f32)> = ranked
+    let top = ranked.first().map_or(1.0, |r| r.score);
+    let mut seeds: Vec<(usize, f32)> = ranked
         .iter()
         .enumerate()
         .take(SEED_COUNT)
         .map(|(i, r)| (i, r.score))
         .collect();
+    for &i in extra_seeds {
+        if i < n && !seeds.iter().any(|(s, _)| *s == i) {
+            seeds.push((i, top));
+        }
+    }
     let mass = personalized_pagerank(&graph, &seeds);
     let fused = rrf(
         n,

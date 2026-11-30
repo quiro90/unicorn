@@ -70,6 +70,8 @@ pub const AUTO_CONTENT: usize = 3;
 pub const MAX_FAMILIES: usize = 2;
 /// Presupuesto por defecto de `search` y `read`, en tokens estimados (`tokens::estimate_tokens`).
 pub const DEFAULT_MAX_TOKENS: usize = 2500;
+/// Presupuesto de salida por defecto en caracteres (`--max-chars`): 2500 tokens × 2.4.
+pub const DEFAULT_MAX_CHARS: usize = 6000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Limits {
@@ -117,6 +119,21 @@ pub struct Query {
     pub mcp: Vec<String>,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
+    /// `--kind`: solo fragmentos de esos grupos de tipo.
+    pub kind: crate::scope::Kinds,
+    /// `--must`: términos que todo fragmento entregado tiene que contener.
+    pub must: crate::scope::Terms,
+    /// `--not`: términos que descartan el fragmento que los contiene.
+    pub not: crate::scope::Terms,
+    /// `--prefer`: rutas cuyos candidatos suben (`PREFER_BOOST`), sin quitar los demás.
+    #[serde(skip)]
+    pub prefer: crate::walk::Prefer,
+    /// `--near PATH[:LINE]`: el lugar que mira quien busca (siembra el grafo).
+    #[serde(skip)]
+    pub near: Option<crate::near::Near>,
+    /// Plazo de la búsqueda de contenido (`--timeout`): al vencerse, lo leído y `partial`.
+    #[serde(skip)]
+    pub deadline: Option<std::time::Instant>,
     pub context: Option<String>,
     pub expansion: QueryExpansion,
     /// Recorrer archivos y carpetas ocultos (por defecto sí; `.git`, `.unicorn` y sensibles siempre fuera).
@@ -140,6 +157,12 @@ impl Query {
             mcp: vec![],
             include: vec![],
             exclude: vec![],
+            kind: crate::scope::Kinds::default(),
+            must: crate::scope::Terms::default(),
+            not: crate::scope::Terms::default(),
+            prefer: crate::walk::Prefer::default(),
+            near: None,
+            deadline: None,
             context: None,
             expansion: QueryExpansion::default(),
             hidden: true,
@@ -389,6 +412,44 @@ pub struct Retrieved {
     pub stale: usize,
     /// Estado de cada fuente consultada; vacío si solo se buscó en local.
     pub sources: Vec<SourceStatus>,
+    /// Filtros y señales que pidió quien busca, tal como se aplicaron (`FILTER:`).
+    pub filters: Option<Filters>,
+    /// Se venció el plazo (`--timeout`) antes de leer todo.
+    pub partial: bool,
+}
+
+/// Lo que se aplicó de los filtros pedidos: patrones normalizados (relativos a la raíz),
+/// cuánto dejaron fuera y qué patrones no coincidieron con nada.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Filters {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    /// Archivos descartados por los filtros (los de directorios podados no se cuentan).
+    pub excluded_files: usize,
+    /// Directorios podados durante el recorrido (no se entra en ellos).
+    pub excluded_dirs: usize,
+    /// Patrones tal como se escribieron que no coincidieron con ningún archivo ni directorio.
+    pub unmatched: Vec<String>,
+    /// `--kind` (`fn`, `const`…).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kind: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub must: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not: Vec<String>,
+    /// `--prefer`, normalizado (solo reordena).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prefer: Vec<String>,
+    /// `--near` como se pidió; sus términos van en `expanded`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near: Option<String>,
+}
+
+impl Filters {
+    /// Algún filtro que actúa al recorrer (tiene sentido contar lo que dejó fuera).
+    pub fn has_path_filters(&self) -> bool {
+        !(self.include.is_empty() && self.exclude.is_empty())
+    }
 }
 
 /// Resultado de consultar una fuente: cuántos candidatos devolvió o por qué falló.
@@ -435,6 +496,8 @@ pub enum Status {
     Truncated,
     Empty,
     LowConfidence,
+    /// Se venció `--timeout`/`--files-timeout`: el resultado cubre lo recorrido hasta ahí.
+    Partial,
 }
 
 impl Status {
@@ -444,6 +507,7 @@ impl Status {
             Status::Truncated => "truncated",
             Status::Empty => "empty",
             Status::LowConfidence => "low_confidence",
+            Status::Partial => "partial",
         }
     }
 }
@@ -453,7 +517,6 @@ impl Status {
 pub enum LimitKind {
     Files,
     Fragments,
-    Tokens,
     Chars,
 }
 
@@ -462,7 +525,6 @@ impl LimitKind {
         match self {
             LimitKind::Files => "files",
             LimitKind::Fragments => "fragments",
-            LimitKind::Tokens => "tokens",
             LimitKind::Chars => "chars",
         }
     }
@@ -491,7 +553,8 @@ pub struct Count {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct TokenUsage {
+/// Caracteres de la salida compact: usados y presupuesto.
+pub struct CharUsage {
     pub used: usize,
     pub budget: usize,
 }
@@ -580,7 +643,7 @@ pub struct Response {
     pub status: Status,
     pub files: Count,
     pub fragments_count: Count,
-    pub tokens: TokenUsage,
+    pub chars: CharUsage,
     pub limit: Option<LimitKind>,
     pub fragments: Vec<Fragment>,
     /// Máx. 5 referencias `path:a-b Symbol`.
@@ -609,6 +672,9 @@ pub struct Response {
     /// Archivos obsoletos del índice, leídos en directo (0 sin índice o con el índice al día).
     #[serde(skip_serializing_if = "is_zero")]
     pub stale: usize,
+    /// Filtros aplicados; ausente si no se pidió ninguno.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Filters>,
     /// Resultados saltados de la lista ordenada (`--offset` o memoria de la misma búsqueda).
     #[serde(skip_serializing_if = "is_zero")]
     pub offset: usize,

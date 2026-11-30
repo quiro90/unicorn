@@ -4,7 +4,7 @@ mod mcp;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -12,12 +12,19 @@ use unicorn_core::eval::{
     EvalFile, QueryReport, hits_for, metrics as eval_metrics, render_report_compact,
     render_report_json, resolve_relevant, summarize,
 };
+use unicorn_core::files;
 use unicorn_core::index::{self, DIR_NAME};
 use unicorn_core::memory::Memory;
+use unicorn_core::near::Near;
 use unicorn_core::neural::{self, NeuralOptions};
-use unicorn_core::sources::{self, LocalSource, Read, Target};
+use unicorn_core::render::NamesResponse;
+use unicorn_core::scope::{Kinds, Terms};
+use unicorn_core::sources::{self, LocalSource, Read, ReadOptions, Target};
+use unicorn_core::tokens::{chars_for, tokens_for};
+use unicorn_core::walk::Prefer;
+use unicorn_core::walk::split_list;
 use unicorn_core::{
-    DEFAULT_MAX_TOKENS, Detail, Limits, Mode, Query, QueryExpansion, Response, build_context,
+    DEFAULT_MAX_CHARS, Detail, Limits, Mode, Query, QueryExpansion, Response, build_context,
     build_map, render_compact, render_json, render_map_compact, render_map_json,
 };
 
@@ -43,11 +50,13 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Busca en el proyecto y devuelve fragmentos dentro de un presupuesto.
-    Search(SearchArgs),
+    Search(Box<SearchArgs>),
     /// Crea o actualiza el índice `.unicorn/index.db` (solo reprocesa lo que cambió).
     Index(IndexArgs),
     /// Estado del índice: archivos, fragmentos, obsoletos, tamaño y lenguajes.
     Status(StatusArgs),
+    /// Archivos por nombre o ruta, de cualquier tipo (también binarios), sin leer contenido.
+    Files(FilesArgs),
     /// Lee una página web, un archivo o un recurso MCP y devuelve solo lo relevante.
     Read(ReadArgs),
     /// Fuentes externas que se pueden nombrar en `search`, con las desactivadas y su motivo.
@@ -114,10 +123,10 @@ struct MapArgs {
     /// Profundidad de directorios mostrados.
     #[arg(long, default_value_t = 2)]
     depth: usize,
-    /// Glob de archivos a incluir (repetible).
+    /// Solo esto: `dir/` = carpeta, `*.md` = patrón de archivos (sintaxis de .gitignore; repetible o con coma).
     #[arg(long = "include", value_name = "G")]
     include: Vec<String>,
-    /// Glob de archivos a excluir (repetible).
+    /// Fuera esto: `dir/` = carpeta, `*.md` = patrón de archivos (sintaxis de .gitignore; repetible o con coma).
     #[arg(long = "exclude", value_name = "G")]
     exclude: Vec<String>,
     /// Formato de salida.
@@ -134,13 +143,18 @@ fn map(a: MapArgs) -> Result<String> {
     let m = build_map(&q, a.depth)?;
     Ok(match a.format {
         FormatArg::Compact => render_map_compact(&m),
-        FormatArg::Json => render_map_json(&m) + "\n",
+        FormatArg::Json => {
+            render_map_json(&m)
+                + "
+"
+        }
     })
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum ModeArg {
     Text,
+    #[value(hide = true)]
     Regex,
     Symbol,
     Semantic,
@@ -161,16 +175,21 @@ impl ModeArg {
 #[derive(clap::Args)]
 struct ModelArgs {
     /// Modelo de embeddings (desarrollo): archivo GGUF (qwen) o carpeta potion.
-    #[arg(long, global = true)]
+    #[arg(help_heading = "Avanzado", long, global = true)]
     embed_model: Option<PathBuf>,
     /// Ruta al GGUF del reranker (desarrollo).
-    #[arg(long, global = true)]
+    #[arg(help_heading = "Avanzado", long, global = true)]
     rerank_model: Option<PathBuf>,
     /// Reevalúa los mejores candidatos (semantic_candidates) con el reranker local.
-    #[arg(long, global = true, conflicts_with = "no_rerank")]
+    #[arg(
+        help_heading = "Avanzado",
+        long,
+        global = true,
+        conflicts_with = "no_rerank"
+    )]
     rerank: bool,
     /// Desactiva el reranker incluso si está configurado.
-    #[arg(long, global = true)]
+    #[arg(help_heading = "Avanzado", long, global = true)]
     no_rerank: bool,
 }
 
@@ -207,16 +226,21 @@ enum FormatArg {
 #[derive(clap::Args)]
 struct ExpansionArgs {
     /// Buscar también formas flexionadas en inglés y español (Snowball).
-    #[arg(long)]
+    #[arg(help_heading = "Avanzado", long)]
     stem: bool,
     /// Sinónimos de código y equivalencias inglés/español (activos por defecto; medido en el paso 13).
-    #[arg(long, hide = true, overrides_with = "no_synonyms")]
+    #[arg(
+        help_heading = "Avanzado",
+        long,
+        hide = true,
+        overrides_with = "no_synonyms"
+    )]
     synonyms: bool,
     /// Desactiva los sinónimos de código y las equivalencias inglés/español.
-    #[arg(long, overrides_with = "synonyms")]
+    #[arg(help_heading = "Avanzado", long, overrides_with = "synonyms")]
     no_synonyms: bool,
     /// Expandir consultas de texto con términos de los mejores fragmentos de la primera pasada.
-    #[arg(long)]
+    #[arg(help_heading = "Avanzado", long)]
     prf: bool,
 }
 
@@ -233,74 +257,145 @@ impl From<ExpansionArgs> for QueryExpansion {
 
 #[derive(clap::Args)]
 struct SearchArgs {
-    /// No recorrer archivos ni carpetas ocultos.
-    #[arg(long)]
-    no_hidden: bool,
-    /// Términos de búsqueda (o patrón con --mode regex).
-    query: String,
+    /// Palabras a buscar en el contenido (o --query / --regex).
+    query: Option<String>,
+    /// Lo mismo que las palabras sin flag (`--query "build cache"`).
+    #[arg(
+        help_heading = "Qué buscar",
+        long = "query",
+        id = "query_flag",
+        value_name = "Q",
+        conflicts_with = "query"
+    )]
+    query_flag: Option<String>,
+    /// Patrón regex en lugar de palabras (como `rg -e`).
+    #[arg(help_heading = "Qué buscar", long, value_name = "P", conflicts_with_all = ["query", "query_flag"])]
+    regex: Option<String>,
+    /// Solo fragmentos de estos tipos: fn, type, const, doc, text (repetible o con coma).
+    #[arg(help_heading = "Qué buscar", long = "kind", value_name = "KINDS")]
+    kind: Vec<String>,
+    /// Términos que todo fragmento tiene que contener (repetible o con coma).
+    #[arg(help_heading = "Qué buscar", long = "must", value_name = "T")]
+    must: Vec<String>,
+    /// Términos que descartan el fragmento que los contiene (repetible o con coma).
+    #[arg(help_heading = "Qué buscar", long = "not", value_name = "T")]
+    not: Vec<String>,
+    /// Lo que estás mirando: prioriza lo conectado a ese archivo (y línea).
+    #[arg(help_heading = "Qué buscar", long = "near", value_name = "PATH[:LINE]")]
+    near: Option<String>,
+    /// semantic (por significado) o hybrid, con motor local; sin él, la consulta se rutea sola.
+    #[arg(help_heading = "Qué buscar", long, value_enum)]
+    mode: Option<ModeArg>,
     /// Directorio o archivo donde buscar (repetible). Sin --web ni --mcp, por defecto `.`.
-    #[arg(long = "path", value_name = "P")]
+    #[arg(help_heading = "Dónde buscar", long = "path", value_name = "P")]
     paths: Vec<String>,
+    /// Solo esto: `dir/` = carpeta, `*.md` = patrón de archivos (sintaxis de .gitignore; repetible o con coma).
+    #[arg(help_heading = "Dónde buscar", long = "include", value_name = "G")]
+    include: Vec<String>,
+    /// Fuera esto: `dir/` = carpeta, `*.md` = patrón de archivos (sintaxis de .gitignore; repetible o con coma).
+    #[arg(help_heading = "Dónde buscar", long = "exclude", value_name = "G")]
+    exclude: Vec<String>,
+    /// Sube los resultados de estas rutas sin quitar los demás (repetible o con coma).
+    #[arg(help_heading = "Dónde buscar", long = "prefer", value_name = "G")]
+    prefer: Vec<String>,
+    /// No recorrer archivos ni carpetas ocultos.
+    #[arg(help_heading = "Dónde buscar", long)]
+    no_hidden: bool,
+    /// Máximo de caracteres de toda la salida.
+    #[arg(help_heading = "Cantidad y paginación", long, value_name = "N", default_value_t = DEFAULT_MAX_CHARS)]
+    max_chars: usize,
+    /// Detalle: auto (contenido de los 3 primeros, resto refs), refs, fragments o full.
+    #[arg(
+        help_heading = "Cantidad y paginación",
+        long,
+        value_enum,
+        default_value = "auto"
+    )]
+    detail: DetailArg,
+    /// Salta los N primeros resultados de la lista ordenada.
+    #[arg(
+        help_heading = "Cantidad y paginación",
+        long,
+        value_name = "N",
+        default_value_t = 0
+    )]
+    offset: usize,
+    /// Ignora la memoria de la búsqueda idéntica y empieza de cero.
+    #[arg(help_heading = "Cantidad y paginación", long)]
+    fresh: bool,
+    /// Segundos de la búsqueda de contenido; al vencerse, lo leído con `STATUS: partial` (0 = sin tope).
+    #[arg(
+        help_heading = "Cantidad y paginación",
+        long = "timeout",
+        value_name = "S",
+        default_value_t = 60.0
+    )]
+    timeout: f64,
+    /// Formato de salida.
+    #[arg(
+        help_heading = "Cantidad y paginación",
+        long,
+        value_enum,
+        default_value = "compact"
+    )]
+    format: FormatArg,
     /// Fuentes web donde buscar, separadas por comas. Con ellas, solo se busca en lo nombrado.
-    #[arg(long, value_name = "NAMES", value_delimiter = ',')]
+    #[arg(
+        help_heading = "Fuentes externas",
+        long,
+        value_name = "NAMES",
+        value_delimiter = ','
+    )]
     web: Vec<String>,
     /// Servidores MCP donde buscar, separados por comas. Con ellos, solo se busca en lo nombrado.
-    #[arg(long, value_name = "NAMES", value_delimiter = ',')]
+    #[arg(
+        help_heading = "Fuentes externas",
+        long,
+        value_name = "NAMES",
+        value_delimiter = ','
+    )]
     mcp: Vec<String>,
-    /// Glob de archivos a incluir (repetible).
-    #[arg(long = "include", value_name = "G")]
-    include: Vec<String>,
-    /// Glob de archivos a excluir (repetible).
-    #[arg(long = "exclude", value_name = "G")]
-    exclude: Vec<String>,
-    /// Modo de búsqueda; sin él, la consulta se rutea sola (símbolo exacto o texto).
-    #[arg(long, value_enum)]
-    mode: Option<ModeArg>,
     /// Términos extra de baja ponderación (no se exigen en coincidencias).
-    #[arg(long, value_name = "TEXT")]
+    #[arg(help_heading = "Avanzado", long, value_name = "TEXT")]
     context: Option<String>,
     #[command(flatten)]
     expansion: ExpansionArgs,
     /// Máximo de archivos distintos.
-    #[arg(long, default_value_t = 6)]
+    #[arg(help_heading = "Avanzado", long, default_value_t = 6)]
     max_files: usize,
     /// Máximo de fragmentos.
-    #[arg(long, default_value_t = 8)]
+    #[arg(help_heading = "Avanzado", long, default_value_t = 8)]
     max_fragments: usize,
     /// Máximo de líneas por fragmento.
-    #[arg(long, default_value_t = 80)]
+    #[arg(help_heading = "Avanzado", long, default_value_t = 80)]
     max_fragment_lines: usize,
-    /// Presupuesto de tokens estimados (ceil(chars/2.4)) de toda la salida.
-    #[arg(long, default_value_t = DEFAULT_MAX_TOKENS)]
-    max_tokens: usize,
-    /// Presupuesto de caracteres de toda la salida (se aplica el más restrictivo).
-    #[arg(long, value_name = "N")]
-    max_chars: Option<usize>,
+    /// Igual que --max-chars, en tokens estimados (chars/2.4).
+    #[arg(help_heading = "Avanzado", long, value_name = "N", hide = true)]
+    max_tokens: Option<usize>,
     /// Puntuación mínima (0..1); por debajo se descartan y se cuentan en LOW. 0 = sin filtro.
-    #[arg(long, value_name = "F", default_value_t = 0.5)]
+    #[arg(
+        help_heading = "Avanzado",
+        long,
+        value_name = "F",
+        default_value_t = 0.5
+    )]
     min_score: f32,
-    /// Detalle: auto (contenido de los 3 primeros, resto refs), refs, fragments o full.
-    #[arg(long, value_enum, default_value = "auto")]
-    detail: DetailArg,
-    /// Formato de salida.
-    #[arg(long, value_enum, default_value = "compact")]
-    format: FormatArg,
     /// No usar el índice aunque exista (búsqueda directa).
-    #[arg(long)]
+    #[arg(help_heading = "Avanzado", long)]
     no_index: bool,
-    /// Salta los N primeros resultados de la lista ordenada.
-    #[arg(long, value_name = "N", default_value_t = 0)]
-    offset: usize,
-    /// Ignora la memoria de la búsqueda idéntica y empieza de cero.
-    #[arg(long)]
-    fresh: bool,
 }
 
-fn search(a: SearchArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<String> {
+fn search(mut a: SearchArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<String> {
+    a.resolve_query()?;
     let options = models.options(a.mode);
     let memory_key = format!("{options:?}");
     let format = a.format;
     let fresh = a.fresh;
+    if a.query.is_none() {
+        bail!(
+            "hace falta una consulta: palabras, --query o --regex (archivos por nombre: unicorn files)"
+        );
+    }
     let mut q = build_query(a, index_dir)?;
     let mut retrieved = catalog::registry(&q)?.retrieve(&q, Arc::new(LocalSource::new(options)))?;
     // repetir exactamente la misma búsqueda sigue donde quedó (sin memoria, búsqueda normal)
@@ -315,65 +410,202 @@ fn search(a: SearchArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result
     Ok(render_search(&response, format))
 }
 
+impl SearchArgs {
+    /// `--query` y `--regex` pasan a la consulta (con `--regex`, modo regex).
+    fn resolve_query(&mut self) -> Result<()> {
+        if let Some(q) = self.query_flag.take() {
+            self.query = Some(q);
+        }
+        if let Some(r) = self.regex.take() {
+            if self.mode.is_some_and(|m| !matches!(m, ModeArg::Regex)) {
+                bail!("--regex ya es un modo: no se combina con --mode");
+            }
+            self.mode = Some(ModeArg::Regex);
+            self.query = Some(r);
+        }
+        Ok(())
+    }
+}
+
+#[derive(clap::Args)]
+struct FilesArgs {
+    /// Nombre o ruta: glob (`*explore*`) o palabras (`file explorer`); varios o con coma.
+    #[arg(required = true, value_name = "PATRÓN")]
+    patterns: Vec<String>,
+    /// Dónde buscar (repetible); por defecto, la carpeta actual.
+    #[arg(help_heading = "Dónde buscar", long = "path", value_name = "P")]
+    paths: Vec<String>,
+    /// Solo estas carpetas o archivos (sintaxis de .gitignore; repetible o con coma).
+    #[arg(help_heading = "Dónde buscar", long = "include", value_name = "G")]
+    include: Vec<String>,
+    /// Fuera estas carpetas o archivos (sintaxis de .gitignore; repetible o con coma).
+    #[arg(help_heading = "Dónde buscar", long = "exclude", value_name = "G")]
+    exclude: Vec<String>,
+    /// No recorrer archivos ni carpetas ocultos.
+    #[arg(help_heading = "Dónde buscar", long)]
+    no_hidden: bool,
+    /// Máximo de archivos listados.
+    #[arg(
+        help_heading = "Cantidad y paginación",
+        long,
+        value_name = "N",
+        default_value_t = 50
+    )]
+    limit: usize,
+    /// Segundos de recorrido (0 = sin tope); al vencerse, lo encontrado con `STATUS: partial`.
+    #[arg(
+        help_heading = "Cantidad y paginación",
+        long,
+        value_name = "S",
+        default_value_t = 30.0
+    )]
+    timeout: f64,
+    /// Máximo de caracteres de toda la salida.
+    #[arg(help_heading = "Cantidad y paginación", long, value_name = "N", default_value_t = DEFAULT_MAX_CHARS)]
+    max_chars: usize,
+    /// Formato de salida.
+    #[arg(
+        help_heading = "Cantidad y paginación",
+        long,
+        value_enum,
+        default_value = "compact"
+    )]
+    format: FormatArg,
+}
+
+/// `unicorn files`: archivos por nombre o ruta, de cualquier tipo, sin leer contenido.
+fn find_files(a: FilesArgs) -> Result<String> {
+    let mut q = Query::new("");
+    q.paths = if a.paths.is_empty() {
+        vec![PathBuf::from(".")]
+    } else {
+        a.paths.into_iter().map(PathBuf::from).collect()
+    };
+    q.include = a.include;
+    q.exclude = a.exclude;
+    q.hidden = !a.no_hidden;
+    let deadline = (a.timeout > 0.0).then(|| Instant::now() + Duration::from_secs_f64(a.timeout));
+    let (names, filters) = files::find(&q, &a.patterns, a.limit, deadline)?;
+    let out = NamesResponse::new(&names, filters.as_ref());
+    Ok(match a.format {
+        FormatArg::Compact => out.compact(a.max_chars),
+        FormatArg::Json => out.json() + "\n",
+    })
+}
+
 #[derive(clap::Args)]
 struct ReadArgs {
-    /// `web:<url>` o una URL http(s), `mcp:<servidor>:<id>` o la ruta de un archivo.
+    /// Archivo (`a.rs`, `a.rs:150`, `a.rs:100-115`, `a.rs#nombre`), URL, `web:<url>` o
+    /// `mcp:<servidor>:<id>`.
     reference: String,
-    /// Entrega solo las secciones que responden a esta consulta (sin ella, las primeras).
-    #[arg(long, value_name = "Q")]
+    /// Palabras: solo las secciones que responden (sin búsqueda, las primeras).
+    #[arg(help_heading = "Búsqueda dentro", long, value_name = "Q")]
     query: Option<String>,
-    /// Presupuesto de tokens estimados (ceil(chars/2.4)) de toda la salida.
-    #[arg(long, default_value_t = DEFAULT_MAX_TOKENS)]
-    max_tokens: usize,
+    /// Patrón regex en lugar de palabras: las secciones que coinciden, en orden.
+    #[arg(
+        help_heading = "Búsqueda dentro",
+        long,
+        value_name = "P",
+        conflicts_with = "query"
+    )]
+    regex: Option<String>,
+    /// Cada sección entregada contiene este término (repetible o con coma).
+    #[arg(help_heading = "Búsqueda dentro", long = "must", value_name = "T")]
+    must: Vec<String>,
+    /// Fuera las secciones que contienen este término (repetible o con coma).
+    #[arg(help_heading = "Búsqueda dentro", long = "not", value_name = "T")]
+    not: Vec<String>,
+    /// Máximo de caracteres de toda la salida.
+    #[arg(help_heading = "Cantidad y paginación", long, value_name = "N", default_value_t = DEFAULT_MAX_CHARS)]
+    max_chars: usize,
+    /// Igual que --max-chars, en tokens estimados (chars/2.4).
+    #[arg(help_heading = "Avanzado", long, value_name = "N", hide = true)]
+    max_tokens: Option<usize>,
     /// Formato de salida.
-    #[arg(long, value_enum, default_value = "compact")]
+    #[arg(
+        help_heading = "Cantidad y paginación",
+        long,
+        value_enum,
+        default_value = "compact"
+    )]
     format: FormatArg,
 }
 
 fn read(a: ReadArgs) -> Result<String> {
-    let opened = match Target::parse(&a.reference)? {
-        Target::File(path) => sources::open_file(&path)?,
-        Target::Web(url) => catalog::open_web(&url)?,
-        Target::Mcp { server, id } => {
-            catalog::build(Path::new("."), false, true)?.open_mcp(&server, &id)?
-        }
+    let (opened, at) = match Target::parse(&a.reference)? {
+        Target::File(path, at) => (sources::open_file(&path)?, at),
+        Target::Web(url) => (catalog::open_web(&url)?, None),
+        Target::Mcp { server, id } => (
+            catalog::build(Path::new("."), false, true)?.open_mcp(&server, &id)?,
+            None,
+        ),
     };
-    let read = Read::new(a.query.as_deref(), a.max_tokens, &opened);
+    let must: Vec<String> = a.must.iter().flat_map(|v| split_list(v)).collect();
+    let not: Vec<String> = a.not.iter().flat_map(|v| split_list(v)).collect();
+    let read = Read::new(
+        &ReadOptions {
+            at: at.as_ref(),
+            query: a.query.as_deref(),
+            regex: a.regex.as_deref(),
+            must: &must,
+            not: &not,
+            max_chars: budget_chars(a.max_chars, a.max_tokens),
+        },
+        &opened,
+    )?;
     Ok(match a.format {
         FormatArg::Compact => read.render_compact(),
-        FormatArg::Json => {
-            read.render_json()
-                + "
-"
-        }
+        FormatArg::Json => read.render_json() + "\n",
     })
 }
 
 fn render_search(response: &Response, format: FormatArg) -> String {
     match format {
         FormatArg::Compact => render_compact(response),
-        FormatArg::Json => render_json(response) + "\n",
+        FormatArg::Json => {
+            render_json(response)
+                + "
+"
+        }
     }
 }
 
+/// Presupuesto en caracteres: `--max-chars`, o `--max-tokens` (oculto) convertido; el menor.
+fn budget_chars(max_chars: usize, max_tokens: Option<usize>) -> usize {
+    max_tokens.map_or(max_chars, |t| chars_for(t).min(max_chars))
+}
+
 fn build_query(a: SearchArgs, index_dir: Option<&Path>) -> Result<Query> {
-    if a.query.trim().is_empty() {
+    let chars = budget_chars(a.max_chars, a.max_tokens);
+    let text = a.query.clone().unwrap_or_default();
+    if a.query.is_some() && text.trim().is_empty() {
         bail!("la consulta no puede estar vacía");
     }
+    let deadline = (a.timeout > 0.0).then(|| Instant::now() + Duration::from_secs_f64(a.timeout));
     // sin rutas, el proyecto solo se busca si no se nombró ninguna otra fuente
     let paths = if a.paths.is_empty() && a.web.is_empty() && a.mcp.is_empty() {
         vec![PathBuf::from(".")]
     } else {
         a.paths.into_iter().map(PathBuf::from).collect()
     };
+    let prefer = Prefer::new(
+        &a.prefer,
+        paths.first().map_or(Path::new("."), PathBuf::as_path),
+    )?;
     Ok(Query {
-        text: a.query,
+        text,
         mode: a.mode.and_then(ModeArg::lexical),
         paths,
         web: a.web,
         mcp: a.mcp,
         include: a.include,
         exclude: a.exclude,
+        kind: Kinds::parse(&a.kind)?,
+        must: Terms::parse(&a.must),
+        not: Terms::parse(&a.not),
+        prefer,
+        near: a.near.as_deref().map(Near::load).transpose()?,
+        deadline,
         context: a.context,
         expansion: a.expansion.into(),
         hidden: !a.no_hidden,
@@ -384,8 +616,8 @@ fn build_query(a: SearchArgs, index_dir: Option<&Path>) -> Result<Query> {
             max_files: a.max_files,
             max_fragments: a.max_fragments,
             max_fragment_lines: a.max_fragment_lines,
-            max_tokens: a.max_tokens,
-            max_chars: a.max_chars,
+            max_tokens: tokens_for(chars),
+            max_chars: Some(chars),
             min_score: (a.min_score > 0.0).then_some(a.min_score),
             detail: match a.detail {
                 DetailArg::Auto => Detail::Auto,
@@ -453,6 +685,7 @@ fn eval(a: EvalArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<Str
         argv.push(eq.query.clone());
         let mut parsed = SearchOnly::try_parse_from(&argv)
             .map_err(|e| anyhow::anyhow!("consulta {}: args inválidos: {e}", eq.id))?;
+        parsed.args.resolve_query()?;
         parsed.args.mode = a.mode.or(parsed.args.mode);
         let options = models.options(parsed.args.mode);
         let format = parsed.args.format;
@@ -484,7 +717,7 @@ fn eval(a: EvalArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<Str
             metrics,
             first_hit_rank: hits.iter().position(|h| !h.is_empty()).map(|i| i + 1),
             candidates,
-            tokens: response.tokens.used,
+            tokens: tokens_for(response.chars.used),
             latency_ms,
             ranking_ms,
         });
@@ -492,7 +725,11 @@ fn eval(a: EvalArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<Str
     let report = summarize(reports, a.k);
     let out = match a.format {
         FormatArg::Compact => render_report_compact(&report),
-        FormatArg::Json => render_report_json(&report) + "\n",
+        FormatArg::Json => {
+            render_report_json(&report)
+                + "
+"
+        }
     };
     Ok(out)
 }
@@ -501,10 +738,11 @@ fn eval(a: EvalArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<Str
 fn run(cli: Cli) -> Result<String> {
     let dir = cli.index_dir.as_deref();
     match cli.command {
-        Command::Search(a) => search(a, dir, &cli.models),
+        Command::Search(a) => search(*a, dir, &cli.models),
         Command::Index(a) => index_cmd(a, dir),
         Command::Status(a) => status_cmd(a, dir),
         Command::Map(a) => map(a),
+        Command::Files(a) => find_files(a),
         Command::Read(a) => read(a),
         Command::Sources(a) => catalog::sources_cmd(a),
         Command::Eval(a) => eval(a, dir, &cli.models),

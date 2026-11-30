@@ -37,7 +37,7 @@ pub use local::LocalSource;
 pub use mcp::{ClientEnv, McpSource, register as register_mcp};
 #[cfg(feature = "web")]
 pub use net::{Client, NetError, Page, Policy, SourceClient, user_agent};
-pub use read::{Opened, Read, Target, open_file};
+pub use read::{Locate, Opened, Read, ReadOptions, Target, open_file};
 pub use registry::Registry;
 pub use store::{Cached, DOCUMENT_LIMIT, Health, MAX_TIMEOUTS, Store, definition_hash};
 #[cfg(feature = "web")]

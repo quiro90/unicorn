@@ -1,5 +1,7 @@
 # Benchmarks de Unicorn
 
+> **Estado:** pruebas de desarrollo, no resultados definitivos. La medición comparativa final (varios agentes y corridas) va en el cambio `unicorn-final-eval`.
+
 Registro de las pruebas de Unicorn frente a la búsqueda nativa de los asistentes de código. La primera corrida es con Claude Code. La idea es repetir las mismas tareas con Codex, GitHub Copilot u opencode y agregar sus filas a los mismos archivos de datos.
 
 | Archivo | Contenido |

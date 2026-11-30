@@ -1,6 +1,6 @@
 use crate::model::{
-    FamilyLine, Fragment, Response, STALE_WARN_THRESHOLD, SchemaMember, SourceStatus, Status,
-    TermCoverage,
+    FamilyLine, Filters, Fragment, Response, STALE_WARN_THRESHOLD, SchemaMember, SourceStatus,
+    Status, TermCoverage,
 };
 
 /// Bloque compacto de un fragmento (`n` es 1-based).
@@ -144,6 +144,47 @@ fn render_sources(sources: &[SourceStatus]) -> String {
 }
 
 /// Formato `compact` (por defecto).
+/// `FILTER: +lib/ -*.md · kind: const (12 files, 3 dirs out) · no match: nada/`
+pub fn render_filters(f: &Filters) -> String {
+    let mut groups: Vec<String> = Vec::new();
+    let paths: Vec<String> = f
+        .include
+        .iter()
+        .map(|g| format!("+{g}"))
+        .chain(f.exclude.iter().map(|g| format!("-{g}")))
+        .collect();
+    if !paths.is_empty() {
+        groups.push(paths.join(" "));
+    }
+    if !f.kind.is_empty() {
+        groups.push(format!("kind: {}", f.kind.join(" ")));
+    }
+    if !f.must.is_empty() {
+        groups.push(format!("must: {}", f.must.join(", ")));
+    }
+    if !f.not.is_empty() {
+        groups.push(format!("not: {}", f.not.join(", ")));
+    }
+    if !f.prefer.is_empty() {
+        groups.push(format!("prefer: {}", f.prefer.join(" ")));
+    }
+    if let Some(n) = &f.near {
+        groups.push(format!("near: {n}"));
+    }
+    let mut s = format!("FILTER: {}", groups.join(" · "));
+    if f.has_path_filters() {
+        s.push_str(&format!(
+            " ({} files, {} dirs out)",
+            f.excluded_files, f.excluded_dirs
+        ));
+    }
+    if !f.unmatched.is_empty() {
+        s.push_str(&format!(" · no match: {}", f.unmatched.join(", ")));
+    }
+    s.push('\n');
+    s
+}
+
 pub fn render_compact(r: &Response) -> String {
     let mut s = String::new();
     s.push_str(&format!("QUERY: {}\n", r.query));
@@ -153,13 +194,13 @@ pub fn render_compact(r: &Response) -> String {
         r.route.as_str()
     ));
     s.push_str(&format!(
-        "FILES: {}/{}  FRAGMENTS: {}/{}  TOKENS: ~{}/{}  LIMIT: {}\n",
+        "FILES: {}/{}  FRAGMENTS: {}/{}  CHARS: {}/{}  LIMIT: {}\n",
         r.files.delivered,
         r.files.found,
         r.fragments_count.delivered,
         r.fragments_count.found,
-        r.tokens.used,
-        r.tokens.budget,
+        r.chars.used,
+        r.chars.budget,
         r.limit.map_or("none", |l| l.as_str()),
     ));
     if r.below_min > 0 {
@@ -191,6 +232,9 @@ pub fn render_compact(r: &Response) -> String {
     for warning in r.warnings.iter().filter(|w| w.starts_with("SEMANTIC:")) {
         s.push_str(warning);
         s.push('\n');
+    }
+    if let Some(f) = &r.filters {
+        s.push_str(&render_filters(f));
     }
     if !r.sources.is_empty() {
         s.push_str(&render_sources(&r.sources));
@@ -230,4 +274,95 @@ pub fn render_compact(r: &Response) -> String {
 /// Formato `json` (una línea).
 pub fn render_json(r: &Response) -> String {
     serde_json::to_string(r).expect("Response es serializable")
+}
+
+/// `NAMES: 3/12 · walked 9571 · 412 ms` y una línea por archivo o directorio. `max_chars` corta
+/// la lista (con `MORE`) para respetar el presupuesto de `unicorn files`.
+pub fn render_names(n: &crate::files::Names, max_chars: usize) -> String {
+    let mut s = format!(
+        "NAMES: {}/{} · walked {} · {} ms{}\n",
+        n.items.len(),
+        n.found,
+        n.walked,
+        n.ms,
+        if n.partial {
+            " · partial (--timeout)"
+        } else {
+            ""
+        }
+    );
+    let mut shown = 0;
+    for h in &n.items {
+        let line = if h.kind == "dir" {
+            format!("- {} · {} files · dir\n", h.path, h.files.unwrap_or(0))
+        } else {
+            format!(
+                "- {} · {} · {} · {}\n",
+                h.path,
+                crate::files::human_size(h.size),
+                crate::files::ymd(h.mtime),
+                h.kind
+            )
+        };
+        if s.chars().count() + line.chars().count() > max_chars {
+            break;
+        }
+        s.push_str(&line);
+        shown += 1;
+    }
+    let rest = n.found - shown;
+    if rest > 0 {
+        s.push_str(&format!(
+            "MORE: {rest} more · narrow with --include/--exclude or raise --limit\n"
+        ));
+    }
+    s
+}
+
+/// Salida de `unicorn files`.
+#[derive(serde::Serialize)]
+pub struct NamesResponse<'a> {
+    pub schema_version: u32,
+    pub query: &'a str,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filters: Option<&'a Filters>,
+    pub names: &'a crate::files::Names,
+}
+
+impl<'a> NamesResponse<'a> {
+    pub fn new(names: &'a crate::files::Names, filters: Option<&'a Filters>) -> Self {
+        let status = if names.partial {
+            "partial"
+        } else if names.found == 0 {
+            "empty"
+        } else {
+            "ok"
+        };
+        Self {
+            schema_version: 5,
+            query: "",
+            status,
+            filters,
+            names,
+        }
+    }
+
+    pub fn compact(&self, max_chars: usize) -> String {
+        let mut s = format!(
+            "FILES: {}\nSTATUS: {}\n",
+            self.names.patterns.join(","),
+            self.status
+        );
+        if let Some(f) = self.filters {
+            s.push_str(&render_filters(f));
+        }
+        let used = s.chars().count();
+        s.push_str(&render_names(self.names, max_chars.saturating_sub(used)));
+        s
+    }
+
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).expect("NamesResponse es serializable")
+    }
 }

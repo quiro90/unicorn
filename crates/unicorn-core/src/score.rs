@@ -46,6 +46,13 @@ pub const PATH_BONUS: f32 = 0.05;
 pub const TEST_PENALTY: f32 = 0.6;
 /// Multiplicador para ruido: generado, vendorizado, lockfiles, `.claude/`, `.agents/`.
 pub const NOISE_PENALTY: f32 = 0.5;
+/// Factor de los candidatos de una ruta de `--prefer` (solo reordena: nadie sale). Medido en
+/// A-controles (1.25, 1.5, 2.0): 2.0 sube más decisivas a visible.
+pub const PREFER_BOOST: f32 = 2.0;
+/// Lo más que un preferido puede quedar por encima del mejor score sin boost.
+pub const PREFER_MARGIN: f32 = 0.01;
+/// Peso de los identificadores que agrega `--near` (como un sinónimo lejano).
+pub const NEAR_WEIGHT: f32 = 0.3;
 
 const FIELD_COUNT: usize = 5;
 /// Pesos en el orden de [`Fields::slices`].
@@ -90,6 +97,11 @@ impl Fields {
     }
 
     /// El término aparece en el contenido del fragmento (la ruta no cuenta).
+    /// Tokens de contenido (nombre, firma, doc y cuerpo; sin la ruta).
+    pub fn content_slices(&self) -> [&[String]; CONTENT_FIELDS] {
+        [&self.name, &self.signature, &self.doc, &self.body]
+    }
+
     pub fn has_content(&self, term: &str) -> bool {
         self.slices()[..CONTENT_FIELDS]
             .iter()

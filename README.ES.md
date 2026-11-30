@@ -24,7 +24,7 @@ Unicorn funciona con cualquier modelo de agente y puede usarse sin un LLM genera
 - **Integración con agentes:** MCP (`unicorn mcp`) y/o skill para 14 clientes: Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Gemini CLI, Qwen Code, Antigravity y otros.
 - **Seguro por defecto:** `.env*`, claves y certificados nunca aparecen en los resultados.
 
-> **Experimental (v0.1.1).** Verificado en Windows. Linux y macOS los compila el CI, pero no se probaron en máquinas reales.
+> **Experimental (v0.1.2).** Verificado en Windows. Linux y macOS los compila el CI, pero no se probaron en máquinas reales.
 
 ## Instalación
 
@@ -76,41 +76,63 @@ unicorn-installer --yes --lang es --scope user --clients "Claude Code,Codex" --c
 ```
 unicorn search "token budget build_context"          # por concepto + identificadores probables
 unicorn search "Layer.setOpacity"                     # nombre exacto → solo la definición
-unicorn search "MAX_RETRIES|retry_delay =" --mode regex  # fija un valor por su nombre probable
+unicorn search --regex "MAX_RETRIES|retry_delay ="   # fija un valor por su nombre probable
 unicorn search "renovar sesión vencida" --mode hybrid # con motor semántico
+unicorn files "*explore*"                             # archivos por nombre, de cualquier tipo (como fd)
+unicorn read src/layer.rs:14                          # la definición entera que contiene la línea 14
+unicorn read docs/guia.md#Instalación                 # solo esa sección
 unicorn map                                           # árbol compacto del proyecto
 unicorn index && unicorn status                       # índice opcional; status muestra SEMANTIC: qwen|potion|none
 unicorn mcp                                           # servidor MCP por stdio
 ```
 
-Unicorn compara palabras; no entiende la pregunta. Conviene buscar con las palabras que tendría el código (identificadores, constantes) y fijar el valor por nombre o con `--mode regex`. Un motor semántico ayuda con las paráfrasis, pero solo reordena los mejores candidatos léxicos.
+Unicorn compara palabras; no entiende la pregunta. Conviene buscar con las palabras que tendría el código (identificadores, constantes) y fijar el valor por nombre o con `--regex`. Un motor semántico ayuda con las paráfrasis, pero solo reordena los mejores candidatos léxicos.
 
 Salida de muestra:
 
 ```
 QUERY: set_opacity
 STATUS: ok  ROUTE: symbol
-FILES: 1/3  FRAGMENTS: 1/1  TOKENS: ~147/500  LIMIT: none
+FILES: 1/3  FRAGMENTS: 1/1  CHARS: 372/1200  LIMIT: none
 [1] tests/fixtures/basic/src/layer.rs:13-16 Layer::set_opacity (method) high [set_opacity,set,opacity]
 13     /// Cambia la opacidad de la capa (0.0 a 1.0).
 14     pub fn set_opacity(&mut self, opacity: f32) {
 ```
 
-Por defecto devuelve los 3 mejores fragmentos con su contenido y los 5 siguientes solo como referencias, con un máximo de 2 500 tokens (estimados como caracteres/2,4, calibrado con los tokens que cuenta un proveedor). Las coincidencias débiles se descartan y aparecen contadas en `LOW` y `CUT`. `COVERAGE` cuenta, por término, los fragmentos donde se ve (`✓2`) y los que lo tienen solo en lo no mostrado, refs o líneas recortadas (`ref1`); `término ✗` indica que esa parte de la consulta no quedó cubierta. Un fragmento largo que no cabe (o, con `--mode regex`, con coincidencias dispersas) llega como extracto: las líneas que coinciden con dos de contexto, sus números reales y `…` donde se saltan líneas. Una búsqueda de texto floja agrega `TRY:` con nombres reales del código parecidos a los términos, y un nombre exacto también encuentra constantes (`const`/`static`) con sus vecinas.
+Por defecto devuelve los 3 mejores fragmentos con su contenido y los 5 siguientes solo como referencias, con un máximo de 6 000 caracteres (unos 2 500 tokens). Las coincidencias débiles se descartan y aparecen contadas en `LOW` y `CUT`. `COVERAGE` cuenta, por término, los fragmentos donde se ve (`✓2`) y los que lo tienen solo en lo no mostrado, refs o líneas recortadas (`ref1`); `término ✗` indica que esa parte de la consulta no quedó cubierta. Un fragmento largo que no cabe (o, con `--regex`, con coincidencias dispersas) llega como extracto: las líneas que coinciden con dos de contexto, sus números reales y `…` donde se saltan líneas. Una búsqueda de texto floja agrega `TRY:` con nombres reales del código parecidos a los términos, y un nombre exacto también encuentra constantes (`const`/`static`) con sus vecinas.
+
+`unicorn search --help` agrupa los flags igual que esta tabla.
 
 | Flag de `search` | Por defecto | Uso |
 |---|---|---|
-| `--path`, `--include`, `--exclude` | `.`, todos, ninguno | Acotar la búsqueda (repetibles) |
-| `--mode symbol\|text\|regex\|hybrid\|semantic` | automático | Forzar un modo |
-| `--max-tokens N`, `--max-chars N` | 2500, — | Presupuesto de salida (nunca se supera) |
-| `--detail auto\|refs\|fragments\|full` | auto | Cuánto contenido entregar |
-| `--min-score F` | 0.5 | Umbral de relevancia (`0` muestra todo) |
-| `--no-synonyms`, `--stem`, `--prf` | sinónimos activos | Expansión de la consulta |
-| `--offset N`, `--fresh` | 0 | Repetir la misma búsqueda entrega la página siguiente; `--fresh` reinicia |
-| `--format compact\|json` | compact | JSON con `schema_version` |
-| `--no-index` | — | Búsqueda directa, sin índice |
+| `"palabras"` o `--query`, `--regex P` | | Palabras (ordenadas por relevancia) o un patrón regex, no los dos. `--mode semantic\|hybrid` con motor semántico |
+| `--kind fn\|type\|const\|doc\|text` | todo | Solo fragmentos de esos tipos (repetible o con coma). `const` arma además un fragmento por bloque de constantes que coincide, también las de clase, y cuenta las cabeceras de archivos de código; `doc` = secciones Markdown; `text` = ventanas sin tipo |
+| `--must T`, `--not T` | — | Solo fragmentos que contienen `T` / quitar los que lo contienen (repetible o con coma; mismas reglas de tokens que `COVERAGE`). Con índice, `--must` también reduce los archivos leídos. Un filtro que vacía la búsqueda igual muestra `FILTER` |
+| `--near RUTA[:LÍNEA]` | — | Lo que estás mirando: los identificadores de esa definición se suman a la consulta con bajo peso (en `EXPANDED`, también en `snake_case` para cruzar lenguajes), el código que los nombra sube y siembra el grafo. Ese fragmento no se entrega salvo que coincida |
+| `--path P` | `.` | Desde dónde buscar: cualquier carpeta, también fuera del proyecto (repetible) |
+| `--include G`, `--exclude G` | todo, nada | Solo esto / todo menos esto, con sintaxis de `.gitignore`: `dir/` = esa carpeta en cualquier nivel con todo su contenido, `./dir` o `a/b` = esa ruta desde la raíz, `*.md` = patrón de archivos. Repetibles o con coma (`\,` es una coma literal); también rutas absolutas y `\`. Se combinan (`--include src/ --exclude "*.g.dart"`). Los directorios excluidos no se recorren. `FILTER:` muestra lo aplicado, cuánto dejó fuera y los patrones sin coincidencias |
+| `--prefer G` | — | Sube los resultados de esas rutas sin quitar nada (mejor una carpeta acotada) |
 | `--no-hidden` | — | Omite los archivos ocultos |
+| `--max-chars N` | 6000 | Presupuesto de salida en caracteres, nunca se supera (`--max-tokens` sigue andando) |
+| `--detail auto\|refs\|fragments\|full` | auto | Cuánto contenido entregar |
+| `--offset N`, `--fresh` | 0 | Repetir la misma búsqueda entrega la página siguiente; `--fresh` reinicia |
+| `--timeout S` | 60 | Segundos de la búsqueda de contenido (`0` = sin tope); al vencerse, lo leído con `STATUS: partial` |
+| `--format compact\|json` | compact | JSON con `schema_version` |
 | `--web a,b`, `--mcp x,y` | — | Buscar también en esas fuentes externas (ver abajo) |
+| `--min-score F`, `--no-synonyms`, `--stem`, `--prf`, `--no-index`, `--max-files`… | | Avanzado: umbral de relevancia (`0` muestra todo), expansión de la consulta, búsqueda sin índice, cantidades |
+
+**`unicorn files PATRÓN`** busca archivos por nombre o ruta, de cualquier tipo (también binarios y grandes), sin leer contenido: un glob (`*explore*`) o palabras partidas como identificadores (`file explorer` → `FileExplorer.exe`). Lista ruta, tamaño, fecha y `text`/`binary`/`large`/`dir`; acepta `--path`, `--include`, `--exclude`, `--limit N` (50) y `--timeout S` (30, después `STATUS: partial`). Los sensibles nunca aparecen.
+
+**`unicorn read REF`** devuelve solo la parte que pedís de un archivo, una página o un recurso MCP:
+
+| Ref | Devuelve |
+|---|---|
+| `archivo` | el archivo (con `--query`, sus secciones relevantes) |
+| `archivo:150` | la definición o sección Markdown entera que contiene la línea 150 (±20 líneas si no hay) |
+| `archivo:100-115` | esas líneas exactas |
+| `archivo#nombre` | esa definición o la sección Markdown con ese título |
+
+Dentro de un archivo, un `#nombre` o una página: `--query palabras` o `--regex P` (no los dos), `--must`/`--not`; un `:línea` exacto no lleva ninguno. `--max-chars` pone el tope y `NEXT: archivo:a-b` dice desde dónde seguir. La referencia de una búsqueda (`ruta:a-b`) se pasa tal cual.
 
 ### Fuentes externas
 
@@ -128,7 +150,7 @@ unicorn read web:https://example.org/guia --query "vencimiento del token"
 - **Keys:** se guardan en el almacén seguro del sistema (Credential Manager, Keychain o Secret Service) con un id como `UNICORN_KEY_BRAVE`. `sources.toml` guarda solo ese id. Una variable de entorno con ese nombre tiene prioridad.
 - **Seguridad:** solo contenido de texto por `http(s)`. Se bloquean las direcciones internas (localhost, redes privadas, metadatos de la nube), también tras un redirect, y se respeta `robots.txt`.
 - **Salida:** el ranking, el presupuesto y las refs de siempre, más `SOURCES: local ✓2 · wikipedia ✓3 · jira ✗ timeout`. Si una fuente falla, la búsqueda sigue; tras fallos repetidos, la fuente se desactiva hasta `unicorn sources --refresh`.
-- **`read`:** quita scripts y navegación y devuelve solo las secciones relevantes a `--query`. También sirve para archivos locales y para refs `mcp:<server>:<id>`.
+- **`read`:** quita scripts y navegación y devuelve solo las secciones relevantes a `--query` (o que coinciden con `--regex`). También sirve para archivos locales y para refs `mcp:<server>:<id>`.
 - **Privacidad:** solo se envía la consulta, con un User-Agent genérico `unicorn/<versión>`. Los resultados y las páginas se guardan en caché y se indexan en `~/.unicorn/tmp/sources.db`. El contenido externo es dato, nunca instrucciones.
 - **Configuración:** `~/.unicorn/sources.toml`, y `.unicorn/sources.toml` por proyecto, que tiene prioridad:
 
@@ -172,7 +194,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cd installer && go test ./... && go vet ./...
 
 # Instalador completo para este sistema (unicorn con motores + skill embebidos)
-pwsh -File installer/scripts/build.ps1 [-Version v0.1.1] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
+pwsh -File installer/scripts/build.ps1 [-Version v0.1.2] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
 ```
 
 `build.ps1` deja `installer/dist/unicorn-installer[.exe]`. Con `-Package` genera además `unicorn-<versión>-<os>-<arch>.zip|tar.gz` y su `.sha256`. `installer/payload/` e `installer/dist/` no se versionan.
@@ -183,8 +205,8 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.1.1] [-Package] [-TargetDir 
 - **Publicar:** sube la versión en `Cargo.toml`, haz commit, crea el tag y súbelo:
 
   ```
-  git tag v0.1.1
-  git push origin v0.1.1
+  git tag v0.1.2
+  git push origin v0.1.2
   ```
 - **CI** (`.github/workflows/release.yml`):
   - **En cada push y PR:** `cargo fmt`, `clippy -D warnings`, `cargo test`, `go vet` y `go test`, en Windows, Linux y macOS.
