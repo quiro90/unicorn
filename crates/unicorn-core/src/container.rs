@@ -97,6 +97,7 @@ mod tests {
             name_match: false,
             show_sig: false,
             schema: None,
+            excerpts: None,
         }
     }
 

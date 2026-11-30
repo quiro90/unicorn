@@ -71,6 +71,19 @@ pub fn split_doc(c: &Chunk, lines: &[&str]) -> (String, String) {
     (doc.join("\n"), body.join("\n"))
 }
 
+/// Constante con nombre que el esquema no trata como definición: `pub const X: u32 = 1;`,
+/// `static const debounce = …;`, `const int MAX = 3;`. Captura el nombre (el último
+/// identificador antes de `=` o del tipo `: T`). `final` no entra: en Dart abunda en variables
+/// locales.
+static CONST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:const|static)\b[^=;(){}]*?\b([A-Za-z_]\w*)\s*(?::[^=;]*)?=[^=>]").unwrap()
+});
+/// Comentarios que se suben sobre una constante y líneas que se bajan hasta su `;`.
+const CONST_DOC_LINES: usize = 6;
+const CONST_TAIL_LINES: usize = 5;
+/// Constantes vecinas que se suman a cada lado (bloques de rangos y valores por defecto).
+const CONST_BLOCK_LINES: usize = 4;
+
 static DEF_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"\b(fn|struct|enum|trait|impl|mod|class|def|function|interface|type|const|let|var|func)\b\s+([A-Za-z_]\w*)",
@@ -313,6 +326,7 @@ pub fn symbol_chunks_in(
                 out.push((chunk, s));
             }
         }
+        out.extend(constant_chunks(&lines, &o, &q_norm, terms));
     } else if !is_markdown(path) {
         for (i, l) in lines.iter().enumerate() {
             let Some((sym, kw)) = def_at(l, indent(l) == 0) else {
@@ -323,6 +337,59 @@ pub fn symbol_chunks_in(
                 out.push((Chunk::plain(a, b, Some(sym), Some(kw)), s));
             }
         }
+    }
+    out
+}
+
+/// Constantes (`CONST_RE`) que se parecen a la consulta: la declaración con sus comentarios de
+/// encima, cualificada con la definición que la contiene (`Limits.maxPalette`).
+fn constant_chunks(
+    lines: &[&str],
+    o: &Outline,
+    q_norm: &str,
+    terms: &[String],
+) -> Vec<(Chunk, f32)> {
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if is_comment_line(line) || o.defs.iter().any(|d| d.decl == i) {
+            continue;
+        }
+        let Some(name) = CONST_RE.captures(line).map(|c| c[1].to_string()) else {
+            continue;
+        };
+        let owner = o
+            .defs
+            .iter()
+            .filter(|d| d.start <= i && i <= d.end)
+            .min_by_key(|d| d.end - d.start);
+        let symbol = owner.map_or(name.clone(), |d| format!("{}.{name}", d.symbol));
+        let Some(score) = symbol_score(q_norm, terms, &name, &symbol) else {
+            continue;
+        };
+        let mut start = i;
+        while start > 0 && i - start < CONST_DOC_LINES && is_comment_line(lines[start - 1]) {
+            start -= 1;
+        }
+        let mut end = i;
+        while !lines[end].contains(';') && end < i + CONST_TAIL_LINES && end + 1 < lines.len() {
+            end += 1;
+        }
+        // constantes vecinas del mismo bloque (el resto de un rango, un valor por defecto)
+        let sibling = |k: usize| is_comment_line(lines[k]) || CONST_RE.is_match(lines[k]);
+        while start > 0 && i - start < CONST_DOC_LINES + CONST_BLOCK_LINES && sibling(start - 1) {
+            start -= 1;
+        }
+        let tail = end;
+        while end + 1 < lines.len() && end - tail < CONST_BLOCK_LINES && sibling(end + 1) {
+            end += 1;
+        }
+        while end > tail && is_comment_line(lines[end]) {
+            end -= 1;
+        }
+        let mut chunk = Chunk::plain(start, end, Some(symbol), Some("const".into()));
+        chunk.decl = i;
+        chunk.signature = Some(line.trim().chars().take(100).collect());
+        out.push((chunk, score));
     }
     out
 }
@@ -664,6 +731,28 @@ mod tests {
     }
 
     const DART: &str = "import 'dart:math';\n\nclass Canvas {\n  double _zoom = 1;\n\n  @override\n  void setZoom(double v) {\n    _zoom = v;\n  }\n\n  double get zoom => _zoom;\n}\n\nvoid main() {\n  test('a', () {});\n}\n";
+
+    #[test]
+    fn symbol_route_finds_named_constants_with_their_doc() {
+        let constant = |path: &str, src: &str, query: &str| {
+            symbol_chunks(path, src, query, &[], 80)
+                .into_iter()
+                .find(|(c, _)| c.kind.as_deref() == Some("const"))
+                .unwrap()
+        };
+        let src = "class Limits {\n  /// Colores por paleta.\n  static const int maxPalette = 256;\n  void f() {}\n}\n";
+        let (c, score) = constant("a.dart", src, "maxPalette");
+        assert_eq!((c.start, c.end, c.decl), (1, 2, 2));
+        assert_eq!(c.symbol.as_deref(), Some("Limits.maxPalette"));
+        assert_eq!(score, EXACT_SYMBOL_SCORE);
+        let rs = "/// Valores por estampa.\npub const STAMP_FLOATS: usize = 20;\nfn g() { let x == 1; }\n";
+        let (c, _) = constant("a.rs", rs, "STAMP_FLOATS");
+        assert_eq!((c.start, c.end), (0, 1));
+        // bloque: el mínimo y el máximo vienen con el valor por defecto
+        let block = "/// Velocidad.\nconst minFps = 1;\nconst maxFps = 60;\nconst defaultFps = 12;\n\nvoid f() {}\n";
+        let (c, _) = constant("a.dart", block, "defaultFps");
+        assert_eq!((c.start, c.end, c.decl), (0, 3, 3));
+    }
 
     #[test]
     fn dart_method_qualified_with_class() {

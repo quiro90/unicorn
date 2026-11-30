@@ -11,6 +11,9 @@
 
 No hay indexación de vectores; la decisión fue que una búsqueda debe tardar segundos.
 
+- **Por qué no hay índice de vectores:** se probó vectorizar todo un repo mediano (puchiapp) con Qwen: ~2.9 M tokens a ~1.35 s por fragmento en CPU, ~90 min estimados. Se canceló a los 19 min. Es inviable para un repo que cambia todo el tiempo. Con potion no se midió.
+- **Límite que esto deja:** la vía semántica solo reordena lo que el léxico ya encontró. En el cambio `unicorn-context-eval`, en 5 de 13 preguntas el archivo decisivo quedaba fuera de los 30 primeros candidatos léxicos con la consulta en lenguaje natural; el agente lo compensaba reformulando con palabras del código (más búsquedas).
+
 1. La vía léxica elige los 30 mejores candidatos.
 2. De cada candidato se vectoriza un texto corto: la firma más 2 líneas, unos 64 tokens.
 3. Todo se procesa en un solo lote.

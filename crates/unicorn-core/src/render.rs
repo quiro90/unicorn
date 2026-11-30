@@ -36,14 +36,32 @@ pub fn render_fragment(n: usize, f: &Fragment) -> String {
         s.push_str(&render_schema(members));
     }
     if let Some(c) = &f.content {
-        // cada línea local lleva su número real (sin relleno); el resto, el texto tal cual
-        for (i, line) in c.lines().enumerate() {
-            match f.origin.lines() {
-                Some([start, _]) if line.is_empty() => {
-                    s.push_str(&format!("{}\n", start as usize + i));
+        let mut lines = c.lines();
+        match (&f.excerpts, f.origin.lines()) {
+            // extracto: cada tramo con sus números reales y `…` donde se saltan líneas
+            (Some(spans), Some([start, end])) => {
+                let mut next = start;
+                for &[a, b] in spans {
+                    if a > next {
+                        s.push_str("…\n");
+                    }
+                    for (n, line) in (a..=b).zip(lines.by_ref()) {
+                        push_numbered(&mut s, n, line);
+                    }
+                    next = b + 1;
                 }
-                Some([start, _]) => s.push_str(&format!("{} {line}\n", start as usize + i)),
-                None => {
+                if next <= end {
+                    s.push_str("…\n");
+                }
+            }
+            // cada línea local lleva su número real (sin relleno); el resto, el texto tal cual
+            (_, Some([start, _])) => {
+                for (n, line) in (start..).zip(lines) {
+                    push_numbered(&mut s, n, line);
+                }
+            }
+            (_, None) => {
+                for line in lines {
                     s.push_str(line);
                     s.push('\n');
                 }
@@ -51,6 +69,15 @@ pub fn render_fragment(n: usize, f: &Fragment) -> String {
         }
     }
     s
+}
+
+/// `n texto`, o solo `n` si la línea está vacía.
+fn push_numbered(s: &mut String, n: u32, line: &str) {
+    if line.is_empty() {
+        s.push_str(&format!("{n}\n"));
+    } else {
+        s.push_str(&format!("{n} {line}\n"));
+    }
 }
 
 /// Miembros de un contenedor: `  a-b firma` y, si es un fragmento entregado, ` [n]`.
@@ -89,13 +116,16 @@ fn render_family(family: &FamilyLine) -> String {
     )
 }
 
-/// Línea `COVERAGE: t1 ✓n · t2 ✗`: ✓ con los fragmentos entregados que contienen el término.
+/// Línea `COVERAGE: t1 ✓2 · t2 ✓1+2ref · t3 ref1 · t4 ✗`: ✓ con los fragmentos entregados donde el
+/// término se ve; `ref` con los que lo tienen solo en lo no mostrado (refs o la parte recortada).
 fn render_coverage(coverage: &[TermCoverage]) -> String {
     let parts: Vec<String> = coverage
         .iter()
-        .map(|c| match c.delivered {
-            0 => format!("{} ✗", c.term),
-            n => format!("{} ✓{n}", c.term),
+        .map(|c| match (c.visible, c.refs) {
+            (0, 0) => format!("{} ✗", c.term),
+            (v, 0) => format!("{} ✓{v}", c.term),
+            (0, r) => format!("{} ref{r}", c.term),
+            (v, r) => format!("{} ✓{v}+{r}ref", c.term),
         })
         .collect();
     format!("COVERAGE: {}\n", parts.join(" · "))
@@ -171,6 +201,11 @@ pub fn render_compact(r: &Response) -> String {
     if !r.expanded.is_empty() {
         s.push_str("EXPANDED: +");
         s.push_str(&r.expanded.join(",+"));
+        s.push('\n');
+    }
+    if !r.suggestions.is_empty() {
+        s.push_str("TRY: ");
+        s.push_str(&r.suggestions.join(", "));
         s.push('\n');
     }
     for family in &r.families {

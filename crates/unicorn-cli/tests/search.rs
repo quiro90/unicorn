@@ -216,7 +216,7 @@ fn indexed_and_direct_search_have_identical_output() {
 #[test]
 fn local_results_carry_their_origin_and_no_sources_line() {
     let v = json("set_opacity", &["--include", "src/**"]);
-    assert_eq!(v["schema_version"], 2);
+    assert_eq!(v["schema_version"], 3);
     assert_eq!(v["fragments"][0]["origin"], "local");
     assert!(v.get("sources").is_none());
     let (code, out) = run(&[
@@ -334,14 +334,15 @@ fn dart_method_is_qualified_with_its_class() {
     assert_eq!(f["signature"], "void setZoom(double value)");
     let c = f["content"].as_str().unwrap();
     assert!(c.contains("_zoom = min(") && !c.contains("get zoom"), "{c}");
-    // la cabecera (imports + constantes) es un candidato propio
+    // una constante de nivel superior se encuentra por su nombre exacto
     let v = json("kMaxZoom", &["--include", "*.dart"]);
+    assert_eq!(v["route"], "symbol", "{v}");
     assert!(
         v["fragments"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["kind"] == "header"),
+            .any(|f| f["kind"] == "const" && f["content"] == "const double kMaxZoom = 8.0;"),
         "{v}"
     );
 }
@@ -382,7 +383,7 @@ fn identifier_query_routes_to_the_exact_definition_within_300_tokens() {
     let frs = v["fragments"].as_array().unwrap();
     assert_eq!(frs.len(), 1, "{v}");
     assert_eq!(frs[0]["symbol"], "Layer::set_opacity");
-    assert_eq!(v["tokens"]["budget"], 300);
+    assert_eq!(v["tokens"]["budget"], 500);
     assert!(v["tokens"]["used"].as_u64().unwrap() <= 300, "{v}");
     let (_, out) = run(&["search", "Mixer.SetGain"]);
     assert!(out.contains("STATUS: ok  ROUTE: symbol"), "{out}");
@@ -406,7 +407,7 @@ fn mixed_query_gives_exact_definition_with_content_and_text_as_refs() {
     assert!(frs[0]["content"].is_string());
     assert!(frs.len() > 1, "{v}");
     assert!(frs[1..].iter().all(|f| f.get("content").is_none()), "{v}");
-    assert_eq!(v["tokens"]["budget"], 400);
+    assert_eq!(v["tokens"]["budget"], 670);
     let (_, out) = run(&["search", q]);
     assert!(out.contains("ROUTE: mixed"), "{out}");
     assert!(out.contains("COVERAGE:"), "{out}");
@@ -430,8 +431,8 @@ fn text_output_reports_coverage_and_marks_absent_terms() {
     let v = json("layer opacity unobtainiumterm", &["--include", "src/**"]);
     let cov = v["coverage"].as_array().unwrap();
     let get = |t: &str| cov.iter().find(|c| c["term"] == t).unwrap();
-    assert!(get("opacity")["delivered"].as_u64().unwrap() >= 1, "{v}");
-    assert_eq!(get("unobtainiumterm")["delivered"], 0);
+    assert!(get("opacity")["visible"].as_u64().unwrap() >= 1, "{v}");
+    assert_eq!(get("unobtainiumterm")["visible"], 0);
     assert_eq!(get("unobtainiumterm")["candidates"], 0);
     let (_, out) = run(&[
         "search",

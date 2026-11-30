@@ -9,18 +9,21 @@
   - `status` suma la línea `SOURCES: web n · mcp m (k disabled)`;
   - en el MCP, `search` agrega `web`/`mcp` (enum de las activas) y existe la herramienta `read`, pero solo si hay fuentes activas.
   - El armado del registro está en `crates/unicorn-cli/src/catalog.rs`.
-- **Documentación de uso:** para personas, `README.md`; para agentes, `skills/unicorn/SKILL.md` (≈24 líneas, en inglés para gastar menos tokens).
+- **Documentación de uso:** para personas, `README.md`; para agentes, `skills/unicorn/SKILL.md` (≤25 líneas, en inglés para gastar menos tokens) y el mismo contenido en `SEARCH_GUIDE` del MCP. Empieza por lo que Unicorn no hace: compara palabras, no entiende la pregunta; por eso pide buscar con palabras del código, fijar valores con el nombre exacto o `--mode regex`, confirmar en código lo que dicen los docs y decir "no hay evidencia" tras una búsqueda de texto y una regex vacías.
 - **Defaults de `search`:**
-  - 1500 tokens, 8 fragmentos y 6 archivos;
+  - 2500 tokens (`DEFAULT_MAX_TOKENS`, también en `read` y en el MCP), 8 fragmentos y 6 archivos; ruta `symbol` 500 y `mixed` 670;
   - `--min-score 0.5`;
   - `detail auto`: los 3 primeros fragmentos con contenido y el resto como refs;
   - sinónimos activos.
-- **Presupuesto:** en caracteres, el mínimo entre max_tokens·4 y max_chars. Se mide sobre el render completo, con la cabecera incluida. Los tokens se estiman como caracteres/4.
+- **Presupuesto:** en caracteres, el mínimo entre `chars_for(max_tokens)` (tokens·12/5) y max_chars. Se mide sobre el render completo, con la cabecera incluida. Los tokens se estiman como `ceil(caracteres/2.4)` (`tokens.rs`), calibrado contra el contador real en código y texto; con chars/4 se subestimaba un 43 %. Los defaults se reescalaron para entregar el mismo texto que antes.
 - **Precedencia de estado:** `empty` > `low_confidence` > `truncated` > `ok`.
 - **Salida compact:**
   - línea por fragmento: `[n] path:a-b Symbol (kind) high|medium [términos]`;
-  - cabeceras: `ROUTE`, `COVERAGE`, `LOW`/`CUT`, `EXPANDED`, `FAMILY`, `OFFSET` y `SEMANTIC`.
-- **Salida JSON:** es contrato público. Lleva `schema_version` (2), `fragments` (lista, cada uno con `origin`: `local|web|mcp`) y `fragments_count`.
+  - cabeceras: `ROUTE`, `COVERAGE`, `LOW`/`CUT`, `EXPANDED`, `TRY`, `FAMILY`, `OFFSET` y `SEMANTIC`;
+  - `COVERAGE: a ✓2 · b ✓1+2ref · c ref1 · d ✗`: cuenta sobre lo entregado y visible (`✓n` con contenido, `ref` solo en refs o en líneas cortadas, `✗` nada);
+  - extractos: un fragmento de más de 20 líneas que no es una definición se reduce a los tramos con coincidencias (±2 líneas, `…` entre tramos) cuando no cabe entero o, en `--mode regex`, cuando las coincidencias ocupan ≤1/3; si no caben todos los tramos, se eligen los de más términos distintos;
+  - `TRY: a, b`: en rutas de texto con `low_confidence` o algún término sin ✓, hasta 5 identificadores reales de los candidatos parecidos a los términos (`suggest.rs`).
+- **Salida JSON:** es contrato público. Lleva `schema_version` (3), `fragments` (lista, cada uno con `origin`: `local|web|mcp` y, si es extracto, `excerpts: [[a,b],…]`), `fragments_count`, `coverage` (`visible`, `refs`, `candidates` por término) y `suggestions` (se omite vacía).
 - **Tests:** la variable oculta `UNICORN_HOME` redirige `~/.unicorn` (tmp y `sources.toml`); ningún test toca el estado real.
 - **Rutas:** relativas al directorio actual (absolutas fuera de él), con `/` como separador.
 - **Exclusiones fijas** (ningún flag las desactiva):
@@ -40,4 +43,4 @@
   - Probado en Claude Code; Codex y Copilot sin probar.
 - **Estado sin índice:** `memory.db` y `semantic.db` van a `~/.unicorn/tmp/` (`index::temp_state_dir`), nunca al proyecto.
 
-Detalle: pasos [01](../archived/2611282000-unicorn-mvp/01-contrato-cli.md), [03](../archived/2611282000-unicorn-mvp/03-map-y-cierre-fase1.md), [04](../archived/2611282000-unicorn-mvp/04-skill.md), [05](../archived/2611282000-unicorn-mvp/05-ahorro-tokens.md) y [13](../archived/2611282000-unicorn-mvp/13-cierre-fase3.md); MCP en [unicorn-mcp](../archived/2611282049-unicorn-mcp/spec.md).
+Detalle: pasos [01](../archived/2611282000-unicorn-mvp/01-contrato-cli.md), [03](../archived/2611282000-unicorn-mvp/03-map-y-cierre-fase1.md), [04](../archived/2611282000-unicorn-mvp/04-skill.md), [05](../archived/2611282000-unicorn-mvp/05-ahorro-tokens.md) y [13](../archived/2611282000-unicorn-mvp/13-cierre-fase3.md); MCP en [unicorn-mcp](../archived/2611282049-unicorn-mcp/spec.md); tokens, COVERAGE, extractos y `TRY` en [unicorn-context-eval](../archived/2611292342-unicorn-context-eval/spec.md).

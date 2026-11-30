@@ -68,6 +68,8 @@ pub const MEDIUM_SCORE: f32 = 0.5;
 pub const AUTO_CONTENT: usize = 3;
 /// Familias de símbolos que se entregan como máximo: más son ruido en la salida.
 pub const MAX_FAMILIES: usize = 2;
+/// Presupuesto por defecto de `search` y `read`, en tokens estimados (`tokens::estimate_tokens`).
+pub const DEFAULT_MAX_TOKENS: usize = 2500;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Limits {
@@ -86,7 +88,7 @@ impl Default for Limits {
             max_files: 6,
             max_fragments: 8,
             max_fragment_lines: 80,
-            max_tokens: 1500,
+            max_tokens: DEFAULT_MAX_TOKENS,
             max_chars: None,
             min_score: Some(DEFAULT_MIN_SCORE),
             detail: Detail::Auto,
@@ -498,8 +500,10 @@ pub struct TokenUsage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TermCoverage {
     pub term: String,
-    /// Entre los fragmentos entregados.
-    pub delivered: usize,
+    /// Entregados donde el término se ve: en las líneas, el nombre, la firma o el esquema mostrados.
+    pub visible: usize,
+    /// Entregados que lo contienen solo en lo que no se mostró (refs o la parte recortada).
+    pub refs: usize,
     /// Entre todos los candidatos.
     pub candidates: usize,
 }
@@ -526,6 +530,9 @@ pub struct Fragment {
     /// Contenedor cuyo cuerpo no cabe: su lista de miembros sustituye al contenido.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema: Option<Vec<SchemaMember>>,
+    /// Extracto: `content` son solo estos tramos `[inicio, fin]` (1-based, inclusivos), en orden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpts: Option<Vec<[u32; 2]>>,
 }
 
 impl Fragment {
@@ -588,6 +595,9 @@ pub struct Response {
     pub route: Route,
     /// Un elemento por término de la consulta (vacío fuera del modo `text`).
     pub coverage: Vec<TermCoverage>,
+    /// Búsqueda floja: nombres reales del código parecidos a la consulta (`TRY:`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub expanded: Vec<String>,
     /// Familias con al menos dos miembros entregados (máx. `MAX_FAMILIES`).

@@ -1,7 +1,7 @@
 # Búsqueda y ranking
 
 - **Ruteo** (`query.rs`):
-  - `symbol`: de 1 a 3 identificadores; devuelve solo la definición;
+  - `symbol`: de 1 a 3 identificadores; devuelve solo la definición. Las constantes `const`/`static` con nombre cuentan como definiciones (`chunk.rs`, `constant_chunks`): llegan cualificadas con la definición que las contiene (`Limits.maxItems`), con sus comentarios de encima y hasta 4 constantes vecinas por lado (`final` no, porque en Dart abunda en locales);
   - `mixed`: un identificador exacto más palabras; devuelve las definiciones con contenido y el resto como refs;
   - `text`: cualquier otra consulta.
 - **Fragmentos:**
@@ -13,7 +13,9 @@
   - suma la cobertura IDF de los términos de la consulta;
   - penaliza los tests (×0.6) y el ruido (×0.5);
   - corta según la distancia al primero (`LOW`/`CUT`);
-  - la línea `COVERAGE` muestra qué términos no se cubrieron.
+  - la línea `COVERAGE` muestra qué términos no se cubrieron, contando solo lo que el agente ve;
+  - en búsquedas flojas, `TRY` propone identificadores reales de los 30 primeros candidatos cuyas partes coinciden con un término o un sinónimo o comparten prefijo de ≥4 letras (`suggest.rs`). No interpreta: son nombres que existen en el código.
+- **Sin juicio de vigencia:** Unicorn no decide si un doc o un spec archivado está desactualizado; da los datos (ruta, valor en el código) y la skill pide confirmar en código.
 - **Grafo:**
   - `related.rs` combina por RRF el PageRank personalizado (`graph.rs`) con el ranking léxico (K 60, peso del grafo 0.3);
   - `family.rs` agrupa los fragmentos hermanos (Start, Update, Get, Stop…) en líneas `FAMILY`;
@@ -38,4 +40,4 @@
   - `--offset N` salta los primeros N; `--fresh` reinicia;
   - `UNICORN_SESSION` separa la memoria de agentes en paralelo.
 
-Detalle: pasos [02](../archived/2611282000-unicorn-mvp/02-recuperacion-directa.md), [07](../archived/2611282000-unicorn-mvp/07-tree-sitter.md), [07b](../archived/2611282000-unicorn-mvp/07b-descarte.md), [08](../archived/2611282000-unicorn-mvp/08-ruteo-bm25f-cobertura.md), [09](../archived/2611282000-unicorn-mvp/09-grafo-familias-mmr.md), [10](../archived/2611282000-unicorn-mvp/10-expansion-consulta.md), [12](../archived/2611282000-unicorn-mvp/12-indice-sqlite.md) y [14](../archived/2611282000-unicorn-mvp/14-memoria-offset.md).
+Detalle: pasos [02](../archived/2611282000-unicorn-mvp/02-recuperacion-directa.md), [07](../archived/2611282000-unicorn-mvp/07-tree-sitter.md), [07b](../archived/2611282000-unicorn-mvp/07b-descarte.md), [08](../archived/2611282000-unicorn-mvp/08-ruteo-bm25f-cobertura.md), [09](../archived/2611282000-unicorn-mvp/09-grafo-familias-mmr.md), [10](../archived/2611282000-unicorn-mvp/10-expansion-consulta.md), [12](../archived/2611282000-unicorn-mvp/12-indice-sqlite.md) y [14](../archived/2611282000-unicorn-mvp/14-memoria-offset.md); constantes y `TRY` en [unicorn-context-eval](../archived/2611292342-unicorn-context-eval/06-sugerencias.md).

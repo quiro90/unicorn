@@ -29,4 +29,21 @@ Claude Code con Sonnet, tareas de flujo T5–T7:
 - `eval` léxico en puchiapp con sinónimos: R@10 0.80, MRR 0.56. Por eso los sinónimos quedaron activos por defecto.
 - Pendiente: `eval` semántico.
 
-Detalle: pasos [06](../archived/2611282000-unicorn-mvp/06-eval-benchmark.md), [07c](../archived/2611282000-unicorn-mvp/07c-benchmark-agentes.md) y [13](../archived/2611282000-unicorn-mvp/13-cierre-fase3.md).
+### Calidad del contexto (`unicorn-context-eval`, 2026-11-29)
+
+Segundo corpus privado (Flutter + Rust), 9 preguntas de desarrollo y 4 reservadas, agentes Sonnet (base de contexto 50.1k, una corrida por caso).
+
+| Variante | Correctas dev | Búsquedas dev | Costo dev | Costo reservadas |
+|---|---|---|---|---|
+| base | 8/9 + 1 parcial | 34 | 100 % | 100 % (4/4) |
+| solo skill nueva | 8/9 + 1 parcial | 32 | 98 % | — |
+| solo salida nueva | 9/9 | 36 | 91 % | — |
+| todo | 8/9 + 1 parcial | 24 | 82 % | 73 % (4/4) |
+
+- Sin agentes (A): COVERAGE ✓ no visibles 30 % → 0; tokens estimados −43 % → real; constantes por nombre −86 % tokens con más decisivas visibles; regex con extractos −27 % tokens.
+- El parcial de "todo" (flujo Dart → Rust) gastó 56 % menos que base, pero omitió un paso del lado Dart.
+- Recall: en 5 de 13 preguntas lo decisivo quedaba fuera del top 30 léxico → próximo cambio `unicorn-semantic-recall`.
+
+Detalle: [unicorn-context-eval](../archived/2611292342-unicorn-context-eval/spec.md) y `bench/BENCHMARKS.md`.
+
+Detalle (MVP): pasos [06](../archived/2611282000-unicorn-mvp/06-eval-benchmark.md), [07c](../archived/2611282000-unicorn-mvp/07c-benchmark-agentes.md) y [13](../archived/2611282000-unicorn-mvp/13-cierre-fase3.md).

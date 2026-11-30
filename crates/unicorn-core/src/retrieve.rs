@@ -29,9 +29,9 @@ const NAME_SATURATION: f32 = 3.0;
 /// Definiciones que entrega como máximo la vía de símbolo exacto.
 const MAX_ROUTE_FRAGMENTS: usize = 2;
 /// Presupuesto de la vía de símbolo exacto: una definición, sin exploración.
-const SYMBOL_ROUTE_TOKENS: usize = 300;
+const SYMBOL_ROUTE_TOKENS: usize = 500;
 /// Presupuesto de la vía mixta: las definiciones más unas pocas refs de texto.
-const MIXED_ROUTE_TOKENS: usize = 400;
+const MIXED_ROUTE_TOKENS: usize = 670;
 
 struct Frag {
     cand: Candidate,

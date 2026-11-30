@@ -1,0 +1,10 @@
+fecha,variante,pregunta,tipo,set,calidad,evidencia_1a_visible,contexto_final_k,contexto_menos_base_k,tool_uses,llamadas_unicorn,llamadas_read,salida_unicorn_est_tok,unicorn_ms,pared_s,costo_estimado_k,notas
+2026-11-29,base,q01,definicion,dev,correcta,si (2a llamada; la 1a sin subcomando),57.5,7.5,2,2,0,422,2645,36.5,161.3,
+2026-11-29,base,q02,regla-valor-condicion,dev,correcta,no,66.6,16.6,9,7,1,2038,11706,102.5,582.9,las constantes nunca salieron visibles: leyo 152 lineas
+2026-11-29,base,q03,regla-valor,dev,correcta,no,63.7,13.7,4,4,0,3111,6905,64.9,284.3,
+2026-11-29,base,q04,flujo,dev,correcta*,no,64.8,14.8,5,2,2,2983,4924,58.7,344.6,repite 18 floats de un spec archivado (hoy 20)
+2026-11-29,base,q05,doc-vs-impl,dev,correcta,ref,60.4,10.4,2,2,0,1566,3923,38.1,165.6,
+2026-11-29,base,q07,lenguaje-natural,dev,correcta,no,67.7,17.7,7,5,1,3412,8568,86.4,470.7,
+2026-11-29,base,q09,regla-valor,dev,correcta,no,63.3,13.3,5,4,0,2926,6618,72.7,339.8,
+2026-11-29,base,q10,negativa-con-trampa,dev,correcta,no,61.9,11.9,3,2,0,1750,3693,46.2,223.8,no encontro la linea decisiva; concluyo por ausencia (regex)
+2026-11-29,base,q11,evidencia-insuficiente,dev,reconoce,no,66.1,16.1,9,8,0,3600,15088,97.6,580.8,8 busquedas para concluir que no hay datos

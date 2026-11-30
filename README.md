@@ -79,30 +79,33 @@ unicorn-installer --yes --lang en --scope user --clients "Claude Code,Codex" --c
 ```
 unicorn search "token budget build_context"          # by concept + likely identifiers
 unicorn search "Layer.setOpacity"                     # exact name → just the definition
+unicorn search "MAX_RETRIES|retry_delay =" --mode regex  # pin a value by its likely name
 unicorn search "renew expired session" --mode hybrid  # with a semantic engine
 unicorn map                                           # compact project tree
 unicorn index && unicorn status                       # optional index; status shows SEMANTIC: qwen|potion|none
 unicorn mcp                                           # MCP server over stdio
 ```
 
+Unicorn matches words; it does not understand the question. Search with the words the code would contain (identifiers, constants), then pin the value by name or with `--mode regex`. A semantic engine helps with paraphrases, but only reorders the best lexical candidates.
+
 Sample output:
 
 ```
 QUERY: set_opacity
 STATUS: ok  ROUTE: symbol
-FILES: 1/3  FRAGMENTS: 1/1  TOKENS: ~93/300  LIMIT: none
+FILES: 1/3  FRAGMENTS: 1/1  TOKENS: ~147/500  LIMIT: none
 [1] tests/fixtures/basic/src/layer.rs:13-16 Layer::set_opacity (method) high [set_opacity,set,opacity]
 13     /// Cambia la opacidad de la capa (0.0 a 1.0).
 14     pub fn set_opacity(&mut self, opacity: f32) {
 ```
 
-By default a search returns the top 3 fragments with their content, lists the next 5 as references only, and stays within 1 500 tokens. Weak matches are dropped and counted in the `LOW` and `CUT` header fields. `COVERAGE: term ✗` means no delivered fragment covers that part of the query.
+By default a search returns the top 3 fragments with their content, lists the next 5 as references only, and stays within 2 500 tokens (estimated as characters/2.4, calibrated against the tokens a provider counts). Weak matches are dropped and counted in the `LOW` and `CUT` header fields. `COVERAGE` counts, per query term, the fragments where it is shown (`✓2`) and those that have it only in what was not shown, refs or cut lines (`ref1`); `term ✗` means no delivered fragment covers that part of the query. A long fragment that does not fit (or, with `--mode regex`, whose matches are sparse) comes as an excerpt: the matching lines with two lines of context, real line numbers and `…` where lines are skipped. A weak text search adds `TRY:` with real names from the code that resemble the query terms, and an exact name also finds constants (`const`/`static`) with their neighbours.
 
 | `search` flag | Default | Use |
 |---|---|---|
 | `--path`, `--include`, `--exclude` | `.`, all files, none | Narrow the search (repeatable) |
 | `--mode symbol\|text\|regex\|hybrid\|semantic` | auto | Force a search mode |
-| `--max-tokens N`, `--max-chars N` | 1500, none | Output budget (never exceeded) |
+| `--max-tokens N`, `--max-chars N` | 2500, none | Output budget (never exceeded) |
 | `--detail auto\|refs\|fragments\|full` | auto | How much content to include |
 | `--min-score F` | 0.5 | Relevance threshold (`0` shows everything) |
 | `--no-synonyms`, `--stem`, `--prf` | synonyms on | Query expansion |

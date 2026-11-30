@@ -17,8 +17,8 @@ use unicorn_core::memory::Memory;
 use unicorn_core::neural::{self, NeuralOptions};
 use unicorn_core::sources::{self, LocalSource, Read, Target};
 use unicorn_core::{
-    Detail, Limits, Mode, Query, QueryExpansion, Response, build_context, build_map,
-    render_compact, render_json, render_map_compact, render_map_json,
+    DEFAULT_MAX_TOKENS, Detail, Limits, Mode, Query, QueryExpansion, Response, build_context,
+    build_map, render_compact, render_json, render_map_compact, render_map_json,
 };
 
 /// Unicorn: contexto compacto y verificable del proyecto para agentes de IA.
@@ -270,8 +270,8 @@ struct SearchArgs {
     /// Máximo de líneas por fragmento.
     #[arg(long, default_value_t = 80)]
     max_fragment_lines: usize,
-    /// Presupuesto de tokens estimados (ceil(chars/4)) de toda la salida.
-    #[arg(long, default_value_t = 1500)]
+    /// Presupuesto de tokens estimados (ceil(chars/2.4)) de toda la salida.
+    #[arg(long, default_value_t = DEFAULT_MAX_TOKENS)]
     max_tokens: usize,
     /// Presupuesto de caracteres de toda la salida (se aplica el más restrictivo).
     #[arg(long, value_name = "N")]
@@ -322,8 +322,8 @@ struct ReadArgs {
     /// Entrega solo las secciones que responden a esta consulta (sin ella, las primeras).
     #[arg(long, value_name = "Q")]
     query: Option<String>,
-    /// Presupuesto de tokens estimados (ceil(chars/4)) de toda la salida.
-    #[arg(long, default_value_t = 1500)]
+    /// Presupuesto de tokens estimados (ceil(chars/2.4)) de toda la salida.
+    #[arg(long, default_value_t = DEFAULT_MAX_TOKENS)]
     max_tokens: usize,
     /// Formato de salida.
     #[arg(long, value_enum, default_value = "compact")]

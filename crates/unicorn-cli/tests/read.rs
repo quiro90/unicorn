@@ -145,8 +145,11 @@ fn a_big_page_comes_back_clean_and_within_the_budget() {
     ] {
         assert!(!out.contains(noise), "{noise}");
     }
-    let tokens = out.chars().count().div_ceil(4);
-    assert!(tokens <= 1500, "{tokens} tokens");
+    let tokens = unicorn_core::estimate_tokens(&out);
+    assert!(
+        tokens <= unicorn_core::DEFAULT_MAX_TOKENS,
+        "{tokens} tokens"
+    );
     // lo que no cabe queda como refs a sus secciones
     assert!(out.contains("STATUS: truncated"), "{out}");
     assert!(
@@ -176,7 +179,7 @@ fn a_query_puts_the_matching_section_first() {
         "{out}"
     );
     assert!(first.contains("exchange the refresh"), "{out}");
-    assert!(out.chars().count().div_ceil(4) <= 1500);
+    assert!(unicorn_core::estimate_tokens(&out) <= unicorn_core::DEFAULT_MAX_TOKENS);
 
     let json = stdout_of(&sb.read(&[
         &format!("{base}/article"),

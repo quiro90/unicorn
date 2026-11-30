@@ -90,30 +90,33 @@ unicorn-installer --yes --lang es --scope user --clients "Claude Code,Codex" --c
 ```
 unicorn search "token budget build_context"          # por concepto + identificadores probables
 unicorn search "Layer.setOpacity"                     # nombre exacto → solo la definición
+unicorn search "MAX_RETRIES|retry_delay =" --mode regex  # fija un valor por su nombre probable
 unicorn search "renovar sesión vencida" --mode hybrid # con motor semántico
 unicorn map                                           # árbol compacto del proyecto
 unicorn index && unicorn status                       # índice opcional; status muestra SEMANTIC: qwen|potion|none
 unicorn mcp                                           # servidor MCP por stdio
 ```
 
+Unicorn compara palabras; no entiende la pregunta. Conviene buscar con las palabras que tendría el código (identificadores, constantes) y fijar el valor por nombre o con `--mode regex`. Un motor semántico ayuda con las paráfrasis, pero solo reordena los mejores candidatos léxicos.
+
 Salida de muestra:
 
 ```
 QUERY: set_opacity
 STATUS: ok  ROUTE: symbol
-FILES: 1/3  FRAGMENTS: 1/1  TOKENS: ~93/300  LIMIT: none
+FILES: 1/3  FRAGMENTS: 1/1  TOKENS: ~147/500  LIMIT: none
 [1] tests/fixtures/basic/src/layer.rs:13-16 Layer::set_opacity (method) high [set_opacity,set,opacity]
 13     /// Cambia la opacidad de la capa (0.0 a 1.0).
 14     pub fn set_opacity(&mut self, opacity: f32) {
 ```
 
-Por defecto devuelve los 3 mejores fragmentos con su contenido y los 5 siguientes solo como referencias, con un máximo de 1 500 tokens. Las coincidencias débiles se descartan y aparecen contadas en `LOW` y `CUT`. `COVERAGE: término ✗` indica que esa parte de la consulta no quedó cubierta.
+Por defecto devuelve los 3 mejores fragmentos con su contenido y los 5 siguientes solo como referencias, con un máximo de 2 500 tokens (estimados como caracteres/2,4, calibrado con los tokens que cuenta un proveedor). Las coincidencias débiles se descartan y aparecen contadas en `LOW` y `CUT`. `COVERAGE` cuenta, por término, los fragmentos donde se ve (`✓2`) y los que lo tienen solo en lo no mostrado, refs o líneas recortadas (`ref1`); `término ✗` indica que esa parte de la consulta no quedó cubierta. Un fragmento largo que no cabe (o, con `--mode regex`, con coincidencias dispersas) llega como extracto: las líneas que coinciden con dos de contexto, sus números reales y `…` donde se saltan líneas. Una búsqueda de texto floja agrega `TRY:` con nombres reales del código parecidos a los términos, y un nombre exacto también encuentra constantes (`const`/`static`) con sus vecinas.
 
 | Flag de `search` | Por defecto | Uso |
 |---|---|---|
 | `--path`, `--include`, `--exclude` | `.`, todos, ninguno | Acotar la búsqueda (repetibles) |
 | `--mode symbol\|text\|regex\|hybrid\|semantic` | automático | Forzar un modo |
-| `--max-tokens N`, `--max-chars N` | 1500, — | Presupuesto de salida (nunca se supera) |
+| `--max-tokens N`, `--max-chars N` | 2500, — | Presupuesto de salida (nunca se supera) |
 | `--detail auto\|refs\|fragments\|full` | auto | Cuánto contenido entregar |
 | `--min-score F` | 0.5 | Umbral de relevancia (`0` muestra todo) |
 | `--no-synonyms`, `--stem`, `--prf` | sinónimos activos | Expansión de la consulta |

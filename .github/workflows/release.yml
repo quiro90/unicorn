@@ -83,10 +83,15 @@ jobs:
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" arm64 >nul && set" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $vcvars = "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" arm64 >nul"
+          # Del entorno de MSVC solo hace falta dónde están las herramientas, cabeceras y bibliotecas.
+          cmd /c "$vcvars && set" | Select-String -Pattern '^(PATH|INCLUDE|LIB|LIBPATH)=' |
+            ForEach-Object Line | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          # `--target` solo si el clang-cl de ese entorno no genera ya código para ARM.
+          $target = if ((cmd /c "$vcvars && clang-cl --version") -match 'Target:\s*aarch64') { '' } else { '--target=aarch64-pc-windows-msvc' }
           @(
             'CC=clang-cl', 'CXX=clang-cl', 'CMAKE_GENERATOR=Ninja',
-            'CFLAGS=--target=aarch64-pc-windows-msvc', 'CXXFLAGS=--target=aarch64-pc-windows-msvc /EHsc'
+            "CFLAGS=$target", "CXXFLAGS=$target /EHsc".Trim()
           ) | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Compilar y empaquetar
         shell: pwsh

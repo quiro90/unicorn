@@ -8,6 +8,9 @@ Registro de las pruebas de Unicorn frente a la búsqueda nativa de los asistente
 | [`results/eval-lexico.csv`](results/eval-lexico.csv) | Métricas de recuperación de `unicorn eval` (sin agentes). |
 | [`prompt-agente.md`](prompt-agente.md) | Prompt exacto que recibe cada agente. |
 | [`fixtures-basic.json`](fixtures-basic.json) | Consultas de `eval` sobre el fixture público `tests/fixtures/basic`. |
+| [`results/contexto-A.csv`](results/contexto-A.csv) | Calidad del contexto sin agentes (`visible.py`): líneas decisivas visibles, tokens y COVERAGE por consulta y versión. |
+| [`results/contexto-B.csv`](results/contexto-B.csv) | Agentes Sonnet por pregunta y variante del cambio `unicorn-context-eval`. |
+| [`prompt-contexto.md`](prompt-contexto.md) · [`visible.py`](visible.py) | Prompt del experimento B y script del experimento A. |
 
 ## Qué se quiere saber
 
@@ -88,6 +91,42 @@ Tareas T5–T7, sumadas:
 | `--prf` | 0.75 | 0.57 | 0.61 | 490 | 533 ms |
 
 Por este resultado, los sinónimos quedaron activos por defecto, y `--stem` y `--prf` son opcionales. Las corridas `eval` con potion y Qwen todavía no se hicieron.
+
+## Calidad del contexto (cambio `unicorn-context-eval`, 2026-11-29)
+
+¿El contexto que entrega Unicorn alcanza para que un agente responda bien, con evidencia y al menor costo total?
+
+- **Corpus:** un segundo repo privado (app Flutter + núcleo Rust; 1035 archivos), copiado fijo con su índice. 13 preguntas con respuesta verificada a mano: 9 de desarrollo y 4 reservadas para el final. Hay preguntas de definición, de valor, de flujo entre Dart y Rust, y dos sin evidencia en el repo (para ver si el agente lo dice en vez de inventar). Preguntas y respuestas en `bench/*.local.*`.
+- **A, sin agentes** (`visible.py`): cada consulta en tres estilos (lenguaje natural, palabras de código, regex) y, por cada rango decisivo, si quedó visible, cortado, solo como ref o ausente.
+- **B, con agentes:** subagentes Sonnet, uno por pregunta y variante, solo con la CLI `unicorn` y Read de rangos reportados. Contexto base del agente vacío: 50.1k (calibrado). Costo estimado como arriba, con base 50.1k. Una corrida por caso.
+
+### Qué se cambió
+
+| Hipótesis | Medida en A | Decisión |
+|---|---|---|
+| H1: el recorte de fragmentos pierde las líneas clave | 7 de 40 fragmentos recortados, ninguna línea decisiva perdida | Sin cambio en el recorte; extractos con `…` solo en regex dispersos o fragmentos que no caben |
+| H3: COVERAGE dice ✓ de términos que el agente no ve | 30 % de los ✓ no eran visibles → 0 | COVERAGE cuenta solo lo visible: `✓n`, `✓n+mref`, `refn`, `✗` |
+| H4: el estimador de tokens (chars/4) subestima | 43 % por debajo del real | `ceil(chars/2.4)`; los presupuestos se reescalan para entregar el mismo texto (1500 → 2500) |
+| Constantes buscadas por nombre caían en texto | decisivas visibles 7 → 9 de 14; tokens −86 % | `const`/`static` con nombre entran a la ruta de símbolo con su comentario y vecinas |
+| Búsquedas flojas sin pista | `TRY:` útil en 2 de 10 en A | Se conserva (B: no sube búsquedas en las preguntas sin evidencia) |
+| Guía: Unicorn no entiende, solo compara palabras | — | Skill y MCP: buscar con palabras del código, fijar con nombre exacto o regex, docs pueden estar viejos, decir "no hay evidencia" |
+
+Descartado: mostrar dónde se define cada identificador que nombra un doc (`defs`): 56 % resolvía, pero +2.6 s de media por búsqueda y hasta +20 s.
+
+### Resultados B (Sonnet)
+
+| Variante | Correctas (dev) | Búsquedas | Costo | vs base | Reservadas | Costo reservadas | vs base |
+|---|---|---|---|---|---|---|---|
+| base | 8/9 + 1 parcial | 34 | 2.64M | 100 % | 4/4 | 1.14M | 100 % |
+| guía (solo skill nueva) | 8/9 + 1 parcial | 32 | 2.58M | 98 % | — | — | — |
+| salida (solo binario nuevo) | **9/9** | 36 | 2.41M | 91 % | — | — | — |
+| **todo** | 8/9 + 1 parcial | **24** | **2.16M** | **82 %** | 4/4 | **0.84M** | **73 %** |
+
+- **Lo que ganó la salida:** en "¿de qué depende cuántas capas permite un lienzo?", base y guía explican el cálculo pero no ven el tope fijo; con la salida nueva el agente lo encuentra (la constante llega por nombre). En "¿cuántos floats lleva cada estampa?", todo responde con 1 búsqueda (base: 4) y salida cita las dos constantes, Dart y Rust.
+- **Intercambio:** en la pregunta de flujo Dart → Rust, todo gastó 56 % menos que base (5 llamadas contra 11) pero omitió el paso de acumulación del lado Dart (parcial). Con una corrida por caso no se puede separar de la variación del agente.
+- **Sin evidencia:** las dos preguntas sin respuesta en el repo se contestaron "no hay evidencia" en todas las variantes; con todo en 2–3 búsquedas (base: 4–7).
+- **Con Haiku** (línea base anterior, 9 dev): 9/9, pero tomó un dato de un spec archivado en una pregunta y gastó 3.15M; la comparación final se hizo con Sonnet por ser el modelo habitual para desarrollar.
+- **Recall:** en 5 de 13 preguntas el archivo decisivo quedaba fuera de los 30 primeros candidatos léxicos con la consulta en lenguaje natural; el agente lo compensa reformulando. Es la evidencia para el próximo cambio, un índice de vectores incremental.
 
 ## Cómo agregar una corrida (Codex, GitHub Copilot, opencode…)
 
