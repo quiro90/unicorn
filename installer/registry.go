@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -42,6 +43,9 @@ func (entry installation) stillInstalled() bool {
 		return ok && err == nil && spec.contains(data)
 	case kindKey:
 		return keyStored(entry.File)
+	case kindAgents:
+		data, err := os.ReadFile(entry.File)
+		return err == nil && strings.Contains(string(data), agentsStart)
 	}
 	return fileExists(entry.File)
 }

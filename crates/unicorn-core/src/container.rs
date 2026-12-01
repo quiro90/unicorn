@@ -98,6 +98,7 @@ mod tests {
             show_sig: false,
             schema: None,
             excerpts: None,
+            hits: vec![],
         }
     }
 

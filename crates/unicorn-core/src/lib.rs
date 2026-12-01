@@ -3,6 +3,7 @@ pub mod chunk;
 pub mod container;
 pub mod context;
 pub mod corpus;
+pub mod definition;
 pub mod eval;
 pub mod expand;
 pub mod family;

@@ -115,6 +115,15 @@ func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 
 	plan.Rerank = opts.rerank
 	plan.NoPath = opts.noPath
+	plan.Agents = opts.agentsMD && plan.Scope == scopeProject
+	if ask && plan.Scope == scopeProject && !plan.Agents {
+		var err error
+		question := text("¿Agregar a AGENTS.md del proyecto 4 líneas sobre cuándo usar unicorn? (el agente las ve siempre)",
+			"Add 4 lines to the project's AGENTS.md on when to use unicorn? (the agent always sees them)")
+		if plan.Agents, err = menu.confirm(question, false); err != nil {
+			return Plan{}, err
+		}
+	}
 	if opts.rerank && plan.Engine != engineQwen {
 		return Plan{}, usageError{"--rerank solo se puede usar con --engine qwen"}
 	}

@@ -4,8 +4,11 @@
 
 ## Dónde está todo
 
-- Medición final (kit portable, en curso): [`bench/`](../../bench/README.md), sobre llama.cpp en un commit fijo; ver [`unicorn-final-eval`](../specs/unicorn-final-eval/spec.md).
+- Medición final (kit portable): [`bench/`](../../bench/README.md), sobre llama.cpp en un commit fijo; spec archivado en [`unicorn-final-eval`](../archived/2611302349-unicorn-final-eval/spec.md). `python bench/run.py --agent <a> --model <m>` corre las 3 variantes sin intervención: reintenta corridas sin respuesta o sin métricas, retoma desde donde quedó y al final califica y deja el informe.
 - Bench de desarrollo (archivado): [`bench-dev/BENCHMARKS.md`](bench-dev/BENCHMARKS.md) con objetivo, método y resultados, y `bench-dev/results/*.csv`, una fila por agente o por corrida.
+- Corridas de desarrollo del kit con v0.1.2, no definitivas: [`bench-dev/v0.1.2.md`](bench-dev/v0.1.2.md) (resumen) y [`bench/v0.1.2/`](../../bench/v0.1.2/README.md) (datos).
+- Prueba básica de `unicorn-lean-output` (Sonnet, 1 corrida, solo léxico), no definitiva: [`bench-dev/v0.1.3.md`](bench-dev/v0.1.3.md) y [`bench/v0.1.3/`](../../bench/v0.1.3/README.md).
+- Primer acierto sin agentes (`unicorn-first-hit`), llama.cpp y el propio Unicorn contra grep con los mismos patrones, no definitivo: [`bench-dev/first-hit.md`](bench-dev/first-hit.md). `python bench/volume.py` (`--grep`, `--suite`).
 - `unicorn eval <queries.json>`: calcula R@10, MRR y nDCG@10 sobre la lista completa.
 - Consultas públicas: [`tests/fixtures/basic-queries.json`](../../tests/fixtures/basic-queries.json).
 - Consultas privadas: `bench/*.local.*`, fuera de git.

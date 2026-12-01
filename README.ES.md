@@ -75,8 +75,9 @@ unicorn-installer --yes --lang es --scope user --clients "Claude Code,Codex" --c
 
 ```
 unicorn search "token budget build_context"          # por concepto + identificadores probables
-unicorn search "Layer.setOpacity"                     # nombre exacto → solo la definición
-unicorn search --regex "MAX_RETRIES|retry_delay ="   # fija un valor por su nombre probable
+unicorn def setOpacity                                # dónde se declara un nombre (cualquier lenguaje)
+unicorn refs setOpacity                               # dónde se usa (palabra completa), una línea por uso
+unicorn search --regex "MAX_RETRIES|retry_delay ="   # fija un valor por su nombre probable (-w -i -F como en rg)
 unicorn search "renovar sesión vencida" --mode hybrid # con motor semántico
 unicorn files "*explore*"                             # archivos por nombre, de cualquier tipo (como fd)
 unicorn read src/layer.rs:14                          # la definición entera que contiene la línea 14
@@ -91,15 +92,20 @@ Unicorn compara palabras; no entiende la pregunta. Conviene buscar con las palab
 Salida de muestra:
 
 ```
-QUERY: set_opacity
-STATUS: ok  ROUTE: symbol
-FILES: 1/3  FRAGMENTS: 1/1  CHARS: 372/1200  LIMIT: none
-[1] tests/fixtures/basic/src/layer.rs:13-16 Layer::set_opacity (method) high [set_opacity,set,opacity]
+STATUS: ok  FRAGMENTS: 6/11
+[1] tests/fixtures/basic/src/layer.rs:13-16 Layer::set_opacity (method) high [layer,opacity]
 13     /// Cambia la opacidad de la capa (0.0 a 1.0).
 14     pub fn set_opacity(&mut self, opacity: f32) {
+15         self.opacity = opacity.clamp(0.0, 1.0);
+16     }
+[2] tests/fixtures/basic/README.md:15-17 Demo > Capas (section) high [layer,opacity]
+17: Cada layer tiene una opacity entre 0.0 y 1.0. Use `set_opacity` para cambiarla.
+[3] tests/fixtures/basic/src/layer.rs:1-6 Layer (struct) high [layer,opacity]
+3: pub struct Layer {
+5: pub opacity: f32,
 ```
 
-Por defecto devuelve los 3 mejores fragmentos con su contenido y los 5 siguientes solo como referencias, con un máximo de 6 000 caracteres (unos 2 500 tokens). Las coincidencias débiles se descartan y aparecen contadas en `LOW` y `CUT`. `COVERAGE` cuenta, por término, los fragmentos donde se ve (`✓2`) y los que lo tienen solo en lo no mostrado, refs o líneas recortadas (`ref1`); `término ✗` indica que esa parte de la consulta no quedó cubierta. Un fragmento largo que no cabe (o, con `--regex`, con coincidencias dispersas) llega como extracto: las líneas que coinciden con dos de contexto, sus números reales y `…` donde se saltan líneas. Una búsqueda de texto floja agrega `TRY:` con nombres reales del código parecidos a los términos, y un nombre exacto también encuentra constantes (`const`/`static`) con sus vecinas.
+Por defecto una búsqueda *ubica*: una línea por resultado con sus líneas coincidentes (`n: texto`, como `rg -n`), ordenadas por relevancia, en hasta 2 000 caracteres; solo el primero, si es fuerte, muestra código (a lo sumo 20 líneas). Después `unicorn read ruta:a-b` muestra solo la parte que hace falta, y repetir la misma búsqueda trae los siguientes (`MORE: n`). `STATUS: weak` indica que solo hay coincidencias débiles (lo más parecido, no evidencia) y `STATUS: empty` que nada contiene esas palabras. `--detail auto|fragments|full` trae más código y, con `full`, la cabecera completa (`QUERY`, `ROUTE`, `CHARS`, `LOW`/`CUT`…). `COVERAGE` (aparece si algún término no quedó cubierto) cuenta, por término, los fragmentos donde se ve (`✓2`) y los que lo tienen solo en lo no mostrado, refs o líneas recortadas (`ref1`); `término ✗` indica que esa parte de la consulta no quedó cubierta. Un fragmento largo que no cabe (o, con `--regex`, con coincidencias dispersas) llega como extracto: las líneas que coinciden con dos de contexto, sus números reales y `…` donde se saltan líneas. Una búsqueda de texto floja agrega `TRY:` con nombres reales del código parecidos a los términos, y un nombre exacto también encuentra constantes (`const`/`static`) con sus vecinas.
 
 `unicorn search --help` agrupa los flags igual que esta tabla.
 
@@ -113,9 +119,10 @@ Por defecto devuelve los 3 mejores fragmentos con su contenido y los 5 siguiente
 | `--include G`, `--exclude G` | todo, nada | Solo esto / todo menos esto, con sintaxis de `.gitignore`: `dir/` = esa carpeta en cualquier nivel con todo su contenido, `./dir` o `a/b` = esa ruta desde la raíz, `*.md` = patrón de archivos. Repetibles o con coma (`\,` es una coma literal); también rutas absolutas y `\`. Se combinan (`--include src/ --exclude "*.g.dart"`). Los directorios excluidos no se recorren. `FILTER:` muestra lo aplicado, cuánto dejó fuera y los patrones sin coincidencias |
 | `--prefer G` | — | Sube los resultados de esas rutas sin quitar nada (mejor una carpeta acotada) |
 | `--no-hidden` | — | Omite los archivos ocultos |
-| `--max-chars N` | 6000 | Presupuesto de salida en caracteres, nunca se supera (`--max-tokens` sigue andando) |
-| `--detail auto\|refs\|fragments\|full` | auto | Cuánto contenido entregar |
-| `--offset N`, `--fresh` | 0 | Repetir la misma búsqueda entrega la página siguiente; `--fresh` reinicia |
+| `--regex P` con `-w`, `-i`, `-F` | | Palabra completa, sin mayúsculas, texto literal, como en `rg`; `^`/`$` anclan a cada línea; `--regex` repetido = alternativas |
+| `--max-chars N` | 2000 (`locate`), 6000 | Presupuesto de salida en caracteres, nunca se supera (`--max-tokens` sigue andando) |
+| `--detail locate\|auto\|refs\|fragments\|full` | locate | Cuánto contenido entregar |
+| `--offset N`, `--fresh` | 0 | Repetir la misma búsqueda entrega la página siguiente y, cuando no queda nada, vuelve a empezar con un aviso; `--fresh` reinicia |
 | `--timeout S` | 60 | Segundos de la búsqueda de contenido (`0` = sin tope); al vencerse, lo leído con `STATUS: partial` |
 | `--format compact\|json` | compact | JSON con `schema_version` |
 | `--web a,b`, `--mcp x,y` | — | Buscar también en esas fuentes externas (ver abajo) |

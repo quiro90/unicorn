@@ -1,6 +1,6 @@
 # unicorn-final-eval
 
-**Estado:** implementing (2026-11-30). Explore confirmado y Propose hecho el 2026-11-30.
+**Estado:** done (2026-11-30). Archivado con autorización del usuario: "se hizo el unicorn-final-eval… no lo archivamos… ya se hicieron pruebas, ya estoy en otro spec".
 
 **Implementación autorizada** (2026-11-30): pasos 00 a 04, pedidos por la sesión coordinadora del usuario. Incluye una corrida de humo; no incluye el piloto ni las corridas completas (05–06) ni commits. Hubo una ampliación a 05–07 por la sesión coordinadora. El lanzamiento del piloto lo frenó el control de permisos, porque gasta la cuota del usuario, y se le preguntó.
 
@@ -101,3 +101,19 @@ Resultado (2026-11-30, pasos 00–04):
 Plan original:
 
 fmt, clippy (también `--no-default-features`), `cargo test --workspace` después del paso 00. Desde el 04: `python -I bench/run.py --help` y una corrida de prueba del corrector sobre una respuesta conocida.
+
+## Ajuste posterior al paso 04 (usuario, 2026-11-30)
+
+Los agentes se frenaban a pedir OK ("yo quiero que ejecuten todo de un tirón… sin yo tener que intervenir tanto") y a veces volvían sin costo ni métricas ("que reintenten… si falla 1 o 2 veces"). Cambios, en el commit `1302a36`:
+- `run.py` corre sin preguntar. Si una corrida vuelve sin respuesta o sin métricas, reintenta hasta 3 veces (`--attempts`); un timeout cuenta como medición. Lo que no se pudo medir no se anota y el mismo comando retoma desde donde quedó. Corta tras 3 preguntas seguidas sin medición (`--max-errors`). Al terminar califica y deja el informe `.md` junto al CSV.
+- `RUN.md` arranca por la terminal, sin agente coordinador. El prompt para agentes ya no tiene pausas y pide lanzar `run.py` en segundo plano.
+- Se probó con Claude Haiku (corrida, calificación, informe y reanudación) y con un CLI roto (3 intentos por pregunta y corte con código 2).
+
+## Cierre (2026-11-30)
+
+- Verificación: la global de arriba más el ajuste posterior. Los pasos 00–04 están en `done`; las corridas por agente quedaron fuera del alcance, por decisión del usuario.
+- Docs: `.litespec/docs/benchmarks.md` (kit, flujo y enlace a este spec archivado) y `.litespec/docs/index.md` (ítem 7 hecho). El detalle de uso vive en `bench/README.md` y `bench/RUN.md`.
+- Limitaciones:
+  - el sandbox de Codex en Windows lo decide quien corre;
+  - MiniMax Code va por CLI (`minimax-cli`) o en modo manual;
+  - en agentes con Unicorn por MCP global, revisar `unicorn_calls` en `native`.

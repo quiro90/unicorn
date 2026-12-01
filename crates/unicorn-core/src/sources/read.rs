@@ -229,7 +229,7 @@ impl Read {
         }
         let regex = o
             .regex
-            .map(|r| regex::RegexBuilder::new(r).case_insensitive(false).build())
+            .map(|r| regex::RegexBuilder::new(r).multi_line(true).build())
             .transpose()
             .map_err(|e| anyhow::anyhow!("--regex inválido: {e}"))?;
         let (mut candidates, span_lines) = match o.at {
@@ -631,6 +631,7 @@ fn retrieve(q: &Query, candidates: Vec<Candidate>) -> Retrieved {
                 relevance: Relevance::High,
                 present: vec![],
                 via_family: false,
+                boost: 0.0,
             })
             .collect(),
         files_found: count.min(1),

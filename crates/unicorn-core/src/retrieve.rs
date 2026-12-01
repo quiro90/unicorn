@@ -9,6 +9,7 @@ use crate::chunk::{
     split_doc, symbol_chunks_in,
 };
 use crate::corpus::{Corpus, FileText, Loaded};
+use crate::definition::{Defines, Definitions};
 use crate::expand::{self, Expansion, Stems, Synonyms};
 use crate::model::*;
 use crate::prefilter::Prefilter;
@@ -23,6 +24,8 @@ pub const MAX_CANDIDATES: usize = 500;
 const MAX_MATCHES: usize = 5;
 /// Longitud máxima de una coincidencia de regex mostrada.
 const MAX_MATCH_CHARS: usize = 80;
+/// Peso de una coincidencia de regex de palabra completa frente a una dentro de un identificador.
+const WHOLE_WORD_WEIGHT: usize = 4;
 /// Peso de los términos de `--context` frente a los de la consulta (1.0).
 const CONTEXT_WEIGHT: f32 = 0.3;
 /// Nº de términos en nombre/firma que dan el bono de nombre completo.
@@ -51,6 +54,10 @@ struct Frag {
     /// Modo symbol: puntuación por nombre de símbolo.
     direct_score: Option<f32>,
     used_stems: BTreeSet<String>,
+    /// Declara un identificador de la consulta (la definición va antes que los usos).
+    defines: Defines,
+    /// Lo que sumó `defines` al score.
+    boost: f32,
 }
 
 enum Outcome {
@@ -190,7 +197,11 @@ fn mentions(c: &Candidate, term: &str) -> bool {
 /// Términos de la consulta (y de `--context`) y el regex que preselecciona líneas.
 fn build_matcher(q: &Query, mode: Mode) -> Result<(Vec<Term>, Regex)> {
     if mode == Mode::Regex {
-        let re = Regex::new(&q.text).map_err(|e| anyhow!("regex inválida: {e}"))?;
+        // `^`/`$` anclan a cada línea, como en `rg`
+        let re = RegexBuilder::new(&q.text)
+            .multi_line(true)
+            .build()
+            .map_err(|e| anyhow!("regex inválida: {e}"))?;
         return Ok((vec![], re));
     }
     let main = query_tokens(&q.text);
@@ -285,6 +296,8 @@ fn search_with(q: &Query, corpus: &Corpus, mode: Mode, relations: Relations) -> 
             });
         }
     }
+    let definitions = Definitions::of_query(&q.text);
+    let definitions = (mode != Mode::Symbol && !definitions.is_empty()).then_some(&definitions);
     let report_terms = if mode == Mode::Text {
         main_terms.as_slice()
     } else {
@@ -314,6 +327,7 @@ fn search_with(q: &Query, corpus: &Corpus, mode: Mode, relations: Relations) -> 
                     terms: &main_terms,
                     literals,
                     stems: stems.as_ref(),
+                    definitions,
                 },
             )
         });
@@ -413,6 +427,7 @@ fn expansion_candidates(
                 terms: main_terms,
                 literals: main_terms,
                 stems: None,
+                definitions: None,
             },
         )
     });
@@ -458,7 +473,9 @@ fn apply_scope(q: &Query, frags: &mut Vec<Frag>) {
     frags.retain(|f| {
         let path = f.cand.origin.path();
         let tokens = f.fields.content_slices();
-        q.kind.allows(f.cand.kind.as_deref(), path)
+        // una definición de lo buscado cuenta como fn/type/const aunque el índice no la nombre
+        (q.kind.allows(f.cand.kind.as_deref(), path)
+            || f.defines != Defines::No && q.kind.wants_code())
             && q.must.all_in(&tokens)
             && !q.not.any_in(&tokens)
     });
@@ -587,11 +604,25 @@ fn rank(
             *s = (*s * score::PREFER_BOOST).min(top + score::PREFER_MARGIN);
         }
     }
+    // la definición de lo buscado va antes que sus usos (si ya es de relevancia media: una
+    // definición floja no salta adelante); el bono queda aparte para el corte por salto
+    for (f, s, _) in &mut scored {
+        let bonus = match f.defines {
+            Defines::Definition if *s >= MEDIUM_SCORE => score::DEFINITION_BONUS,
+            Defines::Declaration if *s >= MEDIUM_SCORE => score::DECLARATION_BONUS,
+            _ => 0.0,
+        };
+        let boosted = (*s + bonus).min(1.0);
+        f.boost = boosted - *s;
+        *s = boosted;
+    }
     scored.sort_by(|(a, sa, _), (b, sb, _)| {
-        sb.total_cmp(sa).then_with(|| {
-            (a.cand.origin.path(), a.cand.start_line())
-                .cmp(&(b.cand.origin.path(), b.cand.start_line()))
-        })
+        sb.total_cmp(sa)
+            .then(b.defines.cmp(&a.defines))
+            .then_with(|| {
+                (a.cand.origin.path(), a.cand.start_line())
+                    .cmp(&(b.cand.origin.path(), b.cand.start_line()))
+            })
     });
     let feedback = if feedback
         && scoring
@@ -632,6 +663,7 @@ fn ranked_from(f: Frag, score: f32, report_terms: &[String]) -> Ranked {
             .map(|t| f.fields.has_content(t))
             .collect(),
         via_family: false,
+        boost: f.boost,
         candidate: f.cand,
     }
 }
@@ -659,6 +691,7 @@ struct Matching<'a> {
     terms: &'a [String],
     literals: &'a [String],
     stems: Option<&'a Stems<'a>>,
+    definitions: Option<&'a Definitions>,
 }
 
 fn process_file(
@@ -676,6 +709,7 @@ fn process_file(
         terms,
         literals,
         stems,
+        definitions,
     } = matching;
     let FileText {
         text: content,
@@ -738,6 +772,7 @@ fn process_file(
         lines: &lines,
         line_tokens: line_tokens.as_deref(),
         stems,
+        definitions,
         test_path: is_test_path(&f.rel),
         is_noise: is_noise_path(&f.rel, &q.text),
         preferred: q.prefer.matches(&f.rel),
@@ -765,6 +800,7 @@ struct FileContext<'a> {
     lines: &'a [&'a str],
     line_tokens: Option<&'a [&'a str]>,
     stems: Option<&'a Stems<'a>>,
+    definitions: Option<&'a Definitions>,
     test_path: bool,
     is_noise: bool,
     preferred: bool,
@@ -813,6 +849,15 @@ impl FileContext<'_> {
                 stems.add_matches(field, &mut used_stems);
             }
         }
+        // `nodes_per_submit` de la consulta está dentro de `max_nodes_per_submit`
+        for field in [
+            &mut fields.name,
+            &mut fields.signature,
+            &mut fields.doc,
+            &mut fields.body,
+        ] {
+            add_compound_matches(field, self.terms);
+        }
         let (matches, regex_hits) = match self.mode {
             Mode::Regex => self.regex_matches(body_lines),
             Mode::Text | Mode::Symbol => (
@@ -834,6 +879,10 @@ impl FileContext<'_> {
             direct_score,
             regex_hits,
             used_stems,
+            defines: self
+                .definitions
+                .map_or(Defines::No, |d| d.classify(body_lines)),
+            boost: 0.0,
             cand: Candidate {
                 origin: Origin::local(
                     self.file.display.clone(),
@@ -880,8 +929,16 @@ impl FileContext<'_> {
     fn regex_matches(&self, body: &[&str]) -> (Vec<String>, usize) {
         let mut shown: Vec<String> = Vec::new();
         let mut total = 0usize;
-        for m in body.iter().flat_map(|l| self.re.find_iter(l)) {
-            total += 1;
+        for (line, m) in body
+            .iter()
+            .flat_map(|l| self.re.find_iter(l).map(move |m| (*l, m)))
+        {
+            // una coincidencia dentro de un identificador más largo (`xla` en `coopMatLoad`)
+            // pesa menos que una palabra completa
+            let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let inside =
+                word(line[..m.start()].chars().last()) || word(line[m.end()..].chars().next());
+            total += if inside { 1 } else { WHOLE_WORD_WEIGHT };
             let s: String = m.as_str().chars().take(MAX_MATCH_CHARS).collect();
             if shown.len() < MAX_MATCHES && !s.is_empty() && !shown.contains(&s) {
                 shown.push(s);
@@ -889,6 +946,28 @@ impl FileContext<'_> {
         }
         (shown, total)
     }
+}
+
+/// Un término compuesto de la consulta (`nodes_per_submit`) que aparece como parte de un
+/// identificador más largo, alineado a sus `_` (`max_nodes_per_submit`, `nodes_per_submit_max`),
+/// cuenta como presente: quien busca recuerda el nombre sin el prefijo o el sufijo.
+fn add_compound_matches(field: &mut Vec<String>, terms: &[String]) {
+    let mut found = Vec::new();
+    for term in terms.iter().filter(|t| t.trim_matches('_').contains('_')) {
+        if field.contains(term) {
+            continue;
+        }
+        let (prefix, suffix, inner) = (format!("{term}_"), format!("_{term}"), format!("_{term}_"));
+        found.extend(
+            field
+                .iter()
+                .filter(|tok| {
+                    tok.starts_with(&prefix) || tok.ends_with(&suffix) || tok.contains(&inner)
+                })
+                .map(|_| term.clone()),
+        );
+    }
+    field.extend(found);
 }
 
 /// Ruido: generado (`*.g.dart`, `*.Designer.cs`, `generated/`), vendorizado
@@ -939,6 +1018,17 @@ fn is_test_path(rel: &str) -> bool {
 #[cfg(test)]
 mod test_path_tests {
     use super::{is_noise_path, is_test_path};
+
+    #[test]
+    fn a_compound_term_matches_inside_a_longer_identifier() {
+        let terms = vec!["nodes_per_submit".to_owned()];
+        let mut field = vec!["max_nodes_per_submit".to_owned(), "max".to_owned()];
+        crate::retrieve::add_compound_matches(&mut field, &terms);
+        assert!(field.contains(&"nodes_per_submit".to_owned()));
+        let mut other = vec!["nodes_per_submitter".to_owned()];
+        crate::retrieve::add_compound_matches(&mut other, &terms);
+        assert!(!other.contains(&"nodes_per_submit".to_owned()));
+    }
 
     #[test]
     fn detects_noise_paths_unless_named() {
@@ -1014,6 +1104,7 @@ mod route_helper_tests {
             relevance: Relevance::Medium,
             present: vec![],
             via_family: true,
+            boost: 0.0,
         }
     }
 

@@ -82,11 +82,21 @@ def render_skill():
     return "\n".join(out).strip()
 
 
+def render_agents_block():
+    """El bloque que el instalador agrega a AGENTS.md (installer/agents.go, `agentsBlock`)."""
+    src = (REPO / "installer" / "agents.go").read_text(encoding="utf-8")
+    body = src.split("const agentsBlock = ", 1)[1].split("\n\n", 1)[0]
+    parts = re.findall(r'`([^`]*)`|"((?:[^"\\]|\\.)*)"', body)
+    return "".join(raw or quoted.replace('\\"', '"') for raw, quoted in parts).strip()
+
+
 def build_prompt(q, variant):
     tpl = (BENCH / "prompts" / "template.md").read_text(encoding="utf-8")
     block = (BENCH / "prompts" / "variants" / f"{variant}.md").read_text(encoding="utf-8").strip()
     if "{skill}" in block:
         block = block.replace("{skill}", render_skill())
+    if "{agents}" in block:
+        block = block.replace("{agents}", render_agents_block())
     web_rule = "" if q.get("reproducible", True) else " o en la web (esta pregunta lo requiere)"
     return (tpl.replace("{variant_block}", block)
                .replace("{web_rule}", web_rule)
@@ -190,6 +200,8 @@ def variant_env(base_env, variant, unicorn, log_file):
         env["UNICORN_BIN"] = str(Path(unicorn).resolve())
         env["UNICORN_BENCH_LOG"] = str(log_file)
         env["UNICORN_BENCH_PYTHON"] = sys.executable
+        # una sesión por corrida: la memoria de búsqueda idéntica no pasa de una corrida a otra
+        env["UNICORN_SESSION"] = Path(log_file).parent.name
     else:
         for k in ("UNICORN_BIN", "UNICORN_BENCH_LOG", "UNICORN_INDEX_DIR"):
             env.pop(k, None)

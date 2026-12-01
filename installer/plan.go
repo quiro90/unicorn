@@ -33,9 +33,11 @@ type Plan struct {
 	// usuario): directorios de configuración como ~/.claude o ~/.claude-personal.
 	ClaudeProfiles []string
 	Skill          bool
-	MCP            bool
-	Engine         Engine
-	Rerank         bool // solo con engineQwen
+	// Agents agrega el bloque de unicorn al AGENTS.md del proyecto (opcional, solo proyecto).
+	Agents bool
+	MCP    bool
+	Engine Engine
+	Rerank bool // solo con engineQwen
 	// OtherMCP usa los servidores MCP de los clientes como fuente (sources.toml
 	// sin `mcp`); FoundMCP son los detectados, solo para el resumen.
 	OtherMCP bool

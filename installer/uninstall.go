@@ -97,6 +97,8 @@ func (found detection) describe(env environment, text func(es, en string) string
 			fmt.Fprintf(&out, text("  entrada MCP de %s: %s\n", "  %s MCP entry: %s\n"), item.Client, item.File)
 		case kindKey:
 			fmt.Fprintf(&out, text("  key %s del almacén seguro\n", "  key %s from the secure store\n"), item.File)
+		case kindAgents:
+			fmt.Fprintf(&out, text("  bloque de unicorn en %s\n", "  unicorn block in %s\n"), item.File)
 		default:
 			fmt.Fprintf(&out, text("  fuentes: %s\n", "  sources: %s\n"), item.File)
 		}
@@ -146,6 +148,8 @@ func uninstall(env environment, ui UI, yes bool) error {
 			fail(removeSkill(item.File))
 		case kindMCP:
 			fail(removeMCPEntry(item))
+		case kindAgents:
+			fail(removeAgentsBlock(item.File))
 		case kindKey:
 			fail(deleteKey(item.File))
 		}

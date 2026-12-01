@@ -49,6 +49,9 @@ func install(plan Plan, env environment, ui UI) error {
 	if err := installSkills(plan, env, ui); err != nil {
 		return err
 	}
+	if err := installAgents(plan, env, ui); err != nil {
+		return err
+	}
 	return installMCP(plan, binPath, env, ui)
 }
 

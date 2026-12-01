@@ -187,6 +187,7 @@ mod tests {
             relevance: Relevance::from_score(score),
             present: vec![],
             via_family: false,
+            boost: 0.0,
         }
     }
 

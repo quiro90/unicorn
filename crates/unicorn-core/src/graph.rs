@@ -266,6 +266,7 @@ mod tests {
             relevance: Relevance::Medium,
             present: vec![],
             via_family: false,
+            boost: 0.0,
         }
     }
 

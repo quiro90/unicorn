@@ -128,9 +128,26 @@ impl Store {
         self
     }
 
-    /// `~/.unicorn/tmp/sources.db`.
+    /// `~/.unicorn/tmp/sources.db`. Si no se puede abrir ni escribir (carpeta de solo lectura,
+    /// sandbox), una caché en memoria: las fuentes responden igual, sin guardar nada.
     pub fn open_default() -> Result<Self> {
-        Self::open(&crate::index::temp_state_dir().join(FILE))
+        let path = crate::index::temp_state_dir().join(FILE);
+        match Self::open(&path).and_then(|s| s.writable().map(|()| s)) {
+            Ok(store) => Ok(store),
+            Err(e) => {
+                eprintln!(
+                    "unicorn: caché de fuentes en memoria ({}: {e})",
+                    path.display()
+                );
+                Self::open(Path::new(":memory:"))
+            }
+        }
+    }
+
+    /// Comprueba que la base acepta escrituras (un archivo de solo lectura se abre igual).
+    fn writable(&self) -> Result<()> {
+        self.conn().execute_batch("BEGIN IMMEDIATE; ROLLBACK;")?;
+        Ok(())
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {

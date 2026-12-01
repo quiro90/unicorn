@@ -11,7 +11,7 @@ import (
 const usage = `unicorn-installer [--lang es|en] [--scope project|user] [--project <ruta>]
                   [--clients <a,b>] [--components skill,mcp]
                   [--engine qwen|potion|none] [--rerank] [--other-mcp yes|no] [--brave]
-                  [--no-path] [--yes] [--plain]
+                  [--agents-md] [--no-path] [--yes] [--plain]
                   [--uninstall] | --version`
 
 // usageError es un error de flags o argumentos; termina con código 2.
@@ -35,6 +35,7 @@ type options struct {
 	brave         bool  // activar Brave Search (pide la key)
 	rerank        bool
 	noPath        bool
+	agentsMD      bool // bloque de unicorn en AGENTS.md del proyecto
 	yes, plain    bool
 	uninstall     bool
 }
@@ -54,6 +55,7 @@ func parseOptions(args []string) (options, error) {
 	flags.BoolVar(&opts.rerank, "rerank", false, "")
 	flags.BoolVar(&opts.brave, "brave", false, "")
 	flags.BoolVar(&opts.noPath, "no-path", false, "")
+	flags.BoolVar(&opts.agentsMD, "agents-md", false, "")
 	flags.BoolVar(&opts.yes, "yes", false, "")
 	flags.BoolVar(&opts.plain, "plain", false, "")
 	flags.BoolVar(&opts.uninstall, "uninstall", false, "")

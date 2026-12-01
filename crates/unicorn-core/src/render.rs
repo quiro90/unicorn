@@ -32,6 +32,9 @@ pub fn render_fragment(n: usize, f: &Fragment) -> String {
         s.push_str(sig);
         s.push('\n');
     }
+    for h in &f.hits {
+        s.push_str(&format!("{}: {}\n", h.line, h.text));
+    }
     if let Some(members) = &f.schema {
         s.push_str(&render_schema(members));
     }
@@ -186,6 +189,9 @@ pub fn render_filters(f: &Filters) -> String {
 }
 
 pub fn render_compact(r: &Response) -> String {
+    if !r.verbose {
+        return render_lean(r);
+    }
     let mut s = String::new();
     s.push_str(&format!("QUERY: {}\n", r.query));
     s.push_str(&format!(
@@ -229,7 +235,11 @@ pub fn render_compact(r: &Response) -> String {
         ));
     }
     // avisos del motor semántico (p. ej. `SEMANTIC: timeout`) van en la cabecera
-    for warning in r.warnings.iter().filter(|w| w.starts_with("SEMANTIC:")) {
+    for warning in r
+        .warnings
+        .iter()
+        .filter(|w| w.starts_with("SEMANTIC:") || w.starts_with("NOTE:"))
+    {
         s.push_str(warning);
         s.push('\n');
     }
@@ -267,6 +277,87 @@ pub fn render_compact(r: &Response) -> String {
             s.push_str(&format!(" (+{rest})"));
         }
         s.push('\n');
+    }
+    s
+}
+
+/// Cabecera mínima (todo salvo `--detail full`): solo lo que sirve para decidir el paso
+/// siguiente. `QUERY`, `ROUTE`, `FILES`, `CHARS`, `EXPANDED` y `OMITTED` quedan en JSON y en full.
+fn render_lean(r: &Response) -> String {
+    let mut s = format!(
+        "STATUS: {}  FRAGMENTS: {}/{}",
+        r.status.as_str(),
+        r.fragments_count.delivered,
+        r.fragments_count.found
+    );
+    if let Some(l) = r.limit {
+        s.push_str(&format!("  LIMIT: {}", l.as_str()));
+    }
+    if r.offset > 0 {
+        s.push_str(&format!("  OFFSET: {}", r.offset));
+    }
+    if r.stale > 0 {
+        s.push_str(&format!("  STALE: {}", r.stale));
+    }
+    s.push('\n');
+    if r.offset > 0 && r.status == Status::Empty {
+        s.push_str("HINT: no more results at this offset; use --fresh to start over\n");
+    }
+    match r.status {
+        Status::Weak => {
+            s.push_str("WEAK: no strong match; these are only the closest, not evidence\n")
+        }
+        Status::Empty if r.offset == 0 => s.push_str("EMPTY: nothing matched this search\n"),
+        _ => {}
+    }
+    if r.stale > STALE_WARN_THRESHOLD {
+        s.push_str(&format!(
+            "WARNING: {} files changed since the last index; run `unicorn index`\n",
+            r.stale
+        ));
+    }
+    for warning in r
+        .warnings
+        .iter()
+        .filter(|w| w.starts_with("SEMANTIC:") || w.starts_with("NOTE:"))
+    {
+        s.push_str(warning);
+        s.push('\n');
+    }
+    if let Some(f) = &r.filters {
+        s.push_str(&render_filters(f));
+    }
+    if !r.sources.is_empty() {
+        s.push_str(&render_sources(&r.sources));
+    }
+    // solo si algún término quedó sin ver: es lo que obliga a decidir algo
+    if r.coverage.iter().any(|c| c.visible == 0) {
+        s.push_str(&render_coverage(&r.coverage));
+    }
+    if !r.suggestions.is_empty() {
+        s.push_str("TRY: ");
+        s.push_str(&r.suggestions.join(", "));
+        s.push('\n');
+    }
+    for family in &r.families {
+        s.push_str(&render_family(family));
+    }
+    for (i, f) in r.fragments.iter().enumerate() {
+        s.push_str(&render_fragment(i + 1, f));
+    }
+    if r.omitted_count > 0 && r.list_omitted {
+        s.push_str("OMITTED: ");
+        s.push_str(&r.omitted.join(", "));
+        let rest = r.omitted_count.saturating_sub(r.omitted.len());
+        if rest > 0 {
+            s.push_str(&format!(" (+{rest})"));
+        }
+        s.push('\n');
+    } else if r.omitted_count > 0 {
+        s.push_str(&format!(
+            "MORE: {} → repeat the same search for the next ones, or `unicorn read` a ref\n",
+            r.omitted_count
+        ));
     }
     s
 }

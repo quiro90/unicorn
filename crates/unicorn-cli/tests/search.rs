@@ -216,7 +216,7 @@ fn indexed_and_direct_search_have_identical_output() {
 #[test]
 fn local_results_carry_their_origin_and_no_sources_line() {
     let v = json("set_opacity", &["--include", "src/**"]);
-    assert_eq!(v["schema_version"], 5);
+    assert_eq!(v["schema_version"], 6);
     assert_eq!(v["fragments"][0]["origin"], "local");
     assert!(v.get("sources").is_none());
     let (code, out) = run(&[
@@ -386,7 +386,8 @@ fn identifier_query_routes_to_the_exact_definition_within_300_tokens() {
     assert_eq!(v["chars"]["budget"], 1200);
     assert!(v["chars"]["used"].as_u64().unwrap() <= 720, "{v}");
     let (_, out) = run(&["search", "Mixer.SetGain"]);
-    assert!(out.contains("STATUS: ok  ROUTE: symbol"), "{out}");
+    // cabecera mínima: la vía queda en JSON y en `--detail full`
+    assert!(out.starts_with("STATUS: ok  FRAGMENTS: 1/1\n"), "{out}");
 }
 
 #[test]
@@ -409,8 +410,7 @@ fn mixed_query_gives_exact_definition_with_content_and_text_as_refs() {
     assert!(frs[1..].iter().all(|f| f.get("content").is_none()), "{v}");
     assert_eq!(v["chars"]["budget"], 1608);
     let (_, out) = run(&["search", q]);
-    assert!(out.contains("ROUTE: mixed"), "{out}");
-    assert!(out.contains("COVERAGE:"), "{out}");
+    assert!(out.starts_with("STATUS: "), "{out}");
 }
 
 #[test]
@@ -448,13 +448,16 @@ fn text_output_reports_coverage_and_marks_absent_terms() {
 #[test]
 fn regex_output_has_no_coverage_line() {
     let (_, out) = run(&["search", "fn set_opacity", "--mode", "regex"]);
-    assert!(out.contains("ROUTE: regex"), "{out}");
+    assert!(out.starts_with("STATUS: ok"), "{out}");
     assert!(!out.contains("COVERAGE"), "{out}");
 }
 
 #[test]
 fn refs_link_delivered_fragments() {
-    let v = json("setZoom", &["--include", "*.dart", "--mode", "regex"]);
+    let v = json(
+        "setZoom",
+        &["--include", "*.dart", "--mode", "regex", "--detail", "auto"],
+    );
     let frs = v["fragments"].as_array().unwrap();
     let main = frs.iter().position(|f| f["symbol"] == "main").unwrap();
     let set = frs
@@ -478,6 +481,8 @@ fn refs_link_delivered_fragments() {
         "*.dart",
         "--mode",
         "regex",
+        "--detail",
+        "auto",
     ]);
     assert_eq!(code, 0);
     assert!(out.contains(&format!("refs:[{}]", set + 1)), "{out}");
@@ -497,6 +502,8 @@ fn unicorn_repo_header_of_score_has_constants() {
             "json",
             "--exclude",
             "**/tests/**",
+            "--detail",
+            "auto",
         ])
         .output()
         .unwrap();
@@ -593,7 +600,7 @@ fn markdown_nested_heading_path() {
 
 #[test]
 fn regex_mode_reports_matches() {
-    let v = json(r"fn\s+set_\w+", &["--mode", "regex"]);
+    let v = json(r"fn\s+set_\w+", &["--mode", "regex", "--detail", "auto"]);
     let f = &v["fragments"][0];
     assert_eq!(f["path"], "src/layer.rs");
     assert_eq!(f["matches"][0], "fn set_opacity");
@@ -644,7 +651,7 @@ fn low_confidence_when_terms_missing() {
         "opacity unobtainiumterm otroinexistente",
         &["--include", "src/**"],
     );
-    assert_eq!(v["status"], "low_confidence");
+    assert_eq!(v["status"], "weak");
 }
 
 #[test]
@@ -825,7 +832,17 @@ fn family_completes_the_flow_with_refs_from_the_second_pass() {
 #[test]
 fn oversized_container_is_delivered_as_a_schema() {
     let dir = fixture("family");
-    let (code, out) = run_in(&dir, &["search", "NotificationPoller", "--format", "json"]);
+    let (code, out) = run_in(
+        &dir,
+        &[
+            "search",
+            "NotificationPoller",
+            "--format",
+            "json",
+            "--detail",
+            "auto",
+        ],
+    );
     assert_eq!(code, 0, "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();
     let container = v["fragments"]
@@ -839,7 +856,7 @@ fn oversized_container_is_delivered_as_a_schema() {
     assert!(members.len() >= 10, "{members:?}");
     assert_eq!(members[0]["signature"], "pub fn step_0(&mut self) -> u32");
     assert_eq!(members[0]["lines"], serde_json::json!([7, 13]));
-    let (_, compact) = run_in(&dir, &["search", "NotificationPoller"]);
+    let (_, compact) = run_in(&dir, &["search", "NotificationPoller", "--detail", "auto"]);
     assert!(
         compact.contains(
             "members:
@@ -948,21 +965,21 @@ fn repeating_the_same_search_returns_what_comes_next() {
     assert_eq!(v2["offset"], 2);
     // otra sesión empieza de cero
     assert_eq!(memory_search(&project, "b", &[]).0, first);
-    // cuando se acaba, vacío con aviso, y --fresh reinicia
+    // cuando se acaba, vuelve a empezar con aviso (un vacío se leería como "no hay
+    // evidencia"), y --fresh reinicia
     memory_search(&project, "a", &[]);
-    let (none, v4) = memory_search(&project, "a", &[]);
-    assert!(none.is_empty());
-    assert_eq!(v4["status"], "empty");
+    let (again, v4) = memory_search(&project, "a", &[]);
+    assert_eq!(again, first);
+    assert_ne!(v4["status"], "empty");
+    assert!(v4.get("offset").is_none(), "{v4}");
+    assert!(v4["warnings"].to_string().contains("nothing new"), "{v4}");
     let (code, out) = run_session(
         &project.0,
         "a",
         &["search", "memoryterm", "--max-fragments", "2"],
     );
     assert_eq!(code, 0);
-    assert!(
-        out.contains("OFFSET: 6") && out.contains("--fresh"),
-        "{out}"
-    );
+    assert!(out.contains("OFFSET: 2"), "{out}");
     assert_eq!(memory_search(&project, "a", &["--fresh"]).0, first);
 }
 
@@ -991,9 +1008,9 @@ fn explicit_offset_skips_the_first_results() {
     let (skipped, v) = memory_search(&project, "b", &["--offset", "3", "--max-fragments", "6"]);
     assert_eq!(skipped, all[3..]);
     assert_eq!(v["offset"], 3);
-    // el offset explícito es parte de la clave y se suma a la memoria
+    // el offset explícito es parte de la clave; agotada, la repetición vuelve a ese offset
     let (next, v) = memory_search(&project, "b", &["--offset", "3", "--max-fragments", "6"]);
-    assert!(next.is_empty() && v["offset"] == 6, "{v}");
+    assert!(next == all[3..] && v["offset"] == 3, "{v}");
 }
 
 #[test]
@@ -1452,7 +1469,15 @@ fn near_lifts_what_the_viewed_code_calls() {
     assert!(at(&near, "core.rs") < at(&near, "other.rs"), "{near:?}");
     let compact = project.run(
         root,
-        &["search", "tiles count", "--fresh", "--near", "ui.dart:2"],
+        &[
+            "search",
+            "tiles count",
+            "--fresh",
+            "--near",
+            "ui.dart:2",
+            "--detail",
+            "full",
+        ],
     );
     assert!(compact.contains("FILTER: near: ui.dart:2\n"), "{compact}");
     assert!(compact.contains("+paint_tiles"), "{compact}");
@@ -1563,8 +1588,104 @@ fn regex_flag_equals_mode_regex_and_query_flag_equals_positional() {
     let (_, by_flag) = run(&["search", "--query", "layer opacity", "--fresh"]);
     let (_, positional) = run(&["search", "layer opacity", "--fresh"]);
     assert_eq!(by_flag, positional);
-    let (code, _) = run(&["search", "layer", "--regex", "x"]);
-    assert_ne!(code, 0, "palabras y --regex a la vez");
+    // palabras y --regex a la vez: manda el regex y se avisa (un error le costaría otra llamada)
+    let (code, out) = run(&["search", "layer", "--regex", "opacity", "--path", "."]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("NOTE: words ignored with --regex: layer"),
+        "{out}"
+    );
+    // palabras sin comillas = una consulta entre comillas
+    let (_, quoted) = run(&["search", "layer opacity", "--fresh"]);
+    let (_, unquoted) = run(&["search", "layer", "opacity", "--fresh"]);
+    assert_eq!(quoted, unquoted);
     let (code, out) = run(&["search", "--regex", "x", "--mode", "semantic"]);
     assert_ne!(code, 0, "{out}");
+}
+
+#[test]
+fn a_filter_that_leaves_the_evidence_out_says_where_it_is() {
+    // `opacity` está en `layer.rs`: filtrar por otro archivo sale débil o vacío y avisa
+    let (code, out) = run(&["search", "opacity", "--path", ".", "--include", "*.dart"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("NOTE: outside the filters:") && out.contains("drop --include"),
+        "{out}"
+    );
+    // con el filtro correcto, nada que avisar
+    let (_, out) = run(&["search", "opacity", "--path", ".", "--include", "*.rs"]);
+    assert!(!out.contains("outside the filters"), "{out}");
+}
+
+#[test]
+fn locate_is_the_default_one_line_per_hit_with_its_matching_lines() {
+    let (code, out) = run(&["search", "opacity", "--path", "."]);
+    assert_eq!(code, 0, "{out}");
+    // cabecera mínima: ni QUERY, ni ROUTE, ni CHARS
+    assert!(out.starts_with("STATUS: "), "{out}");
+    assert!(!out.contains("QUERY:") && !out.contains("CHARS:"), "{out}");
+    let v = json("opacity", &[]);
+    assert_eq!(v["chars"]["budget"], 2000);
+    let frs = v["fragments"].as_array().unwrap();
+    // solo el primero puede llevar contenido; los demás, sus líneas coincidentes
+    assert!(frs[1..].iter().all(|f| f.get("content").is_none()), "{v}");
+    assert!(frs[1..].iter().any(|f| f["hits"].is_array()), "{v}");
+}
+
+#[test]
+fn a_search_where_no_fragment_contains_the_words_is_empty() {
+    let (code, out) = run(&["search", "zzqtpu", "--path", ".", "--no-synonyms"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("STATUS: empty"), "{out}");
+    assert!(out.contains("EMPTY: "), "{out}");
+}
+
+#[test]
+fn regex_word_flag_skips_matches_inside_identifiers() {
+    let (code, out) = run(&[
+        "search", "--regex", "zoom", "-w", "-i", "--path", ".", "--format", "json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let all: Vec<String> = v["fragments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| f["hits"].as_array().cloned().unwrap_or_default())
+        .map(|h| h["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!all.is_empty(), "{v}");
+    // `-w` exige palabra completa: `setZoom` y `kMaxZoom` no cuentan
+    assert!(
+        all.iter().all(|l| l
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "zoom")),
+        "{all:?}"
+    );
+    // como `rg -w`: un patrón que termina en `(` sigue siendo palabra completa
+    let (code, out) = run(&["search", "--regex", r"set_opacity\(", "-w", "--path", "."]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("layer.rs"), "{out}");
+    let (code, _) = run(&["search", "x", "-w", "--path", "."]);
+    assert_eq!(code, 2, "-w sin --regex es un error de uso");
+}
+
+#[test]
+fn def_finds_the_declaration_and_refs_the_uses() {
+    let (code, out) = run(&["def", "setZoom", "--path", "."]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("lib/viewport.dart:"), "{out}");
+    assert!(out.contains("void setZoom(double value)"), "{out}");
+    let (code, out) = run(&["refs", "setZoom", "--path", ".", "--format", "json"]);
+    assert_eq!(code, 0, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let hits: Vec<&str> = v["fragments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| f["hits"].as_array().unwrap().iter())
+        .map(|h| h["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(hits, ["v.setZoom(2);"], "{v}");
 }

@@ -24,8 +24,8 @@ use unicorn_core::tokens::{chars_for, tokens_for};
 use unicorn_core::walk::Prefer;
 use unicorn_core::walk::split_list;
 use unicorn_core::{
-    DEFAULT_MAX_CHARS, Detail, Limits, Mode, Query, QueryExpansion, Response, build_context,
-    build_map, render_compact, render_json, render_map_compact, render_map_json,
+    DEFAULT_MAX_CHARS, Detail, LOCATE_MAX_CHARS, Limits, Mode, Query, QueryExpansion, Response,
+    build_context, build_map, render_compact, render_json, render_map_compact, render_map_json,
 };
 
 /// Unicorn: contexto compacto y verificable del proyecto para agentes de IA.
@@ -51,6 +51,10 @@ struct Cli {
 enum Command {
     /// Busca en el proyecto y devuelve fragmentos dentro de un presupuesto.
     Search(Box<SearchArgs>),
+    /// Dónde se declara un identificador (función, tipo, campo, constante, macro), en cualquier lenguaje.
+    Def(SymbolArgs),
+    /// Dónde se usa un identificador (palabra completa), sin las líneas que lo declaran.
+    Refs(SymbolArgs),
     /// Crea o actualiza el índice `.unicorn/index.db` (solo reprocesa lo que cambió).
     Index(IndexArgs),
     /// Estado del índice: archivos, fragmentos, obsoletos, tamaño y lenguajes.
@@ -209,8 +213,58 @@ impl ModelArgs {
     }
 }
 
+/// Opciones de `--regex` con los nombres de `rg`.
+#[derive(clap::Args, Clone, Copy, Default)]
+struct RegexFlags {
+    /// Con --regex: solo palabras completas (como `rg -w`).
+    #[arg(help_heading = "Regex", short = 'w', long = "word")]
+    word: bool,
+    /// Con --regex: sin distinguir mayúsculas (como `rg -i`).
+    #[arg(help_heading = "Regex", short = 'i', long = "ignore-case")]
+    ignore_case: bool,
+    /// Con --regex: texto literal, sin metacaracteres (como `rg -F`).
+    #[arg(help_heading = "Regex", short = 'F', long = "fixed")]
+    fixed: bool,
+}
+
+impl RegexFlags {
+    /// Un solo patrón a partir de los `--regex` (alternativas) y las opciones.
+    fn compose(self, patterns: &[String]) -> Result<Option<String>> {
+        if patterns.is_empty() {
+            if self.word || self.ignore_case || self.fixed {
+                bail!("-w, -i y -F acompañan a --regex");
+            }
+            return Ok(None);
+        }
+        let parts: Vec<String> = patterns
+            .iter()
+            .map(|p| {
+                if self.fixed {
+                    regex::escape(p)
+                } else {
+                    p.clone()
+                }
+            })
+            .collect();
+        let mut re = if parts.len() == 1 {
+            parts[0].clone()
+        } else {
+            format!("(?:{})", parts.join(")|(?:"))
+        };
+        if self.word {
+            // como `rg -w`: sin letra pegada afuera, aunque el patrón termine en `(` o `=`
+            re = format!(r"\b{{start-half}}(?:{re})\b{{end-half}}");
+        }
+        if self.ignore_case {
+            re = format!("(?i){re}");
+        }
+        Ok(Some(re))
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum DetailArg {
+    Locate,
     Auto,
     Refs,
     Fragments,
@@ -257,8 +311,15 @@ impl From<ExpansionArgs> for QueryExpansion {
 
 #[derive(clap::Args)]
 struct SearchArgs {
-    /// Palabras a buscar en el contenido (o --query / --regex).
+    /// Palabras a buscar en el contenido (o --query / --regex). Sin comillas también:
+    /// `unicorn search temp top_k` = `unicorn search "temp top_k"`.
     query: Option<String>,
+    /// Las palabras que siguen, sin comillas.
+    #[arg(hide = true, num_args = 0..)]
+    more_words: Vec<String>,
+    /// Aviso para la respuesta (palabras ignoradas junto a `--regex`).
+    #[arg(skip)]
+    note: Option<String>,
     /// Lo mismo que las palabras sin flag (`--query "build cache"`).
     #[arg(
         help_heading = "Qué buscar",
@@ -268,9 +329,16 @@ struct SearchArgs {
         conflicts_with = "query"
     )]
     query_flag: Option<String>,
-    /// Patrón regex en lugar de palabras (como `rg -e`).
-    #[arg(help_heading = "Qué buscar", long, value_name = "P", conflicts_with_all = ["query", "query_flag"])]
-    regex: Option<String>,
+    /// Patrón regex en lugar de palabras (como `rg -e`; repetible = cualquiera de ellos).
+    #[arg(
+        help_heading = "Qué buscar",
+        long,
+        value_name = "P",
+        conflicts_with = "query_flag"
+    )]
+    regex: Vec<String>,
+    #[command(flatten)]
+    regex_flags: RegexFlags,
     /// Solo fragmentos de estos tipos: fn, type, const, doc, text (repetible o con coma).
     #[arg(help_heading = "Qué buscar", long = "kind", value_name = "KINDS")]
     kind: Vec<String>,
@@ -301,15 +369,15 @@ struct SearchArgs {
     /// No recorrer archivos ni carpetas ocultos.
     #[arg(help_heading = "Dónde buscar", long)]
     no_hidden: bool,
-    /// Máximo de caracteres de toda la salida.
-    #[arg(help_heading = "Cantidad y paginación", long, value_name = "N", default_value_t = DEFAULT_MAX_CHARS)]
-    max_chars: usize,
-    /// Detalle: auto (contenido de los 3 primeros, resto refs), refs, fragments o full.
+    /// Máximo de caracteres de toda la salida [default: 2000 con locate, 6000 con los demás detalles].
+    #[arg(help_heading = "Cantidad y paginación", long, value_name = "N")]
+    max_chars: Option<usize>,
+    /// Detalle: locate (una línea por resultado con sus coincidencias, contenido solo del primero si es fuerte), auto (contenido de los 3 primeros), refs, fragments o full (con la cabecera completa).
     #[arg(
         help_heading = "Cantidad y paginación",
         long,
         value_enum,
-        default_value = "auto"
+        default_value = "locate"
     )]
     detail: DetailArg,
     /// Salta los N primeros resultados de la lista ordenada.
@@ -385,12 +453,25 @@ struct SearchArgs {
     no_index: bool,
 }
 
-fn search(mut a: SearchArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<String> {
+fn search(a: SearchArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<String> {
+    search_with(a, index_dir, models, |_| true)
+}
+
+/// `search` con un filtro sobre los candidatos antes de la memoria y el armado (lo usa `refs`).
+fn search_with(
+    mut a: SearchArgs,
+    index_dir: Option<&Path>,
+    models: &ModelArgs,
+    // devuelve si se puede sugerir buscar sin filtros (`refs` filtra a propósito: no)
+    filter: impl FnOnce(&mut unicorn_core::Retrieved) -> bool,
+) -> Result<String> {
     a.resolve_query()?;
     let options = models.options(a.mode);
     let memory_key = format!("{options:?}");
     let format = a.format;
     let fresh = a.fresh;
+    let note = a.note.take();
+    let mode = a.mode;
     if a.query.is_none() {
         bail!(
             "hace falta una consulta: palabras, --query o --regex (archivos por nombre: unicorn files)"
@@ -398,16 +479,88 @@ fn search(mut a: SearchArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Re
     }
     let mut q = build_query(a, index_dir)?;
     let mut retrieved = catalog::registry(&q)?.retrieve(&q, Arc::new(LocalSource::new(options)))?;
+    let unfiltered = filter(&mut retrieved);
     // repetir exactamente la misma búsqueda sigue donde quedó (sin memoria, búsqueda normal)
     let memory = Memory::open(&q, &memory_key, &retrieved.ranked, fresh).ok();
-    let remembered = memory.as_ref().map_or(0, |m| m.delivered);
+    let mut remembered = memory.as_ref().map_or(0, |m| m.delivered);
+    // si la repetición ya no tiene nada nuevo, vuelve a empezar: un `EMPTY` acá se leería
+    // como "no hay evidencia" cuando sí la hubo en la búsqueda anterior
+    let again = (remembered > 0).then(|| (q.clone(), retrieved.clone()));
     q.offset += remembered;
     retrieved.skip(q.offset);
-    let response = build_context(&q, retrieved);
+    let mut response = build_context(&q, retrieved);
+    if let Some((q0, mut r0)) = again.filter(|_| response.fragments_count.delivered == 0) {
+        r0.skip(q0.offset);
+        response = build_context(&q0, r0);
+        response.warnings.push(
+            "NOTE: same search again: nothing new, showing it from the start (`read` a ref for more)"
+                .to_owned(),
+        );
+        remembered = 0;
+    }
     if let Some(memory) = memory {
         let _ = memory.record(remembered + response.fragments_count.delivered);
     }
+    response.warnings.extend(note);
+    if unfiltered
+        && remembered == 0
+        && matches!(
+            response.status,
+            unicorn_core::Status::Weak | unicorn_core::Status::Empty
+        )
+        && let Some(hint) = outside_filters(&q, models.options(mode))
+    {
+        response.warnings.push(hint);
+    }
     Ok(render_search(&response, format))
+}
+
+/// Con los filtros (`--path`, `--include`, `--exclude`, `--kind`) la búsqueda salió débil o
+/// vacía: si sin ellos hay coincidencias fuertes, una línea con la mejor. El agente que filtró
+/// por el archivo equivocado no gasta otra ronda adivinando dónde está.
+fn outside_filters(q: &Query, options: NeuralOptions) -> Option<String> {
+    let filtered = q.paths.iter().any(|p| p != Path::new("."))
+        || !q.include.is_empty()
+        || !q.exclude.is_empty()
+        || !q.kind.is_empty();
+    if !filtered || !q.web.is_empty() || !q.mcp.is_empty() {
+        return None;
+    }
+    let mut wide = q.clone();
+    wide.paths = vec![PathBuf::from(".")];
+    wide.include.clear();
+    wide.exclude.clear();
+    wide.kind = Kinds::default();
+    wide.offset = 0;
+    let found = catalog::registry(&wide)
+        .ok()?
+        .retrieve(&wide, Arc::new(LocalSource::new(options)))
+        .ok()?;
+    let strong: Vec<_> = found
+        .ranked
+        .iter()
+        .filter(|r| r.relevance == unicorn_core::Relevance::High)
+        .collect();
+    let best = strong.first()?;
+    let mut drop = Vec::new();
+    if q.paths.iter().any(|p| p != Path::new(".")) {
+        drop.push("--path");
+    }
+    if !q.include.is_empty() {
+        drop.push("--include");
+    }
+    if !q.exclude.is_empty() {
+        drop.push("--exclude");
+    }
+    if !q.kind.is_empty() {
+        drop.push("--kind");
+    }
+    Some(format!(
+        "NOTE: outside the filters: {} strong hits, best {} → drop {}",
+        strong.len(),
+        best.candidate.origin.reference(),
+        drop.join("/")
+    ))
 }
 
 impl SearchArgs {
@@ -416,15 +569,108 @@ impl SearchArgs {
         if let Some(q) = self.query_flag.take() {
             self.query = Some(q);
         }
-        if let Some(r) = self.regex.take() {
+        // palabras sin comillas: una sola consulta, como si fueran entre comillas
+        if !self.more_words.is_empty() {
+            let mut words: Vec<String> = self.query.take().into_iter().collect();
+            words.append(&mut self.more_words);
+            self.query = Some(words.join(" "));
+        }
+        if let Some(r) = self.regex_flags.compose(&std::mem::take(&mut self.regex))? {
             if self.mode.is_some_and(|m| !matches!(m, ModeArg::Regex)) {
                 bail!("--regex ya es un modo: no se combina con --mode");
+            }
+            // palabras y regex a la vez: manda el regex y se avisa, en lugar de un error que
+            // le cuesta al agente otra llamada
+            if let Some(words) = self.query.take().filter(|w| !w.trim().is_empty()) {
+                self.note = Some(format!("NOTE: words ignored with --regex: {words}"));
             }
             self.mode = Some(ModeArg::Regex);
             self.query = Some(r);
         }
         Ok(())
     }
+}
+
+/// `def` y `refs`: un identificador y dónde buscarlo.
+#[derive(clap::Args)]
+struct SymbolArgs {
+    /// Identificador exacto (función, tipo, campo, constante, macro).
+    #[arg(value_name = "NOMBRE")]
+    name: String,
+    /// Directorio o archivo donde buscar (repetible); por defecto, `.`.
+    #[arg(long = "path", value_name = "P")]
+    paths: Vec<String>,
+    /// Solo esto (sintaxis de .gitignore; repetible o con coma).
+    #[arg(long = "include", value_name = "G")]
+    include: Vec<String>,
+    /// Fuera esto (sintaxis de .gitignore; repetible o con coma).
+    #[arg(long = "exclude", value_name = "G")]
+    exclude: Vec<String>,
+    /// Lo que estás mirando (`path:línea`): sube lo conectado a ese lugar.
+    #[arg(long = "near", value_name = "PATH[:LINE]")]
+    near: Option<String>,
+    /// Máximo de caracteres de la salida [default: 2000].
+    #[arg(long, value_name = "N")]
+    max_chars: Option<usize>,
+    /// Ignora la memoria de la búsqueda idéntica y empieza de cero.
+    #[arg(long)]
+    fresh: bool,
+    /// Formato de salida.
+    #[arg(long, value_enum, default_value = "compact")]
+    format: FormatArg,
+}
+
+/// Argumentos de `search` equivalentes a `def` o `refs`.
+fn symbol_search(a: &SymbolArgs, pattern: String) -> Result<SearchArgs> {
+    let mut argv: Vec<String> = vec!["search".into(), "--regex".into(), pattern];
+    for (flag, values) in [
+        ("--path", &a.paths),
+        ("--include", &a.include),
+        ("--exclude", &a.exclude),
+    ] {
+        for v in values {
+            argv.extend([flag.to_string(), v.clone()]);
+        }
+    }
+    if let Some(near) = &a.near {
+        argv.extend(["--near".into(), near.clone()]);
+    }
+    if let Some(n) = a.max_chars {
+        argv.extend(["--max-chars".into(), n.to_string()]);
+    }
+    if a.fresh {
+        argv.push("--fresh".into());
+    }
+    if matches!(a.format, FormatArg::Json) {
+        argv.extend(["--format".into(), "json".into()]);
+    }
+    Ok(SearchOnly::try_parse_from(&argv)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .args)
+}
+
+/// `unicorn def NOMBRE`: dónde se declara.
+fn def_cmd(a: SymbolArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<String> {
+    let args = symbol_search(&a, unicorn_core::definition::pattern(&a.name))?;
+    search_with(args, index_dir, models, |_| true)
+}
+
+/// `unicorn refs NOMBRE`: dónde se usa (palabra completa), sin los fragmentos que solo lo declaran.
+fn refs_cmd(a: SymbolArgs, index_dir: Option<&Path>, models: &ModelArgs) -> Result<String> {
+    let pattern = format!(r"\b{}\b", regex::escape(&a.name));
+    let mut args = symbol_search(&a, pattern.clone())?;
+    args.detail = DetailArg::Refs;
+    let word = regex::Regex::new(&pattern)?;
+    let def = regex::Regex::new(&unicorn_core::definition::pattern(&a.name))?;
+    search_with(args, index_dir, models, move |r| {
+        r.ranked.retain(|rk| {
+            rk.candidate
+                .content
+                .lines()
+                .any(|l| word.is_match(l) && !def.is_match(l))
+        });
+        false
+    })
 }
 
 #[derive(clap::Args)]
@@ -501,14 +747,16 @@ struct ReadArgs {
     /// Palabras: solo las secciones que responden (sin búsqueda, las primeras).
     #[arg(help_heading = "Búsqueda dentro", long, value_name = "Q")]
     query: Option<String>,
-    /// Patrón regex en lugar de palabras: las secciones que coinciden, en orden.
+    /// Patrón regex en lugar de palabras: las secciones que coinciden, en orden (repetible = cualquiera).
     #[arg(
         help_heading = "Búsqueda dentro",
         long,
         value_name = "P",
         conflicts_with = "query"
     )]
-    regex: Option<String>,
+    regex: Vec<String>,
+    #[command(flatten)]
+    regex_flags: RegexFlags,
     /// Cada sección entregada contiene este término (repetible o con coma).
     #[arg(help_heading = "Búsqueda dentro", long = "must", value_name = "T")]
     must: Vec<String>,
@@ -542,11 +790,12 @@ fn read(a: ReadArgs) -> Result<String> {
     };
     let must: Vec<String> = a.must.iter().flat_map(|v| split_list(v)).collect();
     let not: Vec<String> = a.not.iter().flat_map(|v| split_list(v)).collect();
+    let regex = a.regex_flags.compose(&a.regex)?;
     let read = Read::new(
         &ReadOptions {
             at: at.as_ref(),
             query: a.query.as_deref(),
-            regex: a.regex.as_deref(),
+            regex: regex.as_deref(),
             must: &must,
             not: &not,
             max_chars: budget_chars(a.max_chars, a.max_tokens),
@@ -576,7 +825,15 @@ fn budget_chars(max_chars: usize, max_tokens: Option<usize>) -> usize {
 }
 
 fn build_query(a: SearchArgs, index_dir: Option<&Path>) -> Result<Query> {
-    let chars = budget_chars(a.max_chars, a.max_tokens);
+    let default_chars = match a.detail {
+        DetailArg::Locate => LOCATE_MAX_CHARS,
+        _ => DEFAULT_MAX_CHARS,
+    };
+    // un `--max-tokens` explícito reemplaza al presupuesto por defecto (no al `--max-chars` dado)
+    let chars = match (a.max_chars, a.max_tokens) {
+        (None, Some(t)) => chars_for(t),
+        (c, t) => budget_chars(c.unwrap_or(default_chars), t),
+    };
     let text = a.query.clone().unwrap_or_default();
     if a.query.is_some() && text.trim().is_empty() {
         bail!("la consulta no puede estar vacía");
@@ -620,6 +877,7 @@ fn build_query(a: SearchArgs, index_dir: Option<&Path>) -> Result<Query> {
             max_chars: Some(chars),
             min_score: (a.min_score > 0.0).then_some(a.min_score),
             detail: match a.detail {
+                DetailArg::Locate => Detail::Locate,
                 DetailArg::Auto => Detail::Auto,
                 DetailArg::Refs => Detail::Refs,
                 DetailArg::Fragments => Detail::Fragments,
@@ -739,6 +997,8 @@ fn run(cli: Cli) -> Result<String> {
     let dir = cli.index_dir.as_deref();
     match cli.command {
         Command::Search(a) => search(*a, dir, &cli.models),
+        Command::Def(a) => def_cmd(a, dir, &cli.models),
+        Command::Refs(a) => refs_cmd(a, dir, &cli.models),
         Command::Index(a) => index_cmd(a, dir),
         Command::Status(a) => status_cmd(a, dir),
         Command::Map(a) => map(a),

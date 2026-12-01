@@ -335,7 +335,8 @@ impl SourceClient {
     pub fn get(&self, url: &str) -> Result<Page> {
         let shared = &self.client.0;
         let caching = !self.policy.cache_ttl.is_zero();
-        if caching && let Some(hit) = shared.store.cache_get(&self.name, url)? {
+        // la caché es una ayuda: si no se puede leer o escribir (solo lectura, sandbox) se sigue sin ella
+        if caching && let Some(hit) = shared.store.cache_get(&self.name, url).ok().flatten() {
             return Ok(Page {
                 body: hit.body,
                 truncated: hit.truncated,
@@ -352,9 +353,9 @@ impl SourceClient {
                 truncated: page.truncated,
                 content_type: page.content_type.clone(),
             };
-            shared
+            let _ = shared
                 .store
-                .cache_put(&self.name, url, &value, self.policy.cache_ttl)?;
+                .cache_put(&self.name, url, &value, self.policy.cache_ttl);
         }
         Ok(page)
     }
@@ -382,7 +383,7 @@ impl SourceClient {
     /// `robots.txt` del origen: de la caché o recién bajado.
     fn robots(&self, origin: &str) -> Result<Robots> {
         let store = &self.client.0.store;
-        let text = match store.cache_get(ROBOTS, origin)? {
+        let text = match store.cache_get(ROBOTS, origin).ok().flatten() {
             Some(hit) => String::from_utf8_lossy(&hit.body).into_owned(),
             None => {
                 let text = self.fetch_robots(origin)?;
@@ -391,7 +392,7 @@ impl SourceClient {
                     truncated: false,
                     content_type: None,
                 };
-                store.cache_put(ROBOTS, origin, &value, ROBOTS_TTL)?;
+                let _ = store.cache_put(ROBOTS, origin, &value, ROBOTS_TTL);
                 text
             }
         };

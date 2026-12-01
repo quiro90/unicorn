@@ -109,6 +109,7 @@ pub(super) fn rank(q: &Query, kind: SourceKind, found: Vec<Candidate>) -> Retrie
                 score,
                 relevance: Relevance::from_score(score),
                 via_family: false,
+                boost: 0.0,
             })
         })
         .collect();

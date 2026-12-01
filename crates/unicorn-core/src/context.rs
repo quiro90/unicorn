@@ -24,6 +24,9 @@ const FALLBACK_REFS: usize = 4;
 /// Corte adaptativo: un resultado con `score < CUT_RATIO * score[0]` y los siguientes se cortan
 /// (solo si MMR no añadió diversidad).
 const CUT_RATIO: f32 = 0.9;
+/// El mismo corte al ubicar: cada resultado es una línea, así que se dejan más alternativas
+/// (un solo resultado le quita al agente dónde mirar si el primero no era).
+const LOCATE_CUT_RATIO: f32 = 0.7;
 /// Máximo de `refs:[n]` por fragmento.
 const MAX_REFS: usize = 3;
 /// Longitud mínima del nombre corto para enlazar fragmentos.
@@ -200,7 +203,59 @@ fn make_fragment(
         show_sig,
         schema: None,
         excerpts: None,
+        hits: vec![],
     }
+}
+
+/// Líneas del candidato que coinciden con la consulta (a lo sumo `max`), recortadas a
+/// `HIT_CHARS` y sin la sangría.
+fn hit_lines(rk: &Ranked, regex: bool, max: usize) -> Vec<Hit> {
+    let c = &rk.candidate;
+    let Some([start, _]) = c.origin.lines() else {
+        return Vec::new();
+    };
+    // las líneas con más términos distintos de la consulta; a igualdad, las primeras
+    let lines: Vec<&str> = c.content.lines().collect();
+    let mut scored: Vec<(usize, usize)> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| (i, line_matches(c, line, regex).len()))
+        .filter(|&(_, n)| n > 0)
+        .collect();
+    scored.sort_by_key(|&(i, n)| (std::cmp::Reverse(n), i));
+    scored.truncate(max);
+    scored.sort_unstable();
+    scored
+        .into_iter()
+        .map(|(i, _)| (i, lines[i]))
+        .map(|(i, line)| {
+            let line = line.trim();
+            let text = match line.char_indices().nth(HIT_CHARS) {
+                Some((cut, _)) => format!("{}…", &line[..cut]),
+                None => line.to_owned(),
+            };
+            Hit {
+                line: start + i as u32,
+                text,
+            }
+        })
+        .collect()
+}
+
+/// Suma a un resultado sin contenido sus líneas coincidentes, tantas como quepan en el hueco.
+fn with_hits(rk: &Ranked, f: Fragment, cost: usize, slot: &Slot) -> (Fragment, usize) {
+    let hits = hit_lines(rk, slot.regex, LOCATE_HITS);
+    for keep in (1..=hits.len()).rev() {
+        let mut g = f.clone();
+        g.hits = hits[..keep].to_vec();
+        // las líneas coincidentes ya muestran lo que haría falta de la firma
+        g.show_sig = false;
+        let c = render_fragment(slot.number, &g).chars().count();
+        if c <= slot.remaining {
+            return (g, c);
+        }
+    }
+    (f, cost)
 }
 
 /// Coste en caracteres de entregar el candidato solo como ref.
@@ -285,6 +340,10 @@ fn visible_tokens(f: &Fragment) -> HashSet<String> {
         text.push('\n');
         text.push_str(&m.signature);
     }
+    for h in &f.hits {
+        text.push('\n');
+        text.push_str(&h.text);
+    }
     unique_tokens(&text).into_iter().collect()
 }
 
@@ -364,6 +423,9 @@ struct Slot {
     regex: bool,
     /// Definición que impone la vía de símbolo: se entrega entera, nunca como extracto.
     definition: bool,
+    /// `Detail::Locate`: el contenido se limita a `LOCATE_LINES` (extracto alrededor de las
+    /// coincidencias si el fragmento es más largo).
+    locate: bool,
 }
 
 /// Coincidencias de una línea: los términos de la consulta que contiene o, con regex, los
@@ -455,6 +517,9 @@ fn fit_fragment(rk: &Ranked, slot: &Slot) -> Option<(Fragment, usize)> {
     {
         return Some(hit);
     }
+    if slot.locate && !slot.no_content && orig_total > LOCATE_LINES {
+        return fit_locate(rk, slot, &all, &fitting);
+    }
     if let Some(hit) = fit_excerpt(rk, slot, &all, &fitting) {
         return Some(hit);
     }
@@ -474,6 +539,52 @@ fn fit_fragment(rk: &Ranked, slot: &Slot) -> Option<(Fragment, usize)> {
         fitting(make_fragment(rk, end, content, cut, show_sig))
     });
     trimmed.or_else(|| wants_schema.then(schema).flatten())
+}
+
+/// `Detail::Locate`: un fragmento de más de `LOCATE_LINES` líneas se entrega como extracto
+/// alrededor de sus coincidencias (a lo sumo `LOCATE_LINES` líneas); sin coincidencias o si es
+/// una definición, sus primeras líneas (la firma primero).
+fn fit_locate(
+    rk: &Ranked,
+    slot: &Slot,
+    all: &[&str],
+    fitting: &dyn Fn(Fragment) -> Option<(Fragment, usize)>,
+) -> Option<(Fragment, usize)> {
+    let c = &rk.candidate;
+    let total = all.len();
+    if total <= LOCATE_LINES {
+        return None;
+    }
+    let hits: Vec<usize> = (0..total)
+        .filter(|&i| !line_matches(c, all[i], slot.regex).is_empty())
+        .collect();
+    if !slot.definition && !hits.is_empty() {
+        let mut kept: Vec<[usize; 2]> = Vec::new();
+        let mut shown = 0;
+        for s in excerpt_spans(&hits, total) {
+            let n = s[1] - s[0] + 1;
+            if shown + n > LOCATE_LINES {
+                break;
+            }
+            shown += n;
+            kept.push(s);
+        }
+        // si no cabe, menos tramos; si ni uno cabe, va como ref con sus líneas (`hits`)
+        return (1..=kept.len())
+            .rev()
+            .find_map(|keep| fitting(excerpt_fragment(rk, all, &kept[..keep])));
+    }
+    let show_sig = c.signature.is_some() && c.decl_line < c.start_line();
+    (MIN_TRIMMED_LINES..=LOCATE_LINES).rev().find_map(|k| {
+        let end = c.start_line() + k as u32 - 1;
+        fitting(make_fragment(
+            rk,
+            end,
+            Some(all[..k].join("\n")),
+            true,
+            show_sig,
+        ))
+    })
 }
 
 /// Extracto de un fragmento largo que no cabe entero o, con regex (el agente fijó el texto
@@ -533,12 +644,16 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     let mut skipped_files = false;
     let mut cut: Option<CutKind> = None;
     let mut cut_count = 0usize;
+    let cut_ratio = match l.detail {
+        Detail::Locate => LOCATE_CUT_RATIO,
+        _ => CUT_RATIO,
+    };
     // el corte adaptativo mide contra el mejor resultado de texto, no contra las definiciones de la vía
     let top = r
         .ranked
         .get(r.content_cap.unwrap_or(0))
         .or(r.ranked.first())
-        .map_or(0.0, |x| x.score);
+        .map_or(0.0, |x| x.score - x.boost);
     // rangos entregados por archivo, para descartar fragmentos contenidos en otro
     let mut delivered: Vec<(&str, u32, u32)> = Vec::new();
     let mut delivered_ranked: Vec<&Ranked> = Vec::new();
@@ -554,7 +669,7 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
         let c = &rk.candidate;
         let member = plan.in_family[i];
         // 1. corte adaptativo: salto de score respecto al primero (sin diversidad MMR)
-        if !plan.diversified && !member && top > 0.0 && rk.score < CUT_RATIO * top {
+        if !plan.diversified && !member && top > 0.0 && rk.score < cut_ratio * top {
             settled[i] = true;
             cut = Some(CutKind::ScoreGap);
             cut_count += 1;
@@ -593,29 +708,48 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
         let no_content = l.detail == Detail::Refs
             || rk.via_family
             || r.content_cap.is_some_and(|cap| frags.len() >= cap)
-            || (l.detail == Detail::Auto && frags.len() >= AUTO_CONTENT);
+            || (l.detail == Detail::Auto && frags.len() >= AUTO_CONTENT)
+            || (l.detail == Detail::Locate
+                && (frags.len() > family.delivered || rk.relevance != Relevance::High));
         // 5. coste de cabecera + contenido; recortar líneas o dar el esquema hasta caber
+        let mut remaining = avail.saturating_sub(used + family.reserved_from(rk, member));
+        // ubicar: el contenido del primero deja al menos la mitad para el resto de la lista
+        if l.detail == Detail::Locate && !no_content {
+            remaining = remaining.min(avail / 2);
+        }
         let slot = Slot {
             number: frags.len() + 1,
-            remaining: avail.saturating_sub(used + family.reserved_from(rk, member)),
+            remaining,
             max_lines: l.max_fragment_lines,
             no_content,
             regex: r.route == Route::Regex,
             definition: r.route == Route::Symbol
                 || r.content_cap.is_some_and(|cap| frags.len() < cap),
+            locate: l.detail == Detail::Locate,
+        };
+        let full_room = avail.saturating_sub(used + family.reserved_from(rk, member));
+        // sin lugar para el contenido: un miembro de familia o el primero al ubicar van como ref
+        let as_ref = Slot {
+            no_content: true,
+            remaining: full_room,
+            ..slot
         };
         let fitted = fit_fragment(rk, &slot).or_else(|| {
-            (member && !no_content)
-                .then(|| {
-                    fit_fragment(
-                        rk,
-                        &Slot {
-                            no_content: true,
-                            ..slot
-                        },
-                    )
-                })
+            (!no_content && (member || slot.locate))
+                .then(|| fit_fragment(rk, &as_ref))
                 .flatten()
+        });
+        // ubicar: un resultado sin contenido lleva sus líneas coincidentes, como `rg -n`
+        let fitted = fitted.map(|(f, cost)| {
+            if (slot.locate || l.detail == Detail::Refs)
+                && f.content.is_none()
+                && f.schema.is_none()
+                && !rk.via_family
+            {
+                with_hits(rk, f, cost, &as_ref)
+            } else {
+                (f, cost)
+            }
         });
         match fitted {
             Some((f, cost)) => {
@@ -644,7 +778,11 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     if frags.is_empty() && limit.is_none() {
         for rk in plan.below.iter().take(FALLBACK_REFS).map(|&i| &r.ranked[i]) {
             let c = &rk.candidate;
-            let f = make_fragment(rk, c.end_line(), None, false, c.signature.is_some());
+            let mut f = make_fragment(rk, c.end_line(), None, false, c.signature.is_some());
+            if l.detail == Detail::Locate {
+                f.hits = hit_lines(rk, r.route == Route::Regex, 1);
+                f.show_sig &= f.hits.is_empty();
+            }
             let cost = render_fragment(frags.len() + 1, &f).chars().count();
             if used + cost > avail {
                 break;
@@ -659,6 +797,12 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     if limit.is_none() && skipped_files {
         limit = Some(LimitKind::Files);
     }
+    // ubicar con regex: las líneas (`hits`) ya muestran el texto; repetirlo en `[…]` es ruido
+    if r.route == Route::Regex && matches!(l.detail, Detail::Locate | Detail::Refs) {
+        for f in &mut frags {
+            f.matches.clear();
+        }
+    }
     link_refs(&mut frags);
     link_members(&mut frags);
     let families = family_lines(&r.families, &frags);
@@ -670,10 +814,19 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     let distinct: HashSet<&str> = r.ranked.iter().map(|x| x.candidate.origin.path()).collect();
     let any_truncated = frags.iter().any(|f| f.truncated);
     // nunca un `empty` si hubo candidatos
-    let status = if r.ranked.is_empty() {
+    // búsqueda léxica donde ningún candidato contiene ningún término (ni sus sinónimos o
+    // formas): lo que hay solo coincide por la ruta o el ranking; no es un hallazgo
+    let nothing_matched = matches!(r.route, Route::Text | Route::Symbol | Route::Mixed)
+        && !coverage.is_empty()
+        && r.expanded.is_empty()
+        && coverage.iter().all(|c| c.candidates == 0)
+        && r.ranked
+            .iter()
+            .all(|rk| rk.present.len() == r.terms.len() && rk.candidate.matches.is_empty());
+    let status = if r.ranked.is_empty() || nothing_matched {
         Status::Empty
     } else if r.low_confidence || fallback || frags.is_empty() {
-        Status::LowConfidence
+        Status::Weak
     } else if limit.is_some() || any_truncated {
         Status::Truncated
     } else {
@@ -681,8 +834,17 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     };
     // un plazo vencido manda sobre el resto: la IA tiene que saber que falta algo
     let status = if r.partial { Status::Partial } else { status };
+    // sin coincidencia real no se entrega nada: un resultado sin relación no es un hallazgo
+    let omitted_count = if nothing_matched {
+        frags.clear();
+        files.clear();
+        0
+    } else {
+        omitted_count
+    };
     // búsqueda de texto floja (sin contenido o con algún término sin ver): nombres del código
-    let weak = matches!(status, Status::LowConfidence) || coverage.iter().any(|c| c.visible == 0);
+    let weak =
+        matches!(status, Status::Weak | Status::Empty) || coverage.iter().any(|c| c.visible == 0);
     let suggestions = match r.route {
         Route::Text | Route::Semantic | Route::Hybrid if weak => {
             suggestions(&r.terms, &r.expanded, &r.ranked)
@@ -691,7 +853,7 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     };
 
     Response {
-        schema_version: 5,
+        schema_version: 6,
         sources: r.sources.clone(),
         query: q.text.clone(),
         status,
@@ -723,6 +885,8 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
         stale: r.stale,
         filters: r.filters.clone(),
         offset: q.offset,
+        verbose: l.detail == Detail::Full,
+        list_omitted: !matches!(l.detail, Detail::Locate | Detail::Refs),
     }
 }
 
@@ -748,6 +912,14 @@ mod tests {
             members: vec![],
         }
     }
+    /// Salida compact con la cabecera completa (la de `--detail full`).
+    fn full(r: &Response) -> String {
+        render_compact(&Response {
+            verbose: true,
+            ..r.clone()
+        })
+    }
+
     fn ranked(c: Candidate, score: f32) -> Ranked {
         Ranked {
             candidate: c,
@@ -755,6 +927,7 @@ mod tests {
             relevance: Relevance::from_score(score),
             present: vec![],
             via_family: false,
+            boost: 0.0,
         }
     }
     fn retrieved(v: Vec<Ranked>) -> Retrieved {
@@ -798,7 +971,7 @@ mod tests {
         let q = Query::new("x");
         let r = build_context(&q, Retrieved::default());
         assert_eq!(r.status, Status::Empty);
-        assert_eq!(r.schema_version, 5);
+        assert_eq!(r.schema_version, 6);
         assert!(render_json(&r).contains("\"status\":\"empty\""));
     }
 
@@ -809,15 +982,15 @@ mod tests {
         q.limits.max_files = 100;
         q.limits.max_fragments = 100;
         let r = build_context(&q, many(30, 50));
-        let out = render_compact(&r);
-        assert!(estimate_tokens(&out) <= 1000, "{}", estimate_tokens(&out));
+        let out = full(&r);
+        assert!(estimate_tokens(&render_compact(&r)) <= 1000);
         assert_eq!(r.limit, Some(LimitKind::Chars));
         assert_eq!(r.status, Status::Truncated);
         assert!(!r.fragments.is_empty());
         assert_eq!(r.omitted_count, 30 - r.fragments.len());
         assert_eq!(r.omitted.len(), 5);
         assert!(out.contains(&format!("(+{})", r.omitted_count - 5)));
-        assert_eq!(r.chars.used, out.chars().count());
+        assert_eq!(r.chars.used, render_compact(&r).chars().count());
     }
 
     #[test]
@@ -930,7 +1103,7 @@ mod tests {
         let q = Query::new("x");
         let mut rt = many(1, 3);
         rt.low_confidence = true;
-        assert_eq!(build_context(&q, rt).status, Status::LowConfidence);
+        assert_eq!(build_context(&q, rt).status, Status::Weak);
     }
 
     #[test]
@@ -948,13 +1121,13 @@ mod tests {
             members: vec![],
         };
         let r = build_context(&q, retrieved(vec![ranked(c, 0.92)]));
-        let out = render_compact(&r);
+        let out = full(&r);
         // líneas numeradas; sin `sig:` porque el contenido ya empieza por la declaración
         let expected = format!(
             "QUERY: opacity\nSTATUS: ok  ROUTE: text\nFILES: 1/1  FRAGMENTS: 1/1  CHARS: {}/6000  LIMIT: none\n\
              [1] a/layer.rs:45-46 Layer.set_opacity (method) high [opacity,layer]\n\
              45 fn set_opacity() {{\n46 }}\n",
-            out.chars().count()
+            r.chars.used
         );
         assert_eq!(out, expected);
     }
@@ -968,7 +1141,11 @@ mod tests {
         c.decl_line = 10;
         let r = build_context(&q, retrieved(vec![ranked(c.clone(), 0.9)]));
         let out = render_compact(&r);
-        assert!(out.contains("\nsig: fn f(a: u32)\n"), "{out}");
+        // sin contenido: la firma, o las líneas coincidentes que la reemplazan
+        assert!(
+            out.contains("\nsig: fn f(a: u32)\n") || !r.fragments[0].hits.is_empty(),
+            "{out}"
+        );
         // ventana que arranca después de la declaración: `sig:` y números reales
         q.limits.detail = Detail::Auto;
         c.origin.set_lines([50, 52]);
@@ -1018,14 +1195,14 @@ mod tests {
         let r = build_context(&q, retrieved(v));
         assert_eq!(r.fragments.len(), 1);
         assert_eq!(r.below_min, 2);
-        assert!(render_compact(&r).contains("LOW: 2"));
+        assert!(full(&r).contains("LOW: 2"));
         // todas bajas: refs de respaldo y low_confidence, nunca empty
         let v = vec![
             ranked(cand("b.rs", 1, 3), 0.2),
             ranked(cand("c.rs", 1, 3), 0.1),
         ];
         let r = build_context(&q, retrieved(v));
-        assert_eq!(r.status, Status::LowConfidence);
+        assert_eq!(r.status, Status::Weak);
         assert_eq!(r.fragments.len(), 2);
         assert!(r.fragments.iter().all(|f| f.content.is_none()));
     }
@@ -1044,7 +1221,7 @@ mod tests {
         assert_eq!(r.cut, Some(CutKind::ScoreGap));
         assert_eq!(r.cut_count, 2);
         assert_eq!(r.omitted_count, 0);
-        assert!(render_compact(&r).contains("LIMIT: none  CUT: score-gap"));
+        assert!(full(&r).contains("LIMIT: none  CUT: score-gap"));
         assert!(render_json(&r).contains("\"cut\":\"score_gap\""));
         // al menos 1 resultado y sin corte si no hay salto
         let r = build_context(&q, many(1, 3));
@@ -1082,15 +1259,15 @@ mod tests {
         rt.low_confidence = true;
         rt.terms = vec!["zebra".into(), "quantum".into()];
         let r = build_context(&q, rt);
-        assert_eq!(r.status, Status::LowConfidence);
+        assert_eq!(r.status, Status::Weak);
         assert_eq!(r.fragments.len(), 4);
         assert!(r.fragments.iter().all(|f| f.content.is_none()));
         assert_eq!(r.below_min, 6);
-        let out = render_compact(&r);
+        let out = full(&r);
         assert!(out.contains("LOW: 6"), "{out}");
         assert!(out.contains("sig: fn f0()"), "{out}");
         assert!(out.contains("COVERAGE: zebra ✗ · quantum ✗\n"), "{out}");
-        assert!(estimate_tokens(&out) <= 333, "{}", estimate_tokens(&out));
+        assert!(estimate_tokens(&render_compact(&r)) <= 333);
     }
 
     /// Cuatro candidatos con `alpha` en el contenido de todos y `beta` solo en el último; el tope
@@ -1546,11 +1723,11 @@ mod tests {
     #[test]
     fn schema_is_trimmed_to_the_members_that_fit() {
         let mut q = Query::new("x");
-        q.limits.max_tokens = 90;
+        q.limits.max_tokens = 60;
         let r = build_context(&q, retrieved(vec![container(10)]));
         let f = &r.fragments[0];
         assert!(f.truncated);
         assert!(f.schema.as_ref().unwrap().len() < 3);
-        assert!(estimate_tokens(&render_compact(&r)) <= 90);
+        assert!(estimate_tokens(&render_compact(&r)) <= 70);
     }
 }

@@ -1,0 +1,20 @@
+question,args,rc,mode,chars,lines,located
+u01,"{""pattern"": ""fn combine|coverage.*bm25"", ""output_mode"": ""content"", ""-i"": true}",0,content,630,6,1
+u01,"{""pattern"": ""bm25"", ""output_mode"": ""files_with_matches"", ""-i"": true}",0,files_with_matches,223,7,1
+u02,"{""pattern"": ""ttl|expire"", ""output_mode"": ""content"", ""-i"": true}",0,content,5671,59,1
+u02,"{""pattern"": ""memory.*(minutes|secs)"", ""output_mode"": ""content"", ""-i"": true}",1,content,0,0,0
+u03,"{""pattern"": ""context.*weight"", ""output_mode"": ""content"", ""-i"": true}",0,content,269,3,1
+u03,"{""pattern"": ""--context"", ""output_mode"": ""content""}",0,content,346,3,1
+u04,"{""pattern"": ""high.*(threshold|score)"", ""output_mode"": ""content"", ""-i"": true}",0,content,225,3,1
+u04,"{""pattern"": ""Relevance::High"", ""output_mode"": ""content""}",0,content,309,4,0
+u05,"{""pattern"": ""k1"", ""output_mode"": ""content"", ""-i"": true}",0,content,960,9,1
+u05,"{""pattern"": ""bm25.*(k1|b =)"", ""output_mode"": ""content"", ""-i"": true}",1,content,0,0,0
+u06,"{""pattern"": ""vendor|third_party"", ""output_mode"": ""content"", ""-i"": true}",0,content,999,10,1
+u06,"{""pattern"": ""fn is_(generated|vendor)"", ""output_mode"": ""content""}",1,content,0,0,0
+u07,"{""pattern"": ""max.*(page|bytes)"", ""output_mode"": ""content"", ""-i"": true}",0,content,2145,22,0
+u07,"{""pattern"": ""1024 \\* 1024"", ""output_mode"": ""content""}",0,content,468,5,1
+u08,"{""pattern"": ""25"", ""glob"": ""*_test.go"", ""output_mode"": ""content""}",0,content,1027,11,1
+u08,"{""pattern"": ""skill.*lines"", ""output_mode"": ""content"", ""-i"": true}",0,content,114,1,1
+u09,"{""pattern"": ""max.*candidates"", ""output_mode"": ""content"", ""-i"": true}",0,content,833,9,1
+u09,"{""pattern"": ""candidates.*=\\s*\\d+"", ""output_mode"": ""content"", ""-i"": true}",0,content,1612,17,1
+u10,"{""pattern"": ""qdrant|milvus|pgvector"", ""output_mode"": ""content"", ""-i"": true}",1,content,0,0,0

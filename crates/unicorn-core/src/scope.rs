@@ -204,6 +204,13 @@ impl Kinds {
         self.0.contains(&KindGroup::Const)
     }
 
+    /// Se pidieron tipos de código (`fn`, `type` o `const`).
+    pub fn wants_code(&self) -> bool {
+        self.0
+            .iter()
+            .any(|g| matches!(g, KindGroup::Fn | KindGroup::Type | KindGroup::Const))
+    }
+
     pub fn describe(&self) -> Vec<String> {
         self.0.iter().map(|g| g.name().to_string()).collect()
     }

@@ -247,7 +247,7 @@ func (ui *denyingUI) Confirm(_ string, def bool) (bool, error) { ui.def = def; r
 func TestScopeStepOffersUninstallOnlyWithDetections(t *testing.T) {
 	ask := func(env environment) string {
 		var out strings.Builder
-		menu, _ := newTerminal(strings.NewReader("1\n\n"), &out, spanish, true) // alcance y, con Enter, "no" a Brave
+		menu, _ := newTerminal(strings.NewReader("1\n\n\n"), &out, spanish, true) // alcance y, con Enter, "no" a Brave y a AGENTS.md
 		opts := options{lang: spanish, project: t.TempDir(), skill: true, componentsSet: true, engine: engineNone, clients: []Client{clientNamed("Zed")},
 			otherMCP: new(bool)}
 		if _, err := buildPlan(opts, &menu, env); err != nil {

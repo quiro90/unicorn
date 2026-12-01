@@ -52,6 +52,9 @@ impl From<Mode> for Route {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Detail {
+    /// Por defecto: ubicar. Una línea por resultado con sus líneas coincidentes (como `rg -n`);
+    /// solo el primero lleva contenido, y solo si es `high` (a lo sumo `LOCATE_LINES` líneas).
+    Locate,
     /// Contenido para los primeros `AUTO_CONTENT` fragmentos; el resto solo cabecera.
     Auto,
     Refs,
@@ -72,6 +75,14 @@ pub const MAX_FAMILIES: usize = 2;
 pub const DEFAULT_MAX_TOKENS: usize = 2500;
 /// Presupuesto de salida por defecto en caracteres (`--max-chars`): 2500 tokens × 2.4.
 pub const DEFAULT_MAX_CHARS: usize = 6000;
+/// Presupuesto de `search` con `Detail::Locate` (sin `--max-chars`): ubicar cuesta poco; ver, con `read`.
+pub const LOCATE_MAX_CHARS: usize = 2000;
+/// Líneas de contenido del primer resultado en `Detail::Locate`.
+pub const LOCATE_LINES: usize = 20;
+/// Líneas coincidentes por resultado en `Detail::Locate`.
+pub const LOCATE_HITS: usize = 2;
+/// Caracteres de una línea coincidente (`hits`).
+pub const HIT_CHARS: usize = 160;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Limits {
@@ -371,6 +382,10 @@ pub struct Ranked {
     /// Entra solo por su familia (su score no llega a `min_score`): se entrega como ref, sin contenido.
     #[serde(skip)]
     pub via_family: bool,
+    /// Parte de `score` que viene de ser la definición de lo buscado: el corte por salto de
+    /// score se mide sin ella, así una definición arriba no deja afuera al resto.
+    #[serde(skip)]
+    pub boost: f32,
 }
 
 /// Símbolos relacionados por la raíz de su nombre (`LocationShare` -> Start/Update/Get/Stop).
@@ -495,7 +510,8 @@ pub enum Status {
     Ok,
     Truncated,
     Empty,
-    LowConfidence,
+    /// Solo coincidencias débiles (bajo el umbral o búsqueda floja): lo más parecido, no evidencia.
+    Weak,
     /// Se venció `--timeout`/`--files-timeout`: el resultado cubre lo recorrido hasta ahí.
     Partial,
 }
@@ -506,7 +522,7 @@ impl Status {
             Status::Ok => "ok",
             Status::Truncated => "truncated",
             Status::Empty => "empty",
-            Status::LowConfidence => "low_confidence",
+            Status::Weak => "weak",
             Status::Partial => "partial",
         }
     }
@@ -596,6 +612,17 @@ pub struct Fragment {
     /// Extracto: `content` son solo estos tramos `[inicio, fin]` (1-based, inclusivos), en orden.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excerpts: Option<Vec<[u32; 2]>>,
+    /// Sin contenido: líneas que coinciden con la consulta (`Detail::Locate`), como `rg -n`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hits: Vec<Hit>,
+}
+
+/// Línea coincidente de un resultado sin contenido.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hit {
+    /// 1-based.
+    pub line: u32,
+    pub text: String,
 }
 
 impl Fragment {
@@ -678,6 +705,13 @@ pub struct Response {
     /// Resultados saltados de la lista ordenada (`--offset` o memoria de la misma búsqueda).
     #[serde(skip_serializing_if = "is_zero")]
     pub offset: usize,
+    /// Cabecera completa en compact (`--detail full`); si no, solo lo que sirve para decidir.
+    #[serde(skip)]
+    pub verbose: bool,
+    /// Sin `--detail locate|refs` (lectura, `auto`, `fragments`): `OMITTED` lista las refs que no
+    /// entraron; al ubicar, solo `MORE` con cuántas quedan.
+    #[serde(skip)]
+    pub list_omitted: bool,
 }
 
 fn is_zero(n: &usize) -> bool {

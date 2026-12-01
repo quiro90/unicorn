@@ -312,7 +312,7 @@ func TestBraveWizardAsksBothQuestions(t *testing.T) {
 	const braveSecret = "typed-key-777"
 	env, _ := testEnvironment(t)
 	project := t.TempDir()
-	input := "n\ns\n" + braveSecret + "\ns\n" // otros MCP, Brave, key y confirmación
+	input := "n\ns\n" + braveSecret + "\nn\ns\n" // otros MCP, Brave, key, AGENTS.md y confirmación
 	args := []string{"--plain", "--lang", "es", "--scope", "project", "--project", project, "--clients", "Zed", "--components", "mcp", "--engine", "none"}
 	if err := run(args, strings.NewReader(input), &strings.Builder{}, env); err != nil {
 		t.Fatal(err)

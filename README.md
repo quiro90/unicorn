@@ -64,8 +64,9 @@ unicorn-installer --yes --lang en --scope user --clients "Claude Code,Codex" --c
 
 ```
 unicorn search "token budget build_context"          # by concept + likely identifiers
-unicorn search "Layer.setOpacity"                     # exact name → just the definition
-unicorn search --regex "MAX_RETRIES|retry_delay ="   # pin a value by its likely name
+unicorn def setOpacity                                # where a name is declared (any language)
+unicorn refs setOpacity                               # where it is used (whole word), one line each
+unicorn search --regex "MAX_RETRIES|retry_delay ="   # pin a value by its likely name (-w -i -F as in rg)
 unicorn search "renew expired session" --mode hybrid  # with a semantic engine
 unicorn files "*explore*"                             # files by name, any type, no content (like fd)
 unicorn read src/layer.rs:14                          # the whole definition holding line 14
@@ -80,15 +81,20 @@ Unicorn matches words; it does not understand the question. Search with the word
 Sample output:
 
 ```
-QUERY: set_opacity
-STATUS: ok  ROUTE: symbol
-FILES: 1/3  FRAGMENTS: 1/1  CHARS: 372/1200  LIMIT: none
-[1] tests/fixtures/basic/src/layer.rs:13-16 Layer::set_opacity (method) high [set_opacity,set,opacity]
+STATUS: ok  FRAGMENTS: 6/11
+[1] tests/fixtures/basic/src/layer.rs:13-16 Layer::set_opacity (method) high [layer,opacity]
 13     /// Cambia la opacidad de la capa (0.0 a 1.0).
 14     pub fn set_opacity(&mut self, opacity: f32) {
+15         self.opacity = opacity.clamp(0.0, 1.0);
+16     }
+[2] tests/fixtures/basic/README.md:15-17 Demo > Capas (section) high [layer,opacity]
+17: Cada layer tiene una opacity entre 0.0 y 1.0. Use `set_opacity` para cambiarla.
+[3] tests/fixtures/basic/src/layer.rs:1-6 Layer (struct) high [layer,opacity]
+3: pub struct Layer {
+5: pub opacity: f32,
 ```
 
-By default a search returns the top 3 fragments with their content, lists the next 5 as references only, and stays within 6 000 characters (about 2 500 tokens). Weak matches are dropped and counted in the `LOW` and `CUT` header fields. `COVERAGE` counts, per query term, the fragments where it is shown (`✓2`) and those that have it only in what was not shown, refs or cut lines (`ref1`); `term ✗` means no delivered fragment covers that part of the query. A long fragment that does not fit (or, with `--regex`, whose matches are sparse) comes as an excerpt: the matching lines with two lines of context, real line numbers and `…` where lines are skipped. A weak text search adds `TRY:` with real names from the code that resemble the query terms, and an exact name also finds constants (`const`/`static`) with their neighbours.
+By default a search *locates*: one line per hit with its matching lines (`n: text`, like `rg -n`), ranked, within 2 000 characters; only the first hit, if strong, shows code (20 lines at most). Then `unicorn read path:a-b` shows just the part you need, and repeating the same search gives the next hits (`MORE: n`). `STATUS: weak` means only weak matches (the closest, not evidence) and `STATUS: empty` that nothing contains the words. `--detail auto|fragments|full` brings back more code and, with `full`, the full header (`QUERY`, `ROUTE`, `CHARS`, `LOW`/`CUT`…). `COVERAGE` (shown when some term is not covered) counts, per query term, the fragments where it is shown (`✓2`) and those that have it only in what was not shown, refs or cut lines (`ref1`); `term ✗` means no delivered fragment covers that part of the query. A long fragment that does not fit (or, with `--regex`, whose matches are sparse) comes as an excerpt: the matching lines with two lines of context, real line numbers and `…` where lines are skipped. A weak text search adds `TRY:` with real names from the code that resemble the query terms, and an exact name also finds constants (`const`/`static`) with their neighbours.
 
 `unicorn search --help` groups the flags the same way as this table.
 
@@ -96,16 +102,16 @@ By default a search returns the top 3 fragments with their content, lists the ne
 |---|---|---|
 | `"words"` or `--query`, `--regex P` | | Words (ranked) or a regex pattern, not both. `--mode semantic\|hybrid` with a semantic engine |
 | `--kind fn\|type\|const\|doc\|text` | all | Only fragments of these kinds (repeatable or comma list). `const` also builds a fragment per constant block that matches, class constants included, and counts code file headers; `doc` = Markdown sections; `text` = plain windows |
-| `--kind fn\|type\|const\|doc\|text` | all | Only fragments of these kinds (repeatable or comma list). `const` also builds a fragment per constant block that matches, class constants included, and counts code file headers; `doc` = Markdown sections; `text` = plain windows |
 | `--must T`, `--not T` | none | Keep only fragments that contain `T` / drop those that do (repeatable or comma list; same token rules as `COVERAGE`). With an index, `--must` also narrows the files read. A filter that empties the search still shows `FILTER` |
 | `--near PATH[:LINE]` | none | What you are looking at: the identifiers of that definition join the query with low weight (shown in `EXPANDED`, with their `snake_case` form to cross languages), code that names them moves up and it seeds the graph. That fragment itself is not returned unless it matches |
 | `--path P` | `.` | Where to start: any folder, also outside the project (repeatable) |
 | `--include G`, `--exclude G` | all, none | Only this / all but this, `.gitignore` syntax: `dir/` = that folder at any level with all its content, `./dir` or `a/b` = that path from the root, `*.md` = a file pattern. Repeatable or comma lists (`\,` for a literal comma); absolute paths and `\` also work. They combine (`--include src/ --exclude "*.g.dart"`). Excluded directories are not walked. `FILTER:` shows what was applied, how much it left out and any pattern with no match |
 | `--prefer G` | none | Move results from these paths up without removing anything (a narrow folder works best) |
 | `--no-hidden` | off | Skip hidden files and folders |
-| `--max-chars N` | 6000 | Output budget in characters, never exceeded (`--max-tokens` still works) |
-| `--detail auto\|refs\|fragments\|full` | auto | How much content to include |
-| `--offset N`, `--fresh` | 0 | Repeating the same search returns the next page; `--fresh` starts over |
+| `--regex P` with `-w`, `-i`, `-F` | | Whole word, ignore case, literal text, as in `rg`; `^`/`$` anchor each line; repeat `--regex` for alternatives |
+| `--max-chars N` | 2000 (`locate`), 6000 | Output budget in characters, never exceeded (`--max-tokens` still works) |
+| `--detail locate\|auto\|refs\|fragments\|full` | locate | How much content to include |
+| `--offset N`, `--fresh` | 0 | Repeating the same search returns the next page, and once nothing is left it starts over with a note; `--fresh` starts over |
 | `--timeout S` | 60 | Seconds for the content search (`0` = no limit); on timeout, what was read with `STATUS: partial` |
 | `--format compact\|json` | compact | JSON output includes `schema_version` |
 | `--web a,b`, `--mcp x,y` | none | Also search these external sources (see below) |

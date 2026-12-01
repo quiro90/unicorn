@@ -151,14 +151,21 @@ fn without_sources_the_surface_is_the_local_one_and_has_no_engine_words() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["search", "files", "map", "status", "index", "read"]);
+    assert_eq!(
+        names,
+        [
+            "search", "def", "refs", "files", "map", "status", "index", "read"
+        ]
+    );
     assert_eq!(
         search_properties(&reply),
         [
             "detail",
             "exclude",
+            "fixed",
             "format",
             "fresh",
+            "ignore_case",
             "include",
             "kind",
             "max_chars",
@@ -174,7 +181,8 @@ fn without_sources_the_surface_is_the_local_one_and_has_no_engine_words() {
             "query",
             "regex",
             "stem",
-            "timeout"
+            "timeout",
+            "word"
         ]
     );
     let everything = format!("{} {}", reply["result"], server.instructions).to_lowercase();

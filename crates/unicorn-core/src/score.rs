@@ -42,6 +42,11 @@ pub const W_BM25F: f32 = 0.15;
 pub const NAME_BONUS: f32 = 0.15;
 /// Término de la consulta en la ruta.
 pub const PATH_BONUS: f32 = 0.05;
+/// Bono del fragmento que define un identificador de la consulta (con cuerpo o valor), si ya
+/// es de relevancia media: lo pone por delante de sus usos, que comparten los mismos términos.
+pub const DEFINITION_BONUS: f32 = 0.3;
+/// Bono de la sola declaración (prototipo de un header): detrás de la definición.
+pub const DECLARATION_BONUS: f32 = 0.1;
 /// Multiplicador para código de tests (salvo que la consulta hable de tests).
 pub const TEST_PENALTY: f32 = 0.6;
 /// Multiplicador para ruido: generado, vendorizado, lockfiles, `.claude/`, `.agents/`.
