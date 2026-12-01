@@ -336,8 +336,10 @@ def build_cmd(cfg, exe, variant, values, model):
     if model and cfg.get("model_args"):
         cmd += fill(cfg["model_args"], values)
     cmd += fill(cfg.get("variant_args", {}).get(variant, []), values)
-    if os.name == "nt" and Path(exe).suffix.lower() in (".cmd", ".bat"):
-        cmd = ["cmd", "/c", *cmd]
+    # En Windows los shims de npm (codex, mcode) son .cmd/.bat. Envolverlos con
+    # "cmd /c" rompe las rutas con espacios: cmd.exe parte la línea en el primer
+    # espacio y responde '"C:\Users\Juan" no se reconoce como un comando'.
+    # CreateProcess ejecuta los .cmd directamente, así que se invocan sin envoltorio.
     return cmd
 
 

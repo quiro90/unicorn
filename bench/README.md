@@ -98,7 +98,8 @@ En las preguntas de código el corpus está fijo, así que la respuesta no cambi
 | `claude` | Verificado: `claude -p --output-format stream-json`. Las herramientas se limitan por variante con `--tools` y `--allowedTools`, en modo `dontAsk`. |
 | `codex` | `codex exec --json` con sandbox `read-only`. En Windows el sandbox puede fallar con el error `CreateProcessWithLogonW 1058` y el agente no puede correr comandos: quien corre elige otro modo de sandbox y lo anota. La regla de `unicorn` va en el prompt. |
 | `opencode` | Verificado con `opencode/big-pickle` (gratis) en las 3 variantes: `opencode run --format json`. La app de escritorio trae el CLI en `resources/opencode-cli.exe`; se pasa con `--bin`. |
-| `minimax` | MiniMax Code no tiene modo sin intervención verificado: se usa el modo manual. |
+| `minimax` | MiniMax Code sin modo sin intervención verificado: se usa el modo manual. |
+| `minimax-cli` | Verificado: `mcode exec --input - --output-format stream-json` (CLI oficial de npm, `@minimax-ai/code`). Corre sin TUI, con sesión nueva por corrida, y da `usage` real. El modelo va como `provider/model` (`minimax/MiniMax-M3.1-Flash`). Reusa el login de `~/.minimax`. El CLI no informa costo: `cost_usd` queda vacío. |
 | `generic` | Plantilla para cualquier comando que reciba el prompt y escriba la respuesta. Las métricas del CLI quedan vacías. |
 
 Para sumar un agente, copiá `generic` con otro nombre y ajustá `bin`, `run`, `prompt` y `model_args`. Si el CLI emite JSON, se puede agregar su lector en `PARSERS` de `run.py`.
@@ -106,6 +107,10 @@ Para sumar un agente, copiá `generic` con otro nombre y ajustá `bin`, `run`, `
 Notas para leer los resultados:
 - Los agentes cargan las instrucciones del corpus (`CLAUDE.md`, `AGENTS.md` de llama.cpp) y las globales de quien corre. Son iguales en las tres variantes.
 - En `unicorn`, Claude Code solo puede ejecutar `unicorn`. En los demás agentes la regla está en el prompt y se revisa en `output.raw`.
+- En Windows, `minimax-cli` no tiene allowlist de comandos: la herramienta `bash` es PowerShell. En la variante `unicorn` la restricción es del juego de herramientas (solo `bash`), no de los comandos, así que se revisa en `output.raw`, igual que con `codex` y `opencode`.
+- En Windows los shims de npm (`codex`, `mcode`) son `.cmd`. El runner los invoca directamente, sin envolverlos con `cmd /c`: cmd.exe parte la línea de comandos en el primer espacio cuando la ruta tiene espacios (`"C:\Users\Juan" no se reconoce como un comando`).
+- Las tres variantes no intercambian el mismo volumen de contexto: `unicorn search` devuelve fragmentos clasificados (unos 2.700 caracteres por llamada) mientras que `grep` nativo devuelve solo las líneas que matchean. Por eso `tokens_cache` y `tokens_out` pueden subir mucho aunque la respuesta sea igual. Para comparar, mirar `unicorn_chars` contra el texto que el agente recibió.
+- En Windows la herramienta `bash` es PowerShell: un `|` dentro de un regex lo toma como pipe y la llamada falla antes de llegar a Unicorn (queda contada en `tool_calls` pero no en `unicorn_calls`).
 
 ## Modo manual
 
@@ -132,7 +137,8 @@ Sirve para agentes sin modo sin intervención (apps de escritorio, interfaces we
 | `bin/` | Wrapper de Unicorn que registra las llamadas. |
 | `run.py`, `grade.py`, `report.py` | Runner, corrector e informe con la tabla central. |
 | `record.py` | Registro de corridas del modo manual. |
-| `results/` | CSV publicados. |
+| `results/` | CSV de las corridas, uno por agente, modelo y máquina. |
+| `v0.1.2/` | Corridas de desarrollo con Unicorn 0.1.2. No son resultados definitivos ([resumen](../.litespec/docs/bench-dev/v0.1.2.md)). |
 | `work/`, `llama.cpp/` | Temporales y corpus, fuera de git. |
 
 El bench de desarrollo anterior, sobre un repo privado, está archivado en [`.litespec/docs/bench-dev/`](../.litespec/docs/bench-dev/BENCHMARKS.md).

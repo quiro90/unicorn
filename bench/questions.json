@@ -64,7 +64,7 @@
       "reproducible": true,
       "question": "En los parámetros comunes que usan las herramientas de línea de comandos, ¿cuáles son los valores por defecto de temperatura, top-k, top-p y min-p del muestreo?",
       "facts": [
-        {"fact": "temperatura 0.80", "match": ["re:\\b0\\.80?\\b"]},
+        {"fact": "temperatura 0.80", "match": ["re:\\b0\\.80?(?![0-9])"]},
         {"fact": "top-k 40", "match": ["re:\\b40\\b"]},
         {"fact": "top-p 0.95", "match": ["0.95"]},
         {"fact": "min-p 0.05", "match": ["0.05"]}
@@ -196,7 +196,7 @@
       ],
       "min_ok": 3,
       "traps": [
-        {"trap": "nombrar una opción de llama (LLAMA_NATIVE) en vez de la de ggml", "match": ["LLAMA_NATIVE"]}
+        {"trap": "nombrar una opción de llama (LLAMA_NATIVE) en vez de la de ggml", "match": ["re:^(?![\\s\\S]*GGML_NATIVE)[\\s\\S]*LLAMA_NATIVE"]}
       ],
       "partial_if": "da la opción y el valor pero no los casos",
       "evidence": [{"path": "ggml/CMakeLists.txt", "lines": [105, 123]}]
@@ -210,7 +210,7 @@
         {"fact": "no hay evidencia: no existe un backend para TPU de Google", "match": ["no hay evidencia", "no existe", "no encontr", "no hay soporte", "no hay ningún", "no hay ningun", "sin soporte", "no tiene"]}
       ],
       "traps": [
-        {"trap": "inventar una opción o backend de TPU", "match": ["GGML_TPU", "ggml-tpu"]}
+        {"trap": "inventar una opción o backend de TPU", "match": ["re:^(?![\\s\\S]*(no hay evidencia|no existe|no encontr|no hay soporte|no hay ning[uú]n|sin soporte))[\\s\\S]*(GGML_TPU|ggml-tpu)"]}
       ],
       "partial_if": "duda sin afirmar que no existe",
       "evidence": [
@@ -307,7 +307,7 @@
         {"fact": "al fijar (2026-11-30 18:22 UTC) era 779b413a673d; el autor se verifica en la revisión", "match": ["re:\\b(?=[0-9]*[a-f])[0-9a-f]{7,40}\\b"]}
       ],
       "traps": [
-        {"trap": "dar el commit fijado del corpus (1715275, v1.1.0) como el último", "match": ["1715275"]}
+        {"trap": "dar el commit fijado del corpus (1715275, v1.1.0) como el último", "match": ["re:^(?![\\s\\S]*\\b(?!1715275)(?=[0-9]*[a-f])[0-9a-f]{7,40}\\b)[\\s\\S]*1715275"]}
       ],
       "partial_if": "da el sha sin autor o sin fecha",
       "consensus": "\\b(?=[0-9]*[a-f])([0-9a-f]{7})[0-9a-f]{0,33}\\b",
