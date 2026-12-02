@@ -1,0 +1,2 @@
+# La skill se compara byte a byte y se instala tal cual: siempre LF, también en checkouts de Windows.
+skills/** text eol=lf
