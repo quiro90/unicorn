@@ -185,7 +185,8 @@ beta
     .unwrap();
     std::fs::write(dir.join("gone.tmp"), "x").unwrap();
     if exec::locate("sed").is_some() {
-        let out = execute_in(&s(&["sed", "-i", "s/alpha/omega/", "f.txt"]), &dir).unwrap();
+        // `-i.bak` con el sufijo pegado: BSD sed (macOS) exige sufijo y GNU lo acepta así
+        let out = execute_in(&s(&["sed", "-i.bak", "s/alpha/omega/", "f.txt"]), &dir).unwrap();
         assert!(out.starts_with("-- sed ran as-is:"), "{out}");
         assert!(!out.contains("no results"), "{out}");
         let text = std::fs::read_to_string(dir.join("f.txt")).unwrap();
