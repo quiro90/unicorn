@@ -18,20 +18,18 @@ Los pasos del asistente, o los flags equivalentes, arman un `Plan` que ejecuta `
 
 1. layout `~/.unicorn/{bin,models,tmp}`;
 2. binario;
-3. `config.toml`: la clave `semantic` y las rutas relativas de los modelos; se conservan las claves que el instalador no maneja;
+3. `config.toml`: la clave `semantic` y las rutas relativas de los modelos; se conservan las claves que el instalador no maneja. El motor propuesto es potion: viene preseleccionado en el asistente y es el que instala `--yes` sin `--engine`; Qwen y ninguno se eligen a mano;
 4. PATH de usuario: `HKCU\Environment` en Windows, una línea `# unicorn` en el rc del shell en Unix. `--no-path` lo omite;
 5. modelos;
 6. skill;
 7. MCP;
 8. registro.
 
-**Flags:** `--lang`, `--scope project|user`, `--project`, `--clients`, `--components`, `--engine`, `--rerank`, `--other-mcp yes|no` (no), `--brave`, `--no-path`, `--uninstall`, `--yes` y `--plain`.
+**Flags:** `--lang`, `--scope project|user`, `--project`, `--clients`, `--components`, `--engine`, `--rerank`, `--brave`, `--agents-md`, `--no-path`, `--uninstall`, `--yes` y `--plain`.
 
-**Fuentes** (`sources.go`, `keys.go`): las web gratuitas siempre están activas (no se escribe `web`). El asistente hace solo dos preguntas:
-- **Otros MCP:** con sí, `sources.toml` sin la clave `mcp` (Rust ofrece todos los stdio descubiertos); con no, `[mcp]` vacío. Las entradas `[mcp.x]` con contenido se conservan; si existen, mandan.
-- **Brave** (marcado «experimental» en el asistente, igual que los otros MCP como fuentes): pide la key con entrada oculta (con `--yes`, se toma de `UNICORN_KEY_BRAVE`). La guarda con `go-keyring` (`Set("unicorn", "UNICORN_KEY_BRAVE", key)`) y escribe `[keys] brave = "UNICORN_KEY_BRAVE"`. Si el almacén falla, avisa que se use la variable de entorno y no escribe la key en ningún lado. El registro anota `kind: key` con el id, y la desinstalación borra la entrada.
-- Al final hay un resumen: `web (…) · Brave ✓ · otros MCP: se intentará con …`.
-- La skill filtra `<!-- sources: mcp -->` y reemplaza `{{web_sources}}` (suma `brave` si está activo); no nombra servidores MCP. Queda en ≤25 líneas.
+**Fuentes** (`unicorn_toml.go`, `keys.go`): las web gratuitas siempre están activas. El asistente hace una sola pregunta:
+- **Brave** (marcado «experimental»): pide la key con entrada oculta (con `--yes`, se toma de `UNICORN_KEY_BRAVE`). La guarda con `go-keyring` (`Set("unicorn", "UNICORN_KEY_BRAVE", key)`) y escribe `[web.keys] brave = "UNICORN_KEY_BRAVE"` en `~/.unicorn/unicorn.toml`, conservando el resto del archivo. Sin Brave, el instalador no toca `unicorn.toml`. Si el almacén falla, avisa que se use la variable de entorno y no escribe la key en ningún lado. El registro anota `kind: key` con el id y `kind: config` con `unicorn.toml`; la desinstalación borra los dos.
+- Al final hay un resumen: `web (…) · Brave ✓`.
 - Los tests usan `keyring.MockInit()`, nunca el almacén real.
 
 `UNICORN_HOME` sirve solo para tests. En los tests, `environment` inyecta `home`, `userHome`, `getenv`, `payload`, `path` y `models`, así que no tocan el entorno real ni la red.
@@ -46,10 +44,7 @@ El catálogo está embebido en `installer/models.json`, con revisión fija de Hu
 
 ## Skill
 
-La plantilla es `skills/unicorn/SKILL.md`. Sus líneas dependientes del motor terminan en `<!-- engine: none|potion|qwen|any -->`, y el instalador quita las de los demás motores. Así:
-
-- con `none`, la skill no nombra semantic, hybrid, potion ni qwen;
-- con un motor, solo nombra ese.
+`skills/unicorn/SKILL.md` se instala tal cual (`skill.go`): es el mismo texto que la descripción de la herramienta MCP (Rust lo incluye con `include_str!`). No depende del motor ni de las fuentes. Con `--agents-md` (o la pregunta del asistente, solo con alcance de proyecto), su cuerpo sin frontmatter va al `AGENTS.md` del proyecto bajo `## Unicorn`, entre `<!-- unicorn:start -->` y `<!-- unicorn:end -->`.
 
 ## Clientes
 

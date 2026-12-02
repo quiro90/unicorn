@@ -65,7 +65,7 @@ func TestYesUsesDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if plan.Scope != scopeProject || plan.Project != project || !plan.Skill || !plan.MCP ||
-		plan.Engine != engineNone || plan.Rerank {
+		plan.Engine != enginePotion || plan.Rerank {
 		t.Fatalf("plan inesperado: %+v", plan)
 	}
 	if len(plan.Clients) != 1 || plan.Clients[0].Name != defaultClientName {

@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use unicorn_core::config::{Config, WebConfig};
 use unicorn_core::sources::{
-    Client, MemoryKeyStore, Registry, Source, SourceKind, SourcesConfig, Store, WebSource,
-    register_web, web_presets,
+    Client, MemoryKeyStore, Registry, Source, SourceKind, Store, WebSource, register_web,
+    web_presets,
 };
 use unicorn_core::{Candidate, Origin, Query};
 
@@ -118,9 +119,17 @@ fn store() -> Arc<Store> {
 /// del entorno de quien corre las pruebas.
 const BRAVE_ID: &str = "UNICORN_KEY_TEST_BRAVE";
 
-fn config() -> SourcesConfig {
-    let keys = format!("[keys]\nbrave = \"{BRAVE_ID}\"");
-    SourcesConfig::parse(Some(&keys), None, Some("es-AR".into())).unwrap()
+fn config() -> WebConfig {
+    parse(
+        &format!("[web.keys]\nbrave = \"{BRAVE_ID}\""),
+        Some("es-AR"),
+    )
+}
+
+fn parse(toml: &str, locale: Option<&str>) -> WebConfig {
+    Config::parse(Some(toml), None, locale.map(str::to_owned))
+        .unwrap()
+        .web
 }
 
 fn source(name: &str, server: &Server) -> WebSource {
@@ -353,7 +362,7 @@ fn the_limit_caps_the_candidates() {
     let server = Server::start(&[("/api/v1/crates", "crates.json")]);
     let store = store();
     let client = Client::with_loopback(Arc::clone(&store), true);
-    let config = SourcesConfig::parse(Some("[limits]\ncandidates = 1\n"), None, None).unwrap();
+    let config = parse("[web]\ncandidates = 1\n", None);
     let source = WebSource::preset("crates", &client, store, &config)
         .unwrap()
         .with_base(&server.base);
@@ -425,8 +434,7 @@ fn registration_follows_the_config_and_the_health() {
     assert_eq!(names(&all).len(), 9);
 
     // con `web`, solo lo configurado, sin las desactivadas por la salud
-    let config =
-        SourcesConfig::parse(Some("web = [\"wikipedia\", \"arxiv\"]"), None, None).unwrap();
+    let config = parse("[web]\nsources = [\"wikipedia\", \"arxiv\"]", None);
     let store = store();
     let mut some = Registry::new();
     register_web(&mut some, Arc::clone(&store), &config, &NO_KEYS).unwrap();
@@ -445,11 +453,11 @@ fn registration_follows_the_config_and_the_health() {
     let err = healthy.retrieve(&q, Arc::new(NoLocal)).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "fuente `arxiv` desactivada: prueba (unicorn sources --refresh)"
+        "fuente `arxiv` desactivada por un rato: prueba"
     );
 
     // una fuente desconocida en la config es un error que lista las disponibles
-    let bad = SourcesConfig::parse(Some("web = [\"nope\"]"), None, None).unwrap();
+    let bad = parse("[web]\nsources = [\"nope\"]", None);
     let err = register_web(&mut Registry::new(), self::store(), &bad, &NO_KEYS).unwrap_err();
     assert!(err.to_string().contains("`nope`") && err.to_string().contains("wikipedia"));
 }
@@ -512,8 +520,8 @@ fn brave_only_registers_when_its_key_resolves() {
     assert!(!err.to_string().contains("disponibles: brave"));
     assert!(!err.to_string().contains(", brave"));
 
-    // `[keys]` elige el id; sin él vale el id por defecto
-    let by_default = SourcesConfig::parse(None, None, None).unwrap();
+    // `[web.keys]` elige el id; sin él vale el id por defecto
+    let by_default = WebConfig::default();
     let keys = MemoryKeyStore::default().with("UNICORN_KEY_BRAVE", "k");
     let mut default_id = Registry::new();
     register_web(&mut default_id, store(), &by_default, &keys).unwrap();

@@ -10,7 +10,7 @@ import (
 
 const usage = `unicorn-installer [--lang es|en] [--scope project|user] [--project <ruta>]
                   [--clients <a,b>] [--components skill,mcp]
-                  [--engine qwen|potion|none] [--rerank] [--other-mcp yes|no] [--brave]
+                  [--engine qwen|potion|none] [--rerank] [--brave]
                   [--agents-md] [--no-path] [--yes] [--plain]
                   [--uninstall] | --version`
 
@@ -31,8 +31,7 @@ type options struct {
 	skill, mcp    bool
 	componentsSet bool
 	engine        Engine
-	otherMCP      *bool // otros MCP de los clientes como fuentes (por defecto, no)
-	brave         bool  // activar Brave Search (pide la key)
+	brave         bool // activar Brave Search (pide la key)
 	rerank        bool
 	noPath        bool
 	agentsMD      bool // bloque de unicorn en AGENTS.md del proyecto
@@ -51,7 +50,6 @@ func parseOptions(args []string) (options, error) {
 	clientList := flags.String("clients", "", "")
 	components := flags.String("components", "", "")
 	engine := flags.String("engine", "", "")
-	otherMCP := flags.String("other-mcp", "", "")
 	flags.BoolVar(&opts.rerank, "rerank", false, "")
 	flags.BoolVar(&opts.brave, "brave", false, "")
 	flags.BoolVar(&opts.noPath, "no-path", false, "")
@@ -101,15 +99,6 @@ func parseOptions(args []string) (options, error) {
 	if set["engine"] {
 		if opts.engine, err = parseEngine(*engine); err != nil {
 			return opts, usageError{err.Error()}
-		}
-	}
-	if set["other-mcp"] {
-		switch *otherMCP {
-		case "yes", "no":
-			choice := *otherMCP == "yes"
-			opts.otherMCP = &choice
-		default:
-			return opts, usageError{fmt.Sprintf("valor inválido %q en --other-mcp (yes, no)", *otherMCP)}
 		}
 	}
 	if opts.rerank && opts.engine != "" && opts.engine != engineQwen {

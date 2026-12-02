@@ -69,8 +69,6 @@ pub const HIGH_SCORE: f32 = 0.75;
 pub const MEDIUM_SCORE: f32 = 0.5;
 /// Fragmentos con contenido en `Detail::Auto`.
 pub const AUTO_CONTENT: usize = 3;
-/// Familias de símbolos que se entregan como máximo: más son ruido en la salida.
-pub const MAX_FAMILIES: usize = 2;
 /// Presupuesto por defecto de `search` y `read`, en tokens estimados (`tokens::estimate_tokens`).
 pub const DEFAULT_MAX_TOKENS: usize = 2500;
 /// Presupuesto de salida por defecto en caracteres (`--max-chars`): 2500 tokens × 2.4.
@@ -122,26 +120,12 @@ pub struct Query {
     pub text: String,
     /// Modo explícito; `None` deja que el ruteo de consulta elija la vía.
     pub mode: Option<Mode>,
-    /// Vacío = no se busca en local (solo si se nombran fuentes `web` o `mcp`).
+    /// Vacío = no se busca en local (solo si se nombran fuentes `web`).
     pub paths: Vec<PathBuf>,
     /// Fuentes web nombradas (`--web`); con alguna, solo se busca en lo nombrado.
     pub web: Vec<String>,
-    /// Servidores MCP nombrados (`--mcp`).
-    pub mcp: Vec<String>,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
-    /// `--kind`: solo fragmentos de esos grupos de tipo.
-    pub kind: crate::scope::Kinds,
-    /// `--must`: términos que todo fragmento entregado tiene que contener.
-    pub must: crate::scope::Terms,
-    /// `--not`: términos que descartan el fragmento que los contiene.
-    pub not: crate::scope::Terms,
-    /// `--prefer`: rutas cuyos candidatos suben (`PREFER_BOOST`), sin quitar los demás.
-    #[serde(skip)]
-    pub prefer: crate::walk::Prefer,
-    /// `--near PATH[:LINE]`: el lugar que mira quien busca (siembra el grafo).
-    #[serde(skip)]
-    pub near: Option<crate::near::Near>,
     /// Plazo de la búsqueda de contenido (`--timeout`): al vencerse, lo leído y `partial`.
     #[serde(skip)]
     pub deadline: Option<std::time::Instant>,
@@ -154,8 +138,8 @@ pub struct Query {
     pub use_index: bool,
     /// Directorio del índice en lugar del `.unicorn/` del proyecto.
     pub index_dir: Option<PathBuf>,
-    /// Resultados de la lista ordenada que se saltan (explícitos más memoria).
-    pub offset: usize,
+    /// Bono de proximidad (términos juntos en el código); `false` para medirlo aparte.
+    pub proximity: bool,
 }
 
 impl Query {
@@ -165,14 +149,8 @@ impl Query {
             mode: None,
             paths: vec![PathBuf::from(".")],
             web: vec![],
-            mcp: vec![],
             include: vec![],
             exclude: vec![],
-            kind: crate::scope::Kinds::default(),
-            must: crate::scope::Terms::default(),
-            not: crate::scope::Terms::default(),
-            prefer: crate::walk::Prefer::default(),
-            near: None,
             deadline: None,
             context: None,
             expansion: QueryExpansion::default(),
@@ -180,12 +158,12 @@ impl Query {
             limits: Limits::default(),
             use_index: true,
             index_dir: None,
-            offset: 0,
+            proximity: true,
         }
     }
 }
 
-/// Referencia canónica a un resultado: `path:a-b`, `web:<url normalizada>` o `mcp:<server>:<id>`.
+/// Referencia canónica a un resultado: `path:a-b` o `web:<url normalizada>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct Ref(String);
 
@@ -216,13 +194,6 @@ pub enum Origin {
         source: String,
         url: String,
     },
-    Mcp {
-        /// Nombre del servidor MCP.
-        server: String,
-        id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        url: Option<String>,
-    },
 }
 
 impl Origin {
@@ -238,7 +209,6 @@ impl Origin {
         match self {
             Origin::Local { path, .. } => path,
             Origin::Web { url, .. } => url,
-            Origin::Mcp { id, .. } => id,
         }
     }
 
@@ -262,7 +232,6 @@ impl Origin {
         Ref(match self {
             Origin::Local { path, lines } => format!("{path}:{}-{}", lines[0], lines[1]),
             Origin::Web { url, .. } => format!("web:{}", normalize_url(url)),
-            Origin::Mcp { server, id, .. } => format!("mcp:{server}:{id}"),
         })
     }
 }
@@ -379,29 +348,10 @@ pub struct Ranked {
     /// Por cada término de `Retrieved::terms`: aparece en el fragmento.
     #[serde(skip)]
     pub present: Vec<bool>,
-    /// Entra solo por su familia (su score no llega a `min_score`): se entrega como ref, sin contenido.
-    #[serde(skip)]
-    pub via_family: bool,
     /// Parte de `score` que viene de ser la definición de lo buscado: el corte por salto de
     /// score se mide sin ella, así una definición arriba no deja afuera al resto.
     #[serde(skip)]
     pub boost: f32,
-}
-
-/// Símbolos relacionados por la raíz de su nombre (`LocationShare` -> Start/Update/Get/Stop).
-#[derive(Debug, Clone, Serialize)]
-pub struct Family {
-    pub root: String,
-    pub members: Vec<FamilyMember>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FamilyMember {
-    /// Verbo del nombre (`Start`) o, sin verbo, el nombre entero.
-    pub label: String,
-    /// Archivo y primera línea (1-based) del candidato del miembro.
-    pub path: String,
-    pub line: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -420,10 +370,8 @@ pub struct Retrieved {
     pub token_cap: Option<usize>,
     /// Fragmentos con contenido impuestos por la vía (el resto, solo refs); `None` = `detail`.
     pub content_cap: Option<usize>,
-    /// Familias de símbolos entre los candidatos (las más relevantes primero).
-    pub families: Vec<Family>,
     pub warnings: Vec<String>,
-    /// Archivos nuevos o modificados desde el último `unicorn index` (se leyeron en directo).
+    /// Archivos nuevos o modificados desde el último `unicorn admin index` (se leyeron en directo).
     pub stale: usize,
     /// Estado de cada fuente consultada; vacío si solo se buscó en local.
     pub sources: Vec<SourceStatus>,
@@ -431,6 +379,10 @@ pub struct Retrieved {
     pub filters: Option<Filters>,
     /// Se venció el plazo (`--timeout`) antes de leer todo.
     pub partial: bool,
+    /// Fragmentos `(ruta, desde, hasta)` con similitud semántica alta con la consulta (vacío sin
+    /// motor semántico). Cuentan como relación aunque no compartan palabras.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub similar: Vec<(String, u32, u32)>,
 }
 
 /// Lo que se aplicó de los filtros pedidos: patrones normalizados (relativos a la raíz),
@@ -445,19 +397,6 @@ pub struct Filters {
     pub excluded_dirs: usize,
     /// Patrones tal como se escribieron que no coincidieron con ningún archivo ni directorio.
     pub unmatched: Vec<String>,
-    /// `--kind` (`fn`, `const`…).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub kind: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub must: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub not: Vec<String>,
-    /// `--prefer`, normalizado (solo reordena).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub prefer: Vec<String>,
-    /// `--near` como se pidió; sus términos van en `expanded`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub near: Option<String>,
 }
 
 impl Filters {
@@ -645,24 +584,6 @@ pub struct SchemaMember {
     pub symbol: String,
 }
 
-/// Familia entregada: sus miembros presentes entre los fragmentos.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct FamilyLine {
-    pub root: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub directory: Option<String>,
-    pub members: Vec<FamilyRef>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct FamilyRef {
-    pub label: String,
-    /// 1-based: fragmento entregado de este miembro.
-    pub fragment: usize,
-    /// El fragmento lleva contenido (si no, es solo una ref).
-    pub content: bool,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct Response {
     pub schema_version: u32,
@@ -690,8 +611,6 @@ pub struct Response {
     pub suggestions: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub expanded: Vec<String>,
-    /// Familias con al menos dos miembros entregados (máx. `MAX_FAMILIES`).
-    pub families: Vec<FamilyLine>,
     pub warnings: Vec<String>,
     /// Fuentes consultadas (vacío si solo se buscó en local).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -702,9 +621,6 @@ pub struct Response {
     /// Filtros aplicados; ausente si no se pidió ninguno.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filters: Option<Filters>,
-    /// Resultados saltados de la lista ordenada (`--offset` o memoria de la misma búsqueda).
-    #[serde(skip_serializing_if = "is_zero")]
-    pub offset: usize,
     /// Cabecera completa en compact (`--detail full`); si no, solo lo que sirve para decidir.
     #[serde(skip)]
     pub verbose: bool,
@@ -718,7 +634,7 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
-/// Con más archivos obsoletos que estos, `search` avisa de que conviene `unicorn index`.
+/// Con más archivos obsoletos que estos, `search` avisa de que conviene `unicorn admin index`.
 pub const STALE_WARN_THRESHOLD: usize = 50;
 
 #[cfg(test)]
@@ -731,17 +647,11 @@ mod tests {
             source: "wiki".into(),
             url: "HTTPS://Example.com/a/b/?q=1#top".into(),
         };
-        let mcp = Origin::Mcp {
-            server: "jira".into(),
-            id: "T-1".into(),
-            url: None,
-        };
         assert_eq!(
             Origin::local("src/a.rs", 3, 9).reference().as_str(),
             "src/a.rs:3-9"
         );
         assert_eq!(web.reference().as_str(), "web:https://example.com/a/b/?q=1");
-        assert_eq!(mcp.reference().as_str(), "mcp:jira:T-1");
     }
 
     #[test]
@@ -765,16 +675,6 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({"origin": "local", "path": "a.rs", "lines": [1, 2]})
-        );
-        let mcp = Origin::Mcp {
-            server: "jira".into(),
-            id: "T-1".into(),
-            url: None,
-        };
-        let json = serde_json::to_value(mcp).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({"origin": "mcp", "server": "jira", "id": "T-1"})
         );
     }
 }

@@ -1,7 +1,7 @@
 //! Keys de API (Brave Search, tokens de servidores MCP) en el almacén seguro del sistema.
 //!
 //! Una key se referencia por su id (`UNICORN_KEY_BRAVE`) y nunca se escribe en un archivo:
-//! ni en `sources.toml`, ni en `sources.db`, ni en la salida. El instalador (Go, con
+//! ni en `unicorn.toml`, ni en `sources.db`, ni en la salida. El instalador (Go, con
 //! `github.com/zalando/go-keyring`) las guarda con `Set("unicorn", <id>, <key>)` y
 //! [`OsKeyStore`] las lee con exactamente el mismo nombre:
 //!

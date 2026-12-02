@@ -12,7 +12,7 @@ mod github;
 mod hackernews;
 mod npm;
 mod pypi;
-mod reader;
+pub(crate) mod reader;
 mod stackoverflow;
 mod util;
 mod wikipedia;
@@ -26,9 +26,10 @@ pub use reader::WebReader;
 
 use super::net::NetError;
 use super::{
-    Client, KeyStore, Policy, Registry, Source, SourceClient, SourceKind, SourcesConfig, Store,
-    TIMEOUT_GRACE, resolve_key,
+    Client, KeyStore, Policy, Registry, Source, SourceClient, SourceKind, Store, TIMEOUT_GRACE,
+    resolve_key,
 };
+use crate::config::WebConfig;
 use crate::{Candidate, Origin, Query};
 
 /// Todas las fuentes preseteadas, en el orden en que se registran.
@@ -134,7 +135,7 @@ impl Request {
 pub(super) struct Auth {
     /// Cabecera con la que viaja la key.
     pub header: &'static str,
-    /// Id de la key por defecto (`[keys]` de `sources.toml` lo cambia).
+    /// Id de la key por defecto (`[web.keys]` de `unicorn.toml` lo cambia).
     pub key_id: &'static str,
 }
 
@@ -176,7 +177,7 @@ impl WebSource {
         name: &str,
         client: &Client,
         store: Arc<Store>,
-        config: &SourcesConfig,
+        config: &WebConfig,
     ) -> Result<Self> {
         let Some(spec) = SPECS.iter().find(|s| s.name == name) else {
             let names: Vec<_> = SPECS.iter().map(|s| s.name).collect();
@@ -289,11 +290,11 @@ impl Source for WebSource {
 pub fn register(
     registry: &mut Registry,
     store: Arc<Store>,
-    config: &SourcesConfig,
+    config: &WebConfig,
     keys: &dyn KeyStore,
 ) -> Result<()> {
     let client = Client::new(Arc::clone(&store));
-    let names: Vec<&str> = match &config.web {
+    let names: Vec<&str> = match &config.sources {
         Some(names) => names.iter().map(String::as_str).collect(),
         None => SPECS.iter().map(|s| s.name).collect(),
     };

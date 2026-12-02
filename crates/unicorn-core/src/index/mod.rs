@@ -98,7 +98,7 @@ pub fn state_dir(q: &Query) -> anyhow::Result<PathBuf> {
 }
 
 /// Variable (oculta, para pruebas) que redirige la carpeta de usuario de Unicorn:
-/// su estado temporal y su `sources.toml`.
+/// su estado temporal y su `unicorn.toml`.
 pub const HOME_ENV: &str = "UNICORN_HOME";
 
 /// Carpeta de usuario de Unicorn si se redirigió con [`HOME_ENV`].

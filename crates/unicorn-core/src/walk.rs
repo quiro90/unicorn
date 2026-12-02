@@ -62,13 +62,6 @@ fn display_path(path: &Path, cwd: Option<&Path>) -> String {
     abs.to_string_lossy().replace('\\', "/")
 }
 
-/// Ruta de salida de `path` respecto al directorio actual: la misma que dan los resultados de
-/// la búsqueda.
-pub(crate) fn display_in_cwd(path: &Path) -> String {
-    let cwd = std::env::current_dir().ok().map(|c| normalize(&c));
-    display_path(path, cwd.as_deref())
-}
-
 fn is_excluded_dir(name: &str) -> bool {
     name == ".git" || name == ".unicorn"
 }
@@ -577,11 +570,6 @@ pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
             excluded_files: stats.files.into_inner(),
             excluded_dirs: stats.dirs.into_inner(),
             unmatched,
-            kind: vec![],
-            must: vec![],
-            not: vec![],
-            prefer: vec![],
-            near: None,
         }),
     })
 }

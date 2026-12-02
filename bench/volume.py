@@ -116,9 +116,21 @@ def in_range(path, a, b, evidence):
 
 def rank(out, evidence):
     """Posición (1…) del primer resultado `[n] path:a-b` que contiene la evidencia, por su
-    rango o por una línea numerada suya; 0 si ninguno."""
-    n, path = 0, None
+    rango o por una línea numerada suya; 0 si ninguno. En la salida de 2 niveles (v0.2.1),
+    cada línea `path:línea:texto` del nivel 2 (`-- more:`, o `-- low relevance:` en la salida
+    por etapas) cuenta como el resultado siguiente."""
+    n, path, level2 = 0, None, False
     for line in out.splitlines():
+        if line.startswith("-- more") or line.startswith("-- low relevance"):
+            level2, path = True, None
+            continue
+        if level2:
+            m2 = re.match(r"(.+?):(\d+):", line)
+            if m2:
+                n += 1
+                if in_range(m2.group(1), int(m2.group(2)), int(m2.group(2)), evidence):
+                    return n
+            continue
         h = re.match(r"\[(\d+)\] (\S+?):(\d+)(?:-(\d+))?", line)
         if h:
             n, path = int(h.group(1)), h.group(2)
@@ -126,7 +138,7 @@ def rank(out, evidence):
             if in_range(path, a, int(h.group(4) or a), evidence):
                 return n
             continue
-        m = re.match(r"(\d+)(?::? |:?$)", line)
+        m = re.match(r"(\d+)(?:[:-]|: |:?$)", line)
         if m and path and in_range(path, int(m.group(1)), int(m.group(1)), evidence):
             return n
     return 0
@@ -145,19 +157,85 @@ def load_suite(suite):
     corpus = BENCH / s["corpus"]
     if not corpus.exists():
         sys.exit(f"falta el corpus {corpus}: {s.get('prepare', '')}")
-    return (questions, {q: v["unicorn"] for q, v in questions.items()},
-            {q: v["grep"] for q, v in questions.items()}, corpus,
+    if BLIND:
+        unicorn = {q: [blind_args(v["blind"], BLIND)] for q, v in questions.items()}
+        grep = {q: [{"rg": v["blind"]["rg"]}] for q, v in questions.items()}
+    else:
+        unicorn = {q: v["unicorn"] for q, v in questions.items()}
+        grep = {q: v["grep"] for q, v in questions.items()}
+    return (questions, unicorn, grep, corpus,
             BENCH / "work" / "index" / f"suite-{s['commit'][:12]}")
+
+
+BLIND = None
+FAMILIAR = False
+
+
+def blind_args(b, form):
+    """Consulta sin sesgo (`blind` del suite) en la forma pedida."""
+    return {"search": ["search", b["words"]], "rg": ["rg", *b["rg"]],
+            "rg-words": ["rg", *b["rg"], "--words", b["words"]],
+            "words": ["rg", "--words", b["words"]]}[form]
+
+
+def familiar(args):
+    """Consulta vieja (`search "palabras" --regex P --path X --include G --exclude G --kind K`)
+    en la superficie de v0.2.1: `rg P X -g G -g !G --words "palabras"`; sin regex, solo
+    `--words`. `--kind` no tiene equivalente y se descarta. Lo demás queda igual."""
+    if not args or args[0] != "search":
+        return args
+    words, regex, paths, globs = [], [], [], []
+    rest = iter(args[1:])
+    for a in rest:
+        if a == "--regex":
+            regex.append(next(rest))
+        elif a == "--path":
+            paths.append(next(rest))
+        elif a == "--include":
+            globs.append(next(rest))
+        elif a == "--exclude":
+            globs.append("!" + next(rest))
+        elif a in ("--kind", "--mode", "--detail", "--max-chars", "--must", "--not", "--prefer", "--near"):
+            next(rest)
+        elif a.startswith("-"):
+            continue
+        else:
+            words.append(a)
+    out = ["rg", "-n"]
+    for p in regex:
+        out += ["-e", p]
+    out += paths
+    for g in globs:
+        out += ["-g", g]
+    if words:
+        out += ["--words", " ".join(words)]
+    return out
+
+
+def grep_rank(out, evidence):
+    """Posición (1…) del archivo, en orden de aparición, cuya línea cae en la evidencia; 0 si ninguno."""
+    files = []
+    for line in out.splitlines():
+        m = re.match(r"(.+?)[:-](\d+)[:-]", line)
+        if not m:
+            continue
+        if m.group(1) not in files:
+            files.append(m.group(1))
+        if in_range(m.group(1), int(m.group(2)), int(m.group(2)), evidence):
+            return files.index(m.group(1)) + 1
+    return 0
 
 
 def measure(unicorn, out_csv, suite=None):
     questions, queries, _, corpus, index_dir = load_suite(suite)
     env = dict(os.environ, UNICORN_INDEX_DIR=str(index_dir))
     if not index_dir.exists():
-        subprocess.run([unicorn, "index"], cwd=corpus, env=env, check=True, capture_output=True)
+        subprocess.run([unicorn, "admin", "index"], cwd=corpus, env=env, check=True, capture_output=True)
     rows = []
     for qid, calls in queries.items():
         for args in calls:
+            if FAMILIAR:
+                args = familiar(args)
             env["UNICORN_SESSION"] = uuid.uuid4().hex
             r = subprocess.run([unicorn, *args], cwd=corpus, env=env, capture_output=True,
                                text=True, encoding="utf-8", errors="replace")
@@ -285,7 +363,10 @@ def measure_grep(out_csv, suite=None):
     rows = []
     for qid, calls in queries.items():
         for call in calls:
-            args, mode = rg_args(call, corpus)
+            if "rg" in call:
+                args, mode = [a.replace("crates/", "crates") for a in call["rg"]], "content"
+            else:
+                args, mode = rg_args(call, corpus)
             r = subprocess.run([*cmd, *args], cwd=corpus, env=env, capture_output=True,
                                text=True, encoding="utf-8", errors="replace")
             lines = [re.sub(r"^(?:\./)?", "", re.sub(r"^[^:]*", lambda m: m.group(0).replace("\\", "/"), l))
@@ -294,8 +375,10 @@ def measure_grep(out_csv, suite=None):
             lines = lines[offset:offset + int(call.get("head_limit") or HEAD_LIMIT)]
             out = "\n".join(lines) + ("\n" if lines else "")
             ok = grep_located(out, questions[qid].get("evidence", []))
+            k = grep_rank(out, questions[qid].get("evidence", []))
             rows.append({"question": qid, "args": json.dumps(call, ensure_ascii=False), "rc": r.returncode,
-                         "mode": mode, "chars": len(out), "lines": len(lines), "located": int(ok)})
+                         "mode": mode, "chars": len(out), "lines": len(lines), "located": int(ok),
+                         "rank": k, "first_hit": int(1 <= k <= FIRST)})
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     with out_csv.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -309,6 +392,7 @@ def measure_grep(out_csv, suite=None):
           f"total {sum(r['chars'] for r in rows)} · evidencia {sum(r['located'] for r in scored)}/{len(scored)} "
           f"(sin no-evidence) · por pregunta: "
           + " ".join(f"{q}:{sum(v)}/{len(v)}" for q, v in sorted(by_q.items())))
+    print(f"primer acierto (archivo top {FIRST}): {sum(r['first_hit'] for r in scored)}/{len(scored)}")
     print(f"-> {out_csv}")
 
 
@@ -318,9 +402,16 @@ def main():
     ap.add_argument("--extract-grep", action="store_true", help="fija los Grep nativos desde bench/work/")
     ap.add_argument("--grep", action="store_true", help="mide los Grep nativos con rg")
     ap.add_argument("--suite", help="otro corpus con sus preguntas y consultas (JSON)")
+    ap.add_argument("--blind", choices=["search", "rg", "rg-words", "words"],
+                    help="usa las consultas sin sesgo del suite (`blind`) en esa forma")
+    ap.add_argument("--familiar", action="store_true",
+                    help="traduce las consultas `search` viejas a `rg … --words` (v0.2.1)")
     ap.add_argument("--unicorn", help="binario de unicorn (por defecto el del PATH)")
     ap.add_argument("--out", help="CSV de salida")
     a = ap.parse_args()
+    global BLIND, FAMILIAR
+    BLIND = a.blind
+    FAMILIAR = a.familiar
     if a.extract:
         extract()
         return

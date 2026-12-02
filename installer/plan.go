@@ -38,10 +38,6 @@ type Plan struct {
 	MCP    bool
 	Engine Engine
 	Rerank bool // solo con engineQwen
-	// OtherMCP usa los servidores MCP de los clientes como fuente (sources.toml
-	// sin `mcp`); FoundMCP son los detectados, solo para el resumen.
-	OtherMCP bool
-	FoundMCP []string
 	// Brave activa Brave Search; BraveKey es su API key, que solo va al almacén
 	// seguro del sistema.
 	Brave    bool
@@ -123,20 +119,11 @@ type sensitive string
 func (sensitive) String() string   { return "***" }
 func (sensitive) GoString() string { return `"***"` }
 
-// sourcesSummary resume las fuentes activas en una línea.
+// sourcesSummary resume las fuentes web activas en una línea.
 func (plan Plan) sourcesSummary() string {
-	text := plan.Lang.text
-	parts := []string{fmt.Sprintf("web (%s)", strings.Join(freeWebSources, ", "))}
+	summary := fmt.Sprintf("web (%s)", strings.Join(freeWebSources, ", "))
 	if plan.Brave {
-		parts = append(parts, "Brave ✓")
+		summary += " · Brave ✓"
 	}
-	switch {
-	case !plan.OtherMCP:
-		parts = append(parts, text("otros MCP: desactivado", "other MCP: off"))
-	case len(plan.FoundMCP) == 0:
-		parts = append(parts, text("otros MCP: ninguno detectado", "other MCP: none found"))
-	default:
-		parts = append(parts, text("otros MCP: se intentará con ", "other MCP: will try ")+strings.Join(plan.FoundMCP, ", "))
-	}
-	return strings.Join(parts, " · ")
+	return summary
 }

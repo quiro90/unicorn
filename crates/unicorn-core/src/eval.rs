@@ -25,8 +25,12 @@ pub struct EvalFile {
 pub struct EvalQuery {
     pub id: String,
     pub query: String,
+    /// Solo estos archivos o carpetas (sintaxis de `.gitignore`).
     #[serde(default)]
-    pub args: Vec<String>,
+    pub include: Vec<String>,
+    /// Fuera estos archivos o carpetas.
+    #[serde(default)]
+    pub exclude: Vec<String>,
     pub relevant: Vec<Relevant>,
 }
 
@@ -379,7 +383,6 @@ mod tests {
             score: 0.5,
             relevance: Relevance::Medium,
             present: vec![],
-            via_family: false,
             boost: 0.0,
         }
     }

@@ -1,0 +1,523 @@
+//! `unicorn <comando conocido> … [--words "…"] [--weight "…"]`: reconoce el comando, ejecuta
+//! la herramienta real (o el respaldo interno), lee su salida, la ordena por relevancia y la
+//! devuelve en 2 niveles.
+//!
+//! Piezas separadas: [`tool`] (lista blanca y palabras reservadas), [`exec`] y [`real`]
+//! (ejecución sin shell), [`builtin`] (respaldo), [`found`] (salida normalizada), [`analyze`]
+//! (ranking), [`page`] (render) y [`strikes`].
+mod analyze;
+pub(crate) use analyze::is_code;
+mod args;
+mod builtin;
+mod exec;
+// extracción de párrafos: solo la usa el lector web
+#[cfg(feature = "web")]
+mod extract;
+mod found;
+mod glob;
+mod page;
+mod real;
+mod split;
+mod strikes;
+#[cfg(test)]
+mod tests_tools;
+mod tool;
+pub mod web;
+mod words;
+
+use std::path::Path;
+
+use anyhow::Result;
+
+use self::args::Arg;
+use self::found::{Content, Found, Output};
+use self::strikes::Status;
+use self::tool::{Family, Tool};
+use crate::config::Config;
+use crate::model::{Mode, Query};
+
+pub use split::split_command;
+pub use tool::reserved;
+
+/// Cómo se usa Unicorn: lo mismo en la skill, la descripción del MCP y el bloque de `AGENTS.md`.
+/// La skill del repositorio (`skills/unicorn/SKILL.md`): la misma que instala el instalador.
+const SKILL: &str = include_str!("../../../../skills/unicorn/SKILL.md");
+
+/// Texto para la IA (descripción del MCP y ayuda): la skill sin su frontmatter.
+pub fn guide() -> &'static str {
+    SKILL
+        .strip_prefix("---")
+        .and_then(|rest| {
+            rest.split_once(
+                "
+---",
+            )
+        })
+        .map_or(SKILL, |(_, body)| body.trim_start_matches('-').trim_start())
+}
+
+/// Comandos que se aceptan, como los nombra la guía.
+pub const COMMANDS: &[&str] = &[
+    "rg",
+    "grep",
+    "find",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "sed",
+    "Select-String",
+    "Get-ChildItem",
+    "Get-Content",
+    "web",
+    "curl",
+    "Invoke-WebRequest",
+];
+
+/// Ejecuta la línea de comando ya separada en argumentos (sin `unicorn`) en la carpeta actual.
+pub fn execute(argv: &[String]) -> Result<String> {
+    let cwd = std::env::current_dir()?;
+    execute_in(argv, &cwd)
+}
+
+/// Como [`execute`], en `cwd`.
+pub fn execute_in(argv: &[String], cwd: &Path) -> Result<String> {
+    let Some(first) = argv.first() else {
+        return Ok(unsupported(""));
+    };
+    let Some(tool) = Tool::recognize(first) else {
+        return Ok(unsupported(first));
+    };
+    let (rest, words, weight) = tool::reserved(&argv[1..]);
+    let config = Config::load(cwd)?;
+    match tool.family() {
+        Family::Web | Family::Fetch => web::execute(tool, &rest, &words, &weight, cwd, &config),
+        _ => local(tool, &rest, &words, &weight, cwd, &config),
+    }
+}
+
+fn unsupported(cmd: &str) -> String {
+    format!(
+        "-- error: `{cmd}` is not supported; use one of: {}\n",
+        COMMANDS.join(", ")
+    )
+}
+
+/// Patrones que escribió la IA (para saber qué busca).
+fn patterns(tool: Tool, parsed: &[Arg]) -> Vec<String> {
+    let own = |v: Vec<&str>| v.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    match tool {
+        Tool::Rg | Tool::Grep => {
+            let e = args::values(parsed, &["-e", "--regexp"]);
+            if e.is_empty() {
+                own(args::positionals(parsed).into_iter().take(1).collect())
+            } else {
+                own(e)
+            }
+        }
+        Tool::SelectString => {
+            let p = args::values_ci(parsed, &["-pattern"]);
+            if p.is_empty() {
+                own(args::positionals(parsed).into_iter().take(1).collect())
+            } else {
+                own(p)
+            }
+        }
+        Tool::Find => own(args::values(
+            parsed,
+            &["-name", "-iname", "-path", "-ipath"],
+        )),
+        Tool::GetChildItem => own(args::values_ci(parsed, &["-filter", "-include"])),
+        _ => vec![],
+    }
+}
+
+/// Palabras que entran al patrón armado: las de 3 letras o más y las que llevan números (`k1`).
+fn pattern_term(w: &str) -> bool {
+    w.chars().count() >= 3 || w.chars().any(|c| c.is_ascii_digit())
+}
+
+/// `unicorn rg --words "page bytes"`: la búsqueda no trae patrón, así que se arma uno con las
+/// palabras y sus sinónimos (`-i -e page -e bytes -e size…`). `None` si ya hay patrón o no
+/// es una búsqueda.
+fn words_search(tool: Tool, argv: &[String], words: &[String], cwd: &Path) -> Option<Vec<String>> {
+    if !matches!(tool, Tool::Rg | Tool::Grep | Tool::SelectString) || words.is_empty() {
+        return None;
+    }
+    let parsed = tool.scan(argv);
+    let has_pattern = match tool {
+        Tool::SelectString => !args::values_ci(&parsed, &["-pattern"]).is_empty(),
+        _ => !args::values(&parsed, &["-e", "--regexp", "-f", "--file"]).is_empty(),
+    };
+    // sin `-e`, el primer posicional es el patrón, salvo que sea una ruta que existe
+    // (`unicorn rg --words "…" src/`)
+    let first_is_pattern = args::positionals(&parsed)
+        .first()
+        .is_some_and(|p| !cwd.join(p).exists());
+    if has_pattern || first_is_pattern {
+        return None;
+    }
+    // las palabras enteras, como las escribió la IA: `llama_decode` no se parte en `llama` y
+    // `decode` (en un repo grande traerían cientos de miles de líneas). Lo que no es letra,
+    // dígito ni `_` pasa a `.` (`n-gpu-layers`, `tokenizer.ggml.model`), así el patrón sirve
+    // igual en rg, grep y Select-String sin escapes.
+    let mut base: Vec<String> = vec![];
+    for w in words.iter().flat_map(|w| w.split([' ', ','])) {
+        let w: String = words::fold(w)
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        let w = w.trim_matches('.').to_owned();
+        if pattern_term(&w) && !crate::tokenize::is_stopword(&w) && !base.contains(&w) {
+            base.push(w);
+        }
+    }
+    if base.is_empty() {
+        return None;
+    }
+    let mut terms = base.clone();
+    for t in crate::expand::Synonyms::new(&base, true).terms() {
+        let t = words::fold(&t.text);
+        if pattern_term(&t) && t.chars().all(char::is_alphanumeric) && !terms.contains(&t) {
+            terms.push(t);
+        }
+    }
+    let mut out: Vec<String> = vec![];
+    match tool {
+        Tool::SelectString => {
+            out.extend(["-Pattern".to_owned(), terms.join(",")]);
+            out.extend(argv.iter().cloned());
+            let has_path = !args::values_ci(&parsed, &["-path", "-literalpath"]).is_empty()
+                || !args::positionals(&parsed).is_empty();
+            if !has_path {
+                out.extend(["-Path".to_owned(), ".".to_owned()]);
+            }
+        }
+        _ => {
+            if tool == Tool::Grep {
+                out.push("-r".to_owned());
+            }
+            out.push("-i".to_owned());
+            for t in &terms {
+                out.extend(["-e".to_owned(), t.clone()]);
+            }
+            out.extend(argv.iter().cloned());
+            if tool == Tool::Grep && args::positionals(&parsed).is_empty() {
+                out.push(".".to_owned());
+            }
+        }
+    }
+    Some(out)
+}
+
+fn local(
+    tool: Tool,
+    argv: &[String],
+    words: &[String],
+    weight: &[String],
+    cwd: &Path,
+    config: &Config,
+) -> Result<String> {
+    // `--words` sin patrón: el patrón se arma con las palabras y sus sinónimos
+    let built;
+    let typed = tool.scan(argv);
+    let argv = match words_search(tool, argv, words, cwd) {
+        Some(v) => {
+            built = v;
+            &built[..]
+        }
+        None => argv,
+    };
+    let parsed = tool.scan(argv);
+    if let Some(reason) = tool::refusal(tool, &parsed) {
+        return Ok(format!("-- error ({}): {reason}\n", tool.name()));
+    }
+    // no es una lectura: la herramienta real tal cual, sin ranking ni strike
+    if tool::is_direct(tool, &parsed) {
+        return Ok(match real::direct(tool.name(), argv, cwd, &config.run) {
+            Ok(ran) => page::direct(tool.name(), &ran, &config.output),
+            Err(e) => format!("-- error ({}): {e:#}\n", tool.name()),
+        });
+    }
+    // la intención sale de lo que escribió la IA, no de los sinónimos que sumó Unicorn
+    let mut intent = analyze::Intent::new(&patterns(tool, &typed), words, weight);
+    // el motor semántico busca candidatos altos hasta llenar la etapa alta
+    intent.fill = config.output.max_candidates;
+    let shortcut = if tool.family() == Family::Read {
+        shortcut(tool, &parsed, cwd)?
+    } else {
+        None
+    };
+    let out = match shortcut {
+        Some(out) => out,
+        None => match real::run(tool, argv, cwd, &config.run) {
+            Ok(out) => out,
+            Err(e) => {
+                let out = Output::new(Found::Files(vec![]), tool.name());
+                strikes::record(cwd, Status::Error, &config.strikes);
+                return Ok(page::error(&out, &format!("{e:#}")));
+            }
+        },
+    };
+    if let Some(message) = out.error.clone().filter(|_| out.found.is_empty()) {
+        strikes::record(cwd, Status::Error, &config.strikes);
+        return Ok(page::error(&out, &message));
+    }
+    let limits = &config.output;
+    let max_lines = config.run.max_lines;
+    Ok(match &out.found {
+        Found::Lines(hits) => {
+            let ranked = analyze::rank_lines(hits, &intent, cwd);
+            let best = ranked
+                .units
+                .iter()
+                .take(3)
+                .map(|u| u.coverage)
+                .fold(0.0f32, f32::max);
+            let status = if out.found.is_empty() {
+                Status::Empty
+            } else if intent.has_ranking_words()
+                && (ranked.nothing_related || (!intent.words.is_empty() && best < 0.5))
+            {
+                Status::Weak
+            } else {
+                Status::Ok
+            };
+            let tally = strikes::record(cwd, status, &config.strikes);
+            let names = if status == Status::Weak {
+                crate::suggest::suggestions(&intent.words, &intent.pattern, &ranked.ranked)
+            } else {
+                vec![]
+            };
+            page::lines(
+                &out, hits, &ranked, &intent, limits, max_lines, &tally, &names,
+            )
+        }
+        Found::Files(files) => {
+            let (items, omitted, status) = rank_files(&out, files, &intent);
+            let tally = strikes::record(cwd, status, &config.strikes);
+            let head = format!(
+                "-- {} ({}):",
+                plural(files.len(), "file", "files"),
+                out.engine
+            );
+            let omitted = page::omitted_line(omitted, ("file", "files"), &intent);
+            page::paths(&out, &head, &items, omitted, limits, max_lines, &tally)
+        }
+        Found::Counts(counts) => {
+            let paths: Vec<String> = counts.iter().map(|(p, _)| p.clone()).collect();
+            let (order, omitted, status) = rank_files(&out, &paths, &intent);
+            let by_path: std::collections::HashMap<&str, u64> =
+                counts.iter().map(|(p, n)| (p.as_str(), *n)).collect();
+            let items: Vec<String> = order
+                .iter()
+                .map(|p| format!("{p}:{}", by_path.get(p.as_str()).copied().unwrap_or(0)))
+                .collect();
+            let tally = strikes::record(cwd, status, &config.strikes);
+            // el total sumado, aunque la lista se corte
+            let total: u64 = counts.iter().map(|(_, n)| n).sum();
+            let head = format!(
+                "-- {total} {} in {} ({}):",
+                if total == 1 { "match" } else { "matches" },
+                plural(counts.len(), "file", "files"),
+                out.engine
+            );
+            let omitted = page::omitted_line(omitted, ("file", "files"), &intent);
+            page::paths(&out, &head, &items, omitted, limits, max_lines, &tally)
+        }
+        Found::Content(c) if intent.words.is_empty() => page::content_plain(&out, c, limits),
+        Found::Content(c) => {
+            let parts = analyze::rank_content(c, &intent, cwd);
+            let unrelated = parts.iter().filter(|(_, r)| !r).count();
+            let nothing_related = !parts.is_empty() && unrelated == parts.len();
+            // misma regla que con archivos: desde 2 sin relación se omiten (si queda alguna)
+            let omit = !nothing_related && unrelated >= analyze::OMIT_FROM;
+            let kept: Vec<_> = parts
+                .into_iter()
+                .filter(|(_, r)| !omit || *r)
+                .map(|(p, _)| p)
+                .collect();
+            let best = kept
+                .iter()
+                .take(3)
+                .map(|r| intent.coverage(r.candidate.origin.path(), &r.candidate.content))
+                .fold(0.0f32, f32::max);
+            let status = if kept.is_empty() || nothing_related || best < 0.5 {
+                Status::Weak
+            } else {
+                Status::Ok
+            };
+            let tally = strikes::record(cwd, status, &config.strikes);
+            if kept.is_empty() || nothing_related {
+                // nada responde: el contenido tal cual, con la señal de que no respondió
+                let path = c.path.as_deref().unwrap_or("-");
+                let mut s = format!("-- no part of {path} answers --words; content as is:\n");
+                s.push_str(&page::content_plain(&out, c, limits));
+                let mut foot = vec![];
+                page::strikes_foot(&mut foot, &tally, &[]);
+                for f in foot {
+                    s.push_str(&f);
+                    s.push('\n');
+                }
+                s
+            } else {
+                let omitted = if omit { unrelated } else { 0 };
+                page::content_words(&out, c, &kept, omitted, &intent, limits, &tally)
+            }
+        }
+    })
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Rutas ordenadas por relevancia, sin las que no tienen relación (desde 2, si queda alguna), la
+/// cantidad omitida y cómo salió la búsqueda.
+fn rank_files(
+    out: &Output,
+    paths: &[String],
+    intent: &analyze::Intent,
+) -> (Vec<String>, usize, Status) {
+    let order = analyze::rank_paths(paths, intent);
+    let ordered: Vec<&String> = order.iter().map(|&i| &paths[i]).collect();
+    let (omit, nothing_related) =
+        analyze::unrelated_files(ordered.iter().map(|p| (p.as_str(), intent.relates(p, ""))));
+    let omitted = omit.len();
+    let items: Vec<String> = ordered
+        .iter()
+        .filter(|p| !omit.contains(p.as_str()))
+        .map(|p| (*p).clone())
+        .collect();
+    let status = if out.found.is_empty() {
+        Status::Empty
+    } else if intent.has_ranking_words() && nothing_related {
+        Status::Weak
+    } else {
+        Status::Ok
+    };
+    (items, omitted, status)
+}
+
+/// Atajos propios de lectura: `ARCHIVO:A-B`, `ARCHIVO:A` y `ARCHIVO#nombre`, si no existe un
+/// archivo con ese nombre literal.
+fn shortcut(tool: Tool, parsed: &[Arg], cwd: &Path) -> Result<Option<Output>> {
+    let files = args::positionals(parsed);
+    let files: Vec<&str> = match tool {
+        // el script de sed no es un archivo
+        Tool::Sed if args::values(parsed, &["-e", "--expression"]).is_empty() => {
+            files.into_iter().skip(1).collect()
+        }
+        _ => files,
+    };
+    let [file] = files.as_slice() else {
+        return Ok(None);
+    };
+    if cwd.join(file).exists() {
+        return Ok(None);
+    }
+    if let Some((path, name)) = file.rsplit_once('#')
+        && cwd.join(path).is_file()
+    {
+        return definition(path, name, cwd).map(Some);
+    }
+    let Some((path, range)) = file.rsplit_once(':') else {
+        return Ok(None);
+    };
+    let (a, b) = range.split_once('-').unwrap_or((range, range));
+    let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) else {
+        return Ok(None);
+    };
+    if !cwd.join(path).is_file() {
+        return Ok(None);
+    }
+    let text = builtin::read_text(&cwd.join(path))?;
+    let slice = builtin::Slice {
+        path: path.replace('\\', "/"),
+        from: a.min(b).max(1),
+        to: Some(a.max(b)),
+        last: None,
+        matching: None,
+        numbered: false,
+    };
+    let content = builtin::apply_slice(&text, &slice)?;
+    Ok(Some(Output::new(Found::Content(content), "unicorn")))
+}
+
+/// `ARCHIVO#nombre`: la definición entera de `nombre` en ese archivo.
+fn definition(path: &str, name: &str, cwd: &Path) -> Result<Output> {
+    let mut q = Query::new(name);
+    q.mode = Some(Mode::Symbol);
+    q.paths = vec![cwd.join(path)];
+    q.limits.min_score = None;
+    let found = crate::retrieve(&q)?;
+    let Some(best) = found.ranked.first() else {
+        let mut out = Output::new(Found::Files(vec![]), "unicorn");
+        out.error = Some(format!("{name}: not defined in {path}"));
+        return Ok(out);
+    };
+    let [a, _] = best.candidate.origin.lines().unwrap_or([1, 1]);
+    let total = builtin::read_text(&cwd.join(path))
+        .map(|t| t.lines().count() as u32)
+        .ok();
+    Ok(Output::new(
+        Found::Content(Content {
+            path: Some(path.replace('\\', "/")),
+            first_line: a,
+            lines: best.candidate.content.lines().map(str::to_owned).collect(),
+            total_lines: total,
+        }),
+        "unicorn",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn every_command_in_the_skill_is_whitelisted() {
+        let text = guide();
+        assert!(!text.starts_with("---") && text.starts_with("Put `unicorn` in front"));
+        let re = regex::Regex::new(r"(?:unicorn |· )(?:unicorn )?([A-Za-z][A-Za-z-]*)").unwrap();
+        let named: Vec<&str> = re
+            .captures_iter(text)
+            .map(|c| c.get(1).unwrap().as_str())
+            .collect();
+        assert!(named.len() >= 14, "{named:?}");
+        for name in named {
+            assert!(Tool::recognize(name).is_some(), "la skill nombra `{name}`");
+        }
+        // y la lista blanca entera está en la skill
+        for name in COMMANDS {
+            assert!(text.contains(name), "falta `{name}` en la skill");
+        }
+    }
+
+    #[test]
+    fn words_alone_build_the_pattern() {
+        let cwd = std::env::current_dir().unwrap();
+        let words = s(&["bm25 k1 b expire"]);
+        // sin patrón (y `src` es una ruta que existe): -i -e por palabra y sinónimo
+        let v = words_search(Tool::Rg, &s(&["src"]), &words, &cwd).unwrap();
+        assert_eq!(&v[..5], &s(&["-i", "-e", "bm25", "-e", "k1"])[..]);
+        assert!(v.contains(&"ttl".to_string()), "{v:?}");
+        assert!(!v.contains(&"b".to_string()) && v.last().unwrap() == "src");
+        // grep recorre la carpeta actual
+        let v = words_search(Tool::Grep, &[], &words, &cwd).unwrap();
+        assert_eq!((v[0].as_str(), v.last().unwrap().as_str()), ("-r", "."));
+        // con patrón no se toca
+        assert!(words_search(Tool::Rg, &s(&["decode", "src"]), &words, &cwd).is_none());
+        assert!(words_search(Tool::Rg, &s(&["-e", "x"]), &words, &cwd).is_none());
+    }
+}

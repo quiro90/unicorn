@@ -1,4 +1,4 @@
-//! Creación y actualización incremental del índice (`unicorn index`).
+//! Creación y actualización incremental del índice (`unicorn admin index`).
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use crate::syntax::{self, Outline};
 use crate::tokenize::tokenize;
 use crate::walk::{SourceFile, walk};
 
-/// Resultado de `unicorn index`.
+/// Resultado de `unicorn admin index`.
 #[derive(Debug, Clone)]
 pub struct UpdateReport {
     pub db: PathBuf,
@@ -111,7 +111,7 @@ pub fn update(root: &Path, index_dir: Option<&Path>) -> Result<UpdateReport> {
     })
 }
 
-/// Texto de `unicorn index` (cuatro conteos y el tiempo).
+/// Texto de `unicorn admin index` (cuatro conteos y el tiempo).
 pub fn render_update(r: &UpdateReport) -> String {
     let mut out = format!("INDEX: {}\n", r.db.display().to_string().replace('\\', "/"));
     if r.rebuilt {

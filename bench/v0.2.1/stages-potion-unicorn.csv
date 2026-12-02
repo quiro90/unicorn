@@ -1,0 +1,21 @@
+question,args,rc,chars,header_lines,results,with_content,located,rank,first_hit
+u01,rg -n --words combine score coverage bm25f name path,0,2583,1,2,0,1,1,1
+u01,rg -n --words final fragment score coverage bm25,0,2476,1,3,0,1,3,1
+u02,rg -n --words search memory expire ttl,0,2468,1,2,0,0,0,0
+u02,rg -n --words repeated search memory expiration minutes,0,2509,1,2,0,0,0,0
+u03,rg -n --words context terms weight query,0,2570,1,2,0,1,2,1
+u03,rg -n --words context_weight,0,1004,1,2,0,1,1,1
+u04,rg -n --words high relevance threshold score,0,2475,1,4,0,1,1,1
+u04,rg -n --words relevance high threshold,0,2525,1,4,0,0,0,0
+u05,rg -n --words bm25 k1 b parameters,0,2466,1,5,0,1,1,1
+u05,rg -n --words bm25_k1,0,28,1,0,0,0,0,0
+u06,rg -n --words generated vendored file noise,0,2543,1,4,0,1,2,1
+u06,rg -n --words is_vendored third_party generated,0,2472,1,5,0,1,1,1
+u07,rg -n --words web page max bytes default,0,2574,1,4,0,1,2,1
+u07,rg -n --words max_page_size download limit,0,2425,1,3,0,0,0,0
+u08,rg -n --words skill 25 lines maximum test,0,2556,1,2,0,1,2,1
+u08,rg -n --words skill line limit,0,2551,1,2,0,0,0,0
+u09,rg -n --words max candidates before context,0,2547,1,3,0,1,1,1
+u09,rg -n --words max_candidates,0,1870,1,6,0,1,3,1
+u10,rg -n --words vector database qdrant milvus,0,2695,1,5,0,0,0,0
+u10,rg -n --words qdrant,0,28,1,0,0,0,0,0

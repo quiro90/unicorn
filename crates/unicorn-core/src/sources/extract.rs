@@ -43,34 +43,53 @@ selectors! {
     FIRST_HEADING = "h1";
     CODE = "code";
     ROWS = "tr";
+    MEDIA = "img, picture, svg, video, canvas";
+    LINKS = "a[href]";
 }
 
 /// Página convertida a Markdown.
-pub(super) struct Extracted {
+#[derive(Debug, Default)]
+pub(crate) struct Extracted {
     pub title: Option<String>,
     /// Vacío si la página quedó casi sin texto (ver [`MIN_WORDS`]).
     pub markdown: String,
+    /// Imágenes, videos y gráficos del bloque principal (se omiten).
+    pub images: usize,
+    /// Enlaces de la página: `(texto, href)` tal como están (relativos o absolutos).
+    pub links: Vec<(String, String)>,
 }
 
-/// Título y texto de una página: Markdown si `html` (vacío si no tiene texto que extraer) y,
-/// si no, el texto tal cual (texto plano, JSON, Markdown). Quien llama decide si es HTML: por el
-/// `Content-Type` en las páginas web y por la extensión en los `.html` locales.
-pub(super) fn convert(text: String, html: bool) -> (Option<String>, String) {
+/// Título, texto, imágenes omitidas y enlaces de una página: Markdown si `html` (vacío si no
+/// tiene texto que extraer) y, si no, el texto tal cual (texto plano, JSON, Markdown). Quien
+/// llama decide si es HTML por el `Content-Type`.
+pub(crate) fn convert(text: String, html: bool) -> Extracted {
     if !html {
-        return (None, text);
+        return Extracted {
+            markdown: text,
+            ..Extracted::default()
+        };
     }
-    let page = extract(&text);
-    (page.title, page.markdown)
+    extract(&text)
 }
 
 fn extract(html: &str) -> Extracted {
     let doc = Html::parse_document(html);
     let title = page_title(&doc);
     let mut md = Markdown::default();
+    let mut images = 0;
     if let Some(block) = main_block(&doc) {
         blocks(block, &mut md);
         md.flush();
+        images = block.select(&MEDIA).count();
     }
+    let links = doc
+        .select(&LINKS)
+        .filter_map(|a| {
+            let href = a.value().attr("href")?.trim().to_owned();
+            let text = squeeze(&a.text().collect::<String>());
+            (!text.is_empty() && !href.is_empty()).then_some((text, href))
+        })
+        .collect();
     let body = md.out.trim_end();
     let markdown = match (body.split_whitespace().count() >= MIN_WORDS, &title) {
         (false, _) => String::new(),
@@ -80,7 +99,12 @@ fn extract(html: &str) -> Extracted {
         }
         (true, _) => body.to_owned(),
     };
-    Extracted { title, markdown }
+    Extracted {
+        title,
+        markdown,
+        images,
+        links,
+    }
 }
 
 /// `<title>` o, sin él, el primer `h1`.
@@ -394,7 +418,8 @@ mod tests {
     #[test]
     fn only_declared_html_is_extracted() {
         let page = "<html><body><main><h1>Hola</h1></main></body></html>".to_owned();
-        assert_eq!(convert(page.clone(), false), (None, page));
+        let plain = convert(page.clone(), false);
+        assert_eq!((plain.title, plain.markdown), (None, page));
     }
 
     const ARTICLE: &str = include_str!("../../tests/fixtures/read/article.html");

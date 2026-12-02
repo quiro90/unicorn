@@ -1,43 +1,24 @@
 # Búsqueda y ranking
 
-- **Ruteo** (`query.rs`):
-  - `symbol`: de 1 a 3 identificadores; devuelve solo la definición. Las constantes `const`/`static` con nombre cuentan como definiciones (`chunk.rs`, `constant_chunks`): llegan cualificadas con la definición que las contiene (`Limits.maxItems`), con sus comentarios de encima y hasta 4 constantes vecinas por lado (`final` no, porque en Dart abunda en locales);
-  - `mixed`: un identificador exacto más palabras; devuelve las definiciones con contenido y el resto como refs;
-  - `text`: cualquier otra consulta.
-- **Fragmentos:**
-  - Rust, C# y Dart: con tree-sitter (`syntax.rs`), el fragmento es la definición más interna, con su símbolo cualificado;
-  - Markdown: por encabezados;
-  - el resto: por ventanas de líneas.
-- **Scoring:**
-  - BM25F por campos, con pesos name 3, signature 2, doc 1.5, body 1 y path 0.5;
-  - suma la cobertura IDF de los términos de la consulta;
-  - penaliza los tests (×0.6) y el ruido (×0.5);
-  - corta según la distancia al primero (`LOW`/`CUT`);
-  - la línea `COVERAGE` muestra qué términos no se cubrieron, contando solo lo que el agente ve;
-  - en búsquedas flojas, `TRY` propone identificadores reales de los 30 primeros candidatos cuyas partes coinciden con un término o un sinónimo o comparten prefijo de ≥4 letras (`suggest.rs`). No interpreta: son nombres que existen en el código.
-- **Sin juicio de vigencia:** Unicorn no decide si un doc o un spec archivado está desactualizado; da los datos (ruta, valor en el código) y la skill pide confirmar en código.
-- **Grafo:**
-  - `related.rs` combina por RRF el PageRank personalizado (`graph.rs`) con el ranking léxico (K 60, peso del grafo 0.3); las semillas son los 10 primeros (`SEED_COUNT`) más, con `--near`, los fragmentos del lugar mirado (`relate_seeded`, con el peso del mejor);
-  - `family.rs` agrupa los fragmentos hermanos (Start, Update, Get, Stop…) en líneas `FAMILY`;
-  - `mmr.rs` diversifica los resultados (λ 0.7).
-- **Expansión** (`expand.rs`):
-  - sinónimos (`synonyms.rs`): activos por defecto; `--no-synonyms` los apaga;
-  - `--stem` (inglés y español) y `--prf`: opcionales, porque en la medición no mejoraron.
-- **Varias fuentes** (`sources/`, ver [fuentes.md](fuentes.md)):
-  - cada resultado tiene un `Origin` y una ref canónica;
-  - lo externo se puntúa con BM25F sobre título y descripción;
-  - las listas de cada fuente, y los documentos ya indexados, se fusionan por RRF con dedup por ref;
-  - con una sola fuente local, el flujo es el de siempre.
-- **Índice** (`index/`):
-  - opcional, en `.unicorn/index.db` (SQLite, esquema v3);
-  - FTS5 trigram preselecciona los archivos;
-  - incremental: solo reindexa los archivos que cambiaron;
-  - los archivos desactualizados se leen del disco;
-  - `UNICORN_INDEX_DIR` cambia su ubicación.
-- **Memoria de búsqueda** (`memory.rs`, `memory.db` junto al índice o en `~/.unicorn/tmp/` sin índice, nunca en el proyecto; dura 30 min; la clave incluye el cwd absoluto):
-  - repetir exactamente la misma búsqueda entrega los resultados siguientes;
-  - cambiar cualquier parámetro empieza de nuevo;
-  - `--offset N` salta los primeros N; `--fresh` reinicia;
-  - `UNICORN_SESSION` separa la memoria de agentes en paralelo.
+El motor ordena la salida de la herramienta que corrió la IA (ver [cli.md](cli.md)); `admin eval` lo mide solo.
 
-Detalle: pasos [02](../archived/2611282000-unicorn-mvp/02-recuperacion-directa.md), [07](../archived/2611282000-unicorn-mvp/07-tree-sitter.md), [07b](../archived/2611282000-unicorn-mvp/07b-descarte.md), [08](../archived/2611282000-unicorn-mvp/08-ruteo-bm25f-cobertura.md), [09](../archived/2611282000-unicorn-mvp/09-grafo-familias-mmr.md), [10](../archived/2611282000-unicorn-mvp/10-expansion-consulta.md), [12](../archived/2611282000-unicorn-mvp/12-indice-sqlite.md) y [14](../archived/2611282000-unicorn-mvp/14-memoria-offset.md); constantes y `TRY` en [unicorn-context-eval](../archived/2611292342-unicorn-context-eval/06-sugerencias.md).
+- **Ruteo** (`query.rs`): `symbol` (1 a 3 identificadores; solo la definición), `mixed` (un identificador exacto más palabras) y `text`. La superficie de herramientas usa `text`; `ARCHIVO#nombre` usa `symbol`.
+- **Fragmentos** (`chunk.rs`):
+  - Rust, C# y Dart: con tree-sitter (`syntax.rs`), la definición más interna, con su símbolo cualificado;
+  - Markdown: por encabezados; el resto: por ventanas de líneas;
+  - constantes de nivel superior (`const`/`static`/`#define` sin sangría) con una coincidencia en su línea, en su nombre partido (`TTL_SECS` con `ttl`) o en su comentario de encima: un fragmento propio con nombre, doc y bono de definición (`constant_chunks_at_hits`); el esquema del archivo se calcula una sola vez para los dos fragmentadores;
+  - en la ruta `symbol`, las constantes con nombre parecido a la consulta (`constant_chunks`), cualificadas (`Limits.maxItems`) y con hasta 4 vecinas por lado.
+- **Tokens** (`tokenize.rs`): partes de `camelCase`/`PascalCase`/`snake_case` más el identificador entero, en minúsculas; letras y números van juntos (`bm25`, `k1`, `gpt2`; `bm25_k1` → bm25, k1). Índice en esquema 5 por este cambio.
+- **Scoring** (`score.rs`, `retrieve.rs`):
+  - BM25F por campos (name 3, signature 2, doc 1.5, body 1, path 0.5; k1 1.2, b 0.75), más la cobertura IDF de los términos (0.70) y los bonos de nombre (0.15) y ruta (0.05);
+  - bono de definición (0.3) o declaración (0.1) si el fragmento define un identificador de la consulta y ya es de relevancia media;
+  - **proximidad:** +0.05 × la fracción de términos (desde el segundo) que aparecen en 2 líneas seguidas de código o de un comentario pegado a algo; solo archivos de código; `Query::proximity` (`admin eval --no-proximity`) la apaga para medirla;
+  - tests ×0.6 y ruido (generado, vendorizado, lockfiles) ×0.5;
+  - `TRY` propone identificadores reales de los 30 primeros candidatos parecidos a los términos (`suggest.rs`).
+- **Relación y omisión** (superficie de herramientas, `run/analyze.rs`): sobre la salida de la herramienta, lo que comparte una palabra de `--words` (o un sinónimo o raíz suya), una zona o palabra de `--weight`, o tiene similitud semántica alta va primero; los archivos sin nada de eso se omiten desde 2 (`-- omitted N files…`), nunca todos. Detalle en [cli.md](cli.md).
+- **MMR** (`mmr.rs`, λ 0.7) diversifica; `fuse.rs` es solo RRF (semántica y fusión web).
+- **Expansión** (`expand.rs`): sinónimos (`synonyms.rs`) activos; `--stem` y `--prf` solo en `admin eval`.
+- **Índice** (`index/`): opcional, `.unicorn/index.db` (SQLite, esquema 5), FTS5 trigram para preseleccionar archivos, incremental; los archivos desactualizados se leen del disco; si el índice es de otra versión, la superficie lee en directo. `UNICORN_INDEX_DIR` cambia su ubicación.
+- **Sin juicio de vigencia:** Unicorn no decide si un doc está desactualizado.
+
+Medido en `unicorn-familiar-tools` (paso 06, sin agentes): llama.cpp 40 → 43 de 62 en el top 3 (MRR 0.591 → 0.622), repo desconocido 16 → 18 de 27; consultas ciegas del modelo 4/9 → 5/9 con `rg` y 0/9 → 4/9 con `--words` solo. El grafo de relaciones (PageRank, familias) se midió y se borró en el paso 01: bajaba la respuesta en 16 consultas y la subía en 7. Detalle en [06-ranking](../archived/2612021401-unicorn-familiar-tools/06-ranking.md) y [01-limpieza](../archived/2612021401-unicorn-familiar-tools/01-limpieza.md).

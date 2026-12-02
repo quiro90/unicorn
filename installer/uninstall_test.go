@@ -110,7 +110,7 @@ func TestInstallWritesEveryProfileAndRegistry(t *testing.T) {
 		t.Error("falta la entrada en CODEX_HOME")
 	}
 	entries, err := readRegistry(env.home)
-	if err != nil || len(entries) != 7 {
+	if err != nil || len(entries) != 6 { // sin Brave no se escribe unicorn.toml
 		t.Fatalf("registro: %d entradas (%v)", len(entries), err)
 	}
 }
@@ -183,7 +183,7 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if global, inProjects := found.counts(); global != 7 || inProjects != 1 {
+	if global, inProjects := found.counts(); global != 6 || inProjects != 1 {
 		t.Fatalf("detección inesperada: %d globales, %d en proyectos", global, inProjects)
 	}
 
@@ -248,8 +248,7 @@ func TestScopeStepOffersUninstallOnlyWithDetections(t *testing.T) {
 	ask := func(env environment) string {
 		var out strings.Builder
 		menu, _ := newTerminal(strings.NewReader("1\n\n\n"), &out, spanish, true) // alcance y, con Enter, "no" a Brave y a AGENTS.md
-		opts := options{lang: spanish, project: t.TempDir(), skill: true, componentsSet: true, engine: engineNone, clients: []Client{clientNamed("Zed")},
-			otherMCP: new(bool)}
+		opts := options{lang: spanish, project: t.TempDir(), skill: true, componentsSet: true, engine: engineNone, clients: []Client{clientNamed("Zed")}}
 		if _, err := buildPlan(opts, &menu, env); err != nil {
 			t.Fatal(err)
 		}
@@ -261,7 +260,7 @@ func TestScopeStepOffersUninstallOnlyWithDetections(t *testing.T) {
 		t.Errorf("sin detecciones no debe ofrecerse:\n%s", got)
 	}
 	installed, _, _ := installedEnvironment(t)
-	if got := ask(installed); !strings.Contains(got, "Desinstalar todo (7 globales, 0 en proyectos)") {
+	if got := ask(installed); !strings.Contains(got, "Desinstalar todo (6 globales, 0 en proyectos)") {
 		t.Errorf("falta la opción:\n%s", got)
 	}
 }

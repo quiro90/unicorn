@@ -95,13 +95,14 @@ func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 	}
 
 	if plan.Engine == "" {
-		plan.Engine = engineNone
+		// Propuesta: potion (liviano, solo corre con palabras conceptuales).
+		plan.Engine = enginePotion
 		if ask {
 			choice, err := menu.choose(text("Motor semántico", "Semantic engine"), []string{
 				text("Qwen: mejores resultados, requiere un PC más potente", "Qwen: best results, needs a more powerful PC"),
-				text("potion: rápido", "potion: fast"),
+				text("potion: rápido (recomendado)", "potion: fast (recommended)"),
 				text("Ninguno: solo búsqueda léxica", "None: lexical search only"),
-			}, 2)
+			}, 1)
 			if err != nil {
 				return Plan{}, err
 			}
@@ -136,26 +137,11 @@ func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 	return plan, nil
 }
 
-// askSources completa las dos decisiones sobre fuentes: usar los otros MCP y
-// activar Brave. Las fuentes web gratuitas no se preguntan: siempre están activas.
+// askSources decide si se activa Brave. Las fuentes web gratuitas no se preguntan: siempre
+// están activas.
 func askSources(plan *Plan, opts options, menu *terminal, env environment, ask bool) error {
 	text := plan.Lang.text
 	var err error
-	switch {
-	case opts.otherMCP != nil:
-		plan.OtherMCP = *opts.otherMCP
-	case ask:
-		plan.OtherMCP, err = menu.confirm(text(
-			"¿Usar tus otros MCP como fuentes de búsqueda? (experimental) Se intenta con los configurados en tus clientes; los que no funcionen se ignoran.",
-			"Use your other MCP servers as search sources? (experimental) It tries the ones configured in your clients; those that fail are ignored."), false)
-		if err != nil {
-			return err
-		}
-	}
-	if plan.OtherMCP {
-		plan.FoundMCP = detectMCPServers(env, plan.Project)
-	}
-
 	plan.Brave = opts.brave
 	if !plan.Brave && ask {
 		plan.Brave, err = menu.confirm(text(

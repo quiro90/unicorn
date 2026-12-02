@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::Store;
 use super::net::{Client, NetError, Policy};
-use super::{Limits, Store};
+use crate::config::WebLimits as Limits;
 
 /// Respuesta que da el servidor de prueba.
 struct Reply {
@@ -287,7 +288,7 @@ fn defer_postpones_the_next_request() {
 }
 
 #[test]
-fn reading_a_page_leaves_its_content_indexed_and_searchable() {
+fn reading_a_page_returns_its_text_as_markdown() {
     // el extractor descarta las páginas con muy poco texto
     let html = format!(
         "<html><head><title>Guía</title></head><body><main><h2>Fauna</h2>         <p>El ornitorrinco pone huevos. {}</p></main></body></html>",
@@ -296,19 +297,11 @@ fn reading_a_page_leaves_its_content_indexed_and_searchable() {
     let server = open_site(move |_, _| {
         Reply::new(200, html.clone()).with_header("Content-Type", "text/html")
     });
-    let store = store();
-    let reader = super::WebReader::with_client(
-        client(),
-        Arc::clone(&store),
-        &super::SourcesConfig::parse(None, None, None).unwrap(),
-    );
-    let opened = reader.read(&server.url("/guia")).unwrap();
-    assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
-
-    let found = store.search_documents("web", "ornitorrinco").unwrap();
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].origin, opened.origin);
-    assert_eq!(found[0].symbol.as_deref(), Some("Guía"));
+    let reader = super::WebReader::with_client(client(), &crate::config::WebConfig::default());
+    let page = reader.read(&server.url("/guia")).unwrap();
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+    assert_eq!(page.title.as_deref(), Some("Guía"));
+    assert!(page.content.contains("ornitorrinco"), "{}", page.content);
 }
 
 /// El error es un bloqueo por dirección interna.

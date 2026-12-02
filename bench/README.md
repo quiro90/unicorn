@@ -109,7 +109,7 @@ Notas para leer los resultados:
 - En `unicorn`, Claude Code solo puede ejecutar `unicorn`. En los demás agentes la regla está en el prompt y se revisa en `output.raw`.
 - En Windows, `minimax-cli` no tiene allowlist de comandos: la herramienta `bash` es PowerShell. En la variante `unicorn` la restricción es del juego de herramientas (solo `bash`), no de los comandos, así que se revisa en `output.raw`, igual que con `codex` y `opencode`.
 - En Windows los shims de npm (`codex`, `mcode`) son `.cmd`. El runner los invoca directamente, sin envolverlos con `cmd /c`: cmd.exe parte la línea de comandos en el primer espacio cuando la ruta tiene espacios (`"C:\Users\Juan" no se reconoce como un comando`).
-- Las tres variantes no intercambian el mismo volumen de contexto: `unicorn search` devuelve fragmentos clasificados (unos 2.700 caracteres por llamada) mientras que `grep` nativo devuelve solo las líneas que matchean. Por eso `tokens_cache` y `tokens_out` pueden subir mucho aunque la respuesta sea igual. Para comparar, mirar `unicorn_chars` contra el texto que el agente recibió.
+- Las tres variantes no intercambian el mismo volumen de contexto: Unicorn devuelve resultados ordenados con su código (hasta ~1.100 tokens por llamada) mientras que `grep` nativo devuelve solo las líneas que matchean. Por eso `tokens_cache` y `tokens_out` pueden subir mucho aunque la respuesta sea igual. Para comparar, mirar `unicorn_chars` contra el texto que el agente recibió.
 - En Windows la herramienta `bash` es PowerShell: un `|` dentro de un regex lo toma como pipe y la llamada falla antes de llegar a Unicorn (queda contada en `tool_calls` pero no en `unicorn_calls`).
 
 ## Modo manual

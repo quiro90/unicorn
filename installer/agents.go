@@ -15,12 +15,11 @@ const (
 	agentsEnd   = "<!-- unicorn:end -->"
 )
 
-// agentsBlock es lo que el agente ve siempre: cuándo usar Unicorn, el flujo y cuándo
-// parar. Dice lo mismo que las instrucciones del servidor MCP y la skill, en 5 líneas.
-const agentsBlock = `## Unicorn (code search)
-- ` + "`unicorn search \"<words>\"`" + ` locates code and docs: ranked, grep-like hits (` + "`path:line`" + ` + the matching line). Best for concepts without an exact name, many matches, big files or an unknown area; ` + "`unicorn def`/`unicorn refs <Name>`" + ` for an exact identifier.
-- Then ` + "`unicorn read path:a-b`" + ` just the part you need. A hit's ` + "`path:line`" + ` is citable as is.
-- Stop when you have the value and its ` + "`file:line`" + `. A 2nd ` + "`EMPTY`" + ` in a task = no evidence; ` + "`WEAK`" + ` hits are not evidence.`
+// agentsBlock es lo que el agente ve siempre: el mismo texto de la skill (y de la
+// descripción del MCP), sin el frontmatter.
+func agentsBlock(skill string) string {
+	return "## Unicorn\n" + strings.TrimRight(skillBody(skill), "\n")
+}
 
 // agentsFile es el AGENTS.md del proyecto del plan.
 func agentsFile(plan Plan) string { return filepath.Join(plan.Project, "AGENTS.md") }
@@ -32,12 +31,16 @@ func installAgents(plan Plan, env environment, ui UI) error {
 		return nil
 	}
 	text := ui.Lang().text
+	skill, err := readSkill(env.payload)
+	if err != nil {
+		return err
+	}
 	file := agentsFile(plan)
 	current, err := os.ReadFile(file)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	updated := withAgentsBlock(string(current))
+	updated := withAgentsBlock(string(current), agentsBlock(skill))
 	if err := writeAtomic(file, 0o644, func(out *os.File) error {
 		_, err := out.WriteString(updated)
 		return err
@@ -49,8 +52,8 @@ func installAgents(plan Plan, env environment, ui UI) error {
 }
 
 // withAgentsBlock reemplaza el bloque entre marcadores o lo agrega al final.
-func withAgentsBlock(content string) string {
-	block := agentsStart + "\n" + agentsBlock + "\n" + agentsEnd + "\n"
+func withAgentsBlock(content, body string) string {
+	block := agentsStart + "\n" + body + "\n" + agentsEnd + "\n"
 	if rest, ok := withoutAgentsBlock(content); ok {
 		content = rest
 	}

@@ -6,7 +6,6 @@ use std::time::Duration;
 use anyhow::Result;
 
 use super::*;
-use crate::memory::Memory;
 use crate::{Candidate, Origin, Query, Retrieved, SourceStatus, Status, build_context};
 use crate::{render_compact, render_json};
 
@@ -35,12 +34,6 @@ impl Fake {
 
     fn web(name: &'static str, found: Vec<Candidate>) -> Self {
         Self::new(name, SourceKind::Web, found)
-    }
-
-    /// La fuente está caída: falla con `reason`.
-    fn down(mut self, reason: &'static str) -> Self {
-        self.error = Some(reason);
-        self
     }
 
     /// Tarda `delay` y su timeout es `timeout`.
@@ -115,12 +108,6 @@ fn refs(r: &Retrieved) -> Vec<String> {
         .collect()
 }
 
-fn numbered_pages(n: usize) -> Vec<Candidate> {
-    (0..n)
-        .map(|i| page(&format!("https://x.dev/{i}"), "rust", "rust"))
-        .collect()
-}
-
 #[test]
 fn a_slow_source_fails_without_breaking_the_search() {
     let mut registry = Registry::new();
@@ -163,12 +150,8 @@ fn an_unknown_source_lists_the_available_ones() {
         "{none}"
     );
     registry.register(Fake::web("wikipedia", vec![]));
-    registry.register(Fake::new("jira", SourceKind::Mcp, vec![]));
     let message = error(&registry);
-    assert!(
-        message.contains("wikipedia") && !message.contains("jira"),
-        "{message}"
-    );
+    assert!(message.contains("wikipedia"), "{message}");
 }
 
 #[test]
@@ -241,42 +224,6 @@ fn sources_fuse_by_rank_and_dedup_by_ref() {
 }
 
 #[test]
-fn offset_skips_fused_results() {
-    let mut registry = Registry::new();
-    registry.register(Fake::web("wiki", numbered_pages(4)));
-    let mut q = web_query("rust", &["wiki"]);
-    q.offset = 3;
-    let mut found = registry.retrieve(&q, local()).unwrap();
-    found.skip(q.offset);
-    let response = build_context(&q, found);
-    assert_eq!(response.fragments.len(), 1);
-    assert_eq!(response.offset, 3);
-    assert!(render_compact(&response).contains("OFFSET: 3"));
-}
-
-#[test]
-fn memory_continues_a_search_with_external_results() {
-    let dir = std::env::temp_dir().join(format!("unicorn-sources-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut registry = Registry::new();
-    registry.register(Fake::web("wiki", numbered_pages(3)));
-    let mut q = web_query("memory external", &["wiki"]);
-    q.index_dir = Some(dir.clone());
-    let ranked = registry.retrieve(&q, local()).unwrap().ranked;
-
-    let first = Memory::open(&q, "", &ranked, true).unwrap();
-    assert_eq!(first.delivered, 0);
-    first.record(2).unwrap();
-    // la misma lista sigue donde quedó; otra lista (otras refs) empieza de cero
-    assert_eq!(Memory::open(&q, "", &ranked, false).unwrap().delivered, 2);
-    assert_eq!(
-        Memory::open(&q, "", &ranked[1..], false).unwrap().delivered,
-        0
-    );
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn external_scores_are_normalized_against_the_best() {
     let mut registry = Registry::new();
     registry.register(Fake::web(
@@ -297,96 +244,4 @@ fn external_scores_are_normalized_against_the_best() {
     assert!(scores[1] > 0.0 && scores[1] < 1.0);
     assert_eq!(scores[2], 0.0);
     assert_eq!(found.terms, vec!["rust".to_string()]);
-}
-
-#[test]
-fn an_mcp_server_order_is_one_more_signal() {
-    let tied = || {
-        (0..3)
-            .map(|i| {
-                let origin = Origin::Mcp {
-                    server: "jira".into(),
-                    id: format!("T-{i}"),
-                    url: None,
-                };
-                candidate(origin, "rust", "rust")
-            })
-            .collect()
-    };
-    let mut registry = Registry::new();
-    registry.register(Fake::new("jira", SourceKind::Mcp, tied()));
-    let mut q = Query::new("rust");
-    q.paths.clear();
-    q.mcp = vec!["jira".into()];
-    let found = registry.retrieve(&q, local()).unwrap();
-    assert_eq!(
-        refs(&found),
-        vec!["mcp:jira:T-0", "mcp:jira:T-1", "mcp:jira:T-2"]
-    );
-}
-
-#[test]
-fn indexed_documents_answer_when_the_source_goes_down() {
-    let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
-    let pages = || {
-        vec![
-            page("https://a.dev/rust", "Rust guide", "learn rust"),
-            page("https://a.dev/go", "Go guide", "learn go"),
-        ]
-    };
-    let q = web_query("rust guide", &["fake"]);
-
-    let mut up = Registry::with_store(Arc::clone(&store));
-    up.register(Fake::web("fake", pages()));
-    let live = up.retrieve(&q, local()).unwrap();
-    assert_eq!(live.sources, vec![SourceStatus::found("fake", 2)]);
-
-    // la misma fuente apagada: salen los indexados y el estado lo dice
-    let mut down = Registry::with_store(Arc::clone(&store));
-    down.register(Fake::web("fake", pages()).down("timeout"));
-    let found = down.retrieve(&q, local()).unwrap();
-    assert_eq!(found.sources.len(), 1);
-    assert_eq!(found.sources[0].name, "fake");
-    assert_eq!(
-        found.sources[0].error.as_deref(),
-        Some("timeout (2 indexados)")
-    );
-    assert_eq!(
-        refs(&found),
-        vec!["web:https://a.dev/rust", "web:https://a.dev/go"]
-    );
-    let response = build_context(&q, found);
-    assert_ne!(response.status, Status::Empty);
-    assert!(render_compact(&response).contains(
-        "SOURCES: fake ✗ timeout (2 indexados)
-"
-    ));
-
-    // sin nada indexado, el estado es el de siempre
-    let mut empty = Registry::with_store(Arc::new(
-        Store::open(std::path::Path::new(":memory:")).unwrap(),
-    ));
-    empty.register(Fake::web("fake", pages()).down("timeout"));
-    let found = empty.retrieve(&q, local()).unwrap();
-    assert_eq!(found.sources, vec![SourceStatus::failed("fake", "timeout")]);
-    assert!(found.ranked.is_empty());
-}
-
-#[test]
-fn indexing_never_stores_the_local_project() {
-    let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
-    let mut registry = Registry::with_store(Arc::clone(&store));
-    registry.register(Fake::web(
-        "wiki",
-        vec![page("https://a.dev", "Rust", "rust")],
-    ));
-    let project: Arc<dyn Source> = Arc::new(Fake::new(
-        "local",
-        SourceKind::Local,
-        vec![file("src/a.rs", "Rust", "rust")],
-    ));
-    let mut q = web_query("rust", &["wiki"]);
-    q.paths = vec![".".into()];
-    registry.retrieve(&q, project).unwrap();
-    assert_eq!(store.document_count().unwrap(), 1);
 }

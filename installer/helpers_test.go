@@ -58,21 +58,14 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 		home:     t.TempDir(),
 		userHome: t.TempDir(),
 		payload: fstest.MapFS{
-			binaryName():      {Data: []byte("binario falso")},
-			skillTemplateName: {Data: []byte(fakeSkillTemplate)},
+			binaryName():  {Data: []byte("binario falso")},
+			skillFileName: {Data: []byte(testSkill)},
 		},
 		path:   paths,
 		getenv: func(string) string { return "" },
 		models: func(Plan, string, UI) error { return nil },
 	}, paths
 }
-
-// fakeSkillTemplate es una plantilla mínima con líneas por motor.
-const fakeSkillTemplate = `# unicorn
-- lexical <!-- engine: none -->
-- potion <!-- engine: potion -->
-- qwen <!-- engine: qwen -->
-`
 
 // TestMain reemplaza el almacén seguro por uno en memoria: los tests nunca
 // tocan el real.

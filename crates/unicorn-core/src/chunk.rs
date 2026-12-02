@@ -48,7 +48,7 @@ impl Chunk {
 }
 
 /// Línea de comentario (`//`, `///`, `/* */`, `*`).
-fn is_comment_line(line: &str) -> bool {
+pub(crate) fn is_comment_line(line: &str) -> bool {
     let t = line.trim_start();
     t.starts_with("//") || t.starts_with("/*") || t.starts_with('*')
 }
@@ -415,14 +415,17 @@ fn constant_chunks(
     out
 }
 
-/// Para `--kind const` en búsquedas de texto: un fragmento por bloque de constantes que contiene
-/// alguna línea que coincide (la declaración, sus comentarios o una vecina), aunque la
-/// constante viva dentro de una clase.
+/// Constantes de nivel superior (`const`, `static`, `#define`… sin sangría ni definición que las
+/// contenga) con alguna línea que coincide: cada una es su propio fragmento, con nombre y
+/// comentario de documentación. Así una constante del encabezado de un archivo entra al campo de
+/// nombre de BM25F y recibe el bono de definición, en vez de perderse en el fragmento
+/// `(header)` sin nombre.
 pub fn constant_chunks_at_hits(
     path: &str,
     text: &str,
     structure: &Structure,
     hits: &[bool],
+    terms: &[String],
 ) -> Vec<Chunk> {
     if is_markdown(path) {
         return Vec::new();
@@ -430,9 +433,24 @@ pub fn constant_chunks_at_hits(
     let lines: Vec<&str> = text.lines().collect();
     let o = structure.outline(path, text);
     let mut out: Vec<Chunk> = Vec::new();
-    for (i, _, symbol) in constants(&lines, o.as_deref()) {
+    // `TTL_SECS` no coincide con `ttl`: también cuenta un término entre las partes del nombre
+    let named = |name: &str| {
+        crate::tokenize::split_identifier(name)
+            .iter()
+            .any(|p| terms.iter().any(|t| t.eq_ignore_ascii_case(p)))
+    };
+    let top_level = constants(&lines, o.as_deref())
+        .filter(|(i, name, symbol)| name == symbol && !lines[*i].starts_with(char::is_whitespace));
+    for (i, name, symbol) in top_level {
         let (start, end) = const_block(&lines, i);
-        if !hits[start..=end].iter().any(|&h| h)
+        // la coincidencia tiene que ser de esta constante (su línea, su nombre o sus comentarios
+        // de encima), no de una vecina del bloque: si no, el bloque toma el nombre equivocado
+        let doc_from = (0..i)
+            .rev()
+            .take_while(|&k| is_comment_line(lines[k]))
+            .last()
+            .unwrap_or(i);
+        if !(hits[doc_from..=i].iter().any(|&h| h) || named(&name))
             || out.iter().any(|c| c.start == start && c.end == end)
         {
             continue;
@@ -800,6 +818,34 @@ mod tests {
         let block = "/// Velocidad.\nconst minFps = 1;\nconst maxFps = 60;\nconst defaultFps = 12;\n\nvoid f() {}\n";
         let (c, _) = constant("a.dart", block, "defaultFps");
         assert_eq!((c.start, c.end, c.decl), (0, 3, 3));
+    }
+
+    #[test]
+    fn header_constants_become_their_own_chunks() {
+        let src = "use x;
+
+const FILE: &str = \"m.db\";
+const TTL_SECS: i64 = 30 * 60;
+
+fn f() {
+    let a = 1;
+}
+";
+        let lines = src.lines().count();
+        let c = constant_chunks_at_hits(
+            "a.rs",
+            src,
+            &Structure::Parse,
+            &vec![false; lines],
+            &["ttl".to_string()],
+        );
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].symbol.as_deref(), Some("TTL_SECS"));
+        // la coincidencia de una vecina no le da el bloque a la primera constante
+        let mut hits = vec![false; lines];
+        hits[3] = true;
+        let c = constant_chunks_at_hits("a.rs", src, &Structure::Parse, &hits, &[]);
+        assert_eq!(c[0].symbol.as_deref(), Some("TTL_SECS"), "{c:?}");
     }
 
     #[test]

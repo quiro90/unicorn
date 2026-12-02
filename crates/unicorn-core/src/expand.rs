@@ -4,16 +4,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
-use regex::{Regex, RegexBuilder};
 use rust_stemmers::{Algorithm, Stemmer};
 
-use crate::family::split_name;
-use crate::model::{Candidate, Ranked};
-use crate::prefilter::Prefilter;
 use crate::score::{Fields, Term, idf};
-use crate::symbol::{identifiers, short_name};
 use crate::synonyms::GROUPS;
-use crate::tokenize::split_identifier;
 
 const SYNONYM_WEIGHT: f32 = 0.5;
 const FEEDBACK_WEIGHT: f32 = 0.3;
@@ -60,6 +54,14 @@ impl<'a> Synonyms<'a> {
                 text: text.into(),
                 weight: SYNONYM_WEIGHT,
             })
+    }
+
+    /// Alternativas directas de `term` (vacío si no tiene grupo).
+    pub(crate) fn alternatives(&self, term: &str) -> Vec<&'static str> {
+        self.0
+            .get(term)
+            .map(|alts| alts.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     pub(crate) fn coverage(&self, term: &str, fields: &Fields) -> f32 {
@@ -214,149 +216,12 @@ pub(crate) fn feedback<'a>(
         .collect()
 }
 
-/// Mejores símbolos que guían la segunda pasada.
-const SEED_COUNT: usize = 5;
-/// Un nombre de una sola palabra se cita en cualquier parte: no sirve para buscar llamadores.
-const MIN_NAME_WORDS: usize = 2;
-
-/// Qué se busca: nombres de los símbolos semilla y raíces de sus familias.
-pub struct Expansion {
-    /// Preselecciona los archivos que mencionan algún nombre o raíz.
-    pub matcher: Regex,
-    /// Subcadenas que todo archivo del `matcher` contiene (preselección del índice).
-    pub prefilter: Prefilter,
-    names: HashSet<String>,
-    root_keys: HashSet<String>,
-}
-
-impl Expansion {
-    /// Plan a partir de los candidatos léxicos (por score descendente) y los términos de la
-    /// consulta; `None` si no hay qué buscar. Una raíz que ya contiene un término de la consulta
-    /// no se busca: la primera pasada ya recogió todos los archivos que la mencionan.
-    pub fn plan(ranked: &[Ranked], query_terms: &[String]) -> Option<Expansion> {
-        let mut names = HashSet::new();
-        let mut root_keys = HashSet::new();
-        let mut alternatives: Vec<String> = Vec::new();
-        let mut literals: Vec<Vec<String>> = Vec::new();
-        let seeds = ranked
-            .iter()
-            .filter_map(|r| r.candidate.symbol.as_deref())
-            .take(SEED_COUNT);
-        for symbol in seeds {
-            let name = short_name(symbol);
-            if split_identifier(name).len() >= MIN_NAME_WORDS && names.insert(name.to_string()) {
-                alternatives.push(format!(r"\b{}\b", regex::escape(name)));
-                literals.push(vec![name.to_string()]);
-            }
-            let Some(parts) = split_name(name) else {
-                continue;
-            };
-            let seen_by_first_pass = parts.root_words.iter().any(|w| query_terms.contains(w));
-            if !seen_by_first_pass && root_keys.insert(parts.root_key) {
-                alternatives.push(parts.root_words.join("_?"));
-                literals.push(parts.root_words.clone());
-            }
-        }
-        if alternatives.is_empty() {
-            return None;
-        }
-        let matcher = RegexBuilder::new(&alternatives.join("|"))
-            .case_insensitive(true)
-            .build()
-            .ok()?;
-        Some(Expansion {
-            matcher,
-            prefilter: Prefilter::any_group(literals),
-            names,
-            root_keys,
-        })
-    }
-
-    /// El candidato es un miembro de una familia semilla o cita un símbolo semilla.
-    pub fn accepts(&self, c: &Candidate) -> bool {
-        let family_member = c
-            .symbol
-            .as_deref()
-            .and_then(|s| split_name(short_name(s)))
-            .is_some_and(|p| self.root_keys.contains(&p.root_key));
-        family_member
-            || identifiers(&c.content)
-                .iter()
-                .any(|id| self.names.contains(*id))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Origin, Relevance};
-
-    fn ranked(symbol: &str) -> Ranked {
-        Ranked {
-            candidate: Candidate {
-                origin: Origin::local("a.cs", 1, 1),
-                content: String::new(),
-                symbol: Some(symbol.into()),
-                kind: Some("class".into()),
-                matches: vec![],
-                signature: None,
-                name_match: false,
-                decl_line: 1,
-                members: vec![],
-            },
-            score: 0.5,
-            relevance: Relevance::Medium,
-            present: vec![],
-            via_family: false,
-            boost: 0.0,
-        }
-    }
 
     fn terms(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
-    }
-
-    #[test]
-    fn a_root_already_named_by_the_query_is_not_searched_again() {
-        let seeds = [ranked("UpdateLocationShareService")];
-        let plan = Expansion::plan(&seeds, &terms(&["location", "expire"])).unwrap();
-        // solo queda el nombre del símbolo (llamadores): la raíz ya la cubrió la primera pasada
-        assert!(plan.matcher.is_match("new UpdateLocationShareService()"));
-        assert!(!plan.matcher.is_match("class StopLocationShareService"));
-    }
-
-    fn candidate(symbol: Option<&str>, content: &str) -> Candidate {
-        let mut c = ranked("x").candidate;
-        c.symbol = symbol.map(String::from);
-        c.content = content.into();
-        c
-    }
-
-    #[test]
-    fn matcher_finds_names_and_family_roots_in_any_casing() {
-        let plan =
-            Expansion::plan(&[ranked("UpdateLocationShareService")], &terms(&["update"])).unwrap();
-        for text in [
-            "class StopLocationShareService",
-            "let location_share = 1;",
-            "new UpdateLocationShareService()",
-        ] {
-            assert!(plan.matcher.is_match(text), "{text}");
-        }
-        assert!(!plan.matcher.is_match("class Unrelated"));
-    }
-
-    #[test]
-    fn accepts_family_members_and_callers_only() {
-        let plan =
-            Expansion::plan(&[ranked("UpdateLocationShareService")], &terms(&["update"])).unwrap();
-        assert!(plan.accepts(&candidate(Some("StopLocationShareService"), "")));
-        assert!(plan.accepts(&candidate(
-            Some("Caller.Run"),
-            "new UpdateLocationShareService()"
-        )));
-        assert!(!plan.accepts(&candidate(Some("RegisterDeviceService"), "")));
-        assert!(!plan.accepts(&candidate(None, "location share notes")));
     }
 
     fn owned(words: &[&str]) -> Vec<String> {
@@ -451,11 +316,5 @@ mod tests {
         assert!(texts.contains(&"expire"));
         assert!(picked.len() <= FEEDBACK_TERMS);
         assert!(picked.iter().all(|t| t.weight == FEEDBACK_WEIGHT));
-    }
-
-    #[test]
-    fn nothing_to_search_without_specific_symbols() {
-        assert!(Expansion::plan(&[ranked("Get")], &[]).is_none());
-        assert!(Expansion::plan(&[], &[]).is_none());
     }
 }

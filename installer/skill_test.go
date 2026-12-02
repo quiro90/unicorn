@@ -8,23 +8,37 @@ import (
 	"testing/fstest"
 )
 
-const testSkillTemplate = `---
-name: unicorn
----
-Common line.
-- No engine. <!-- engine: none -->
-- Local ` + "`potion`" + ` engine. <!-- engine: potion -->
-- Local ` + "`qwen`" + ` engine. <!-- engine: qwen -->
-- Always. <!-- engine: any -->
-`
+const testSkill = "---\nname: unicorn\ndescription: test\n---\n\nSearch by putting unicorn in front.\nSecond line.\n"
 
-func mustRender(t *testing.T, engine Engine) string {
-	t.Helper()
-	out, err := renderSkill(testSkillTemplate, Plan{Engine: engine})
+func TestSkillBodyDropsTheFrontmatter(t *testing.T) {
+	if got := skillBody(testSkill); got != "Search by putting unicorn in front.\nSecond line.\n" {
+		t.Errorf("cuerpo: %q", got)
+	}
+	if got := skillBody("no frontmatter\n"); got != "no frontmatter\n" {
+		t.Errorf("sin frontmatter: %q", got)
+	}
+}
+
+// TestRepoSkill comprueba la skill real de skills/unicorn/SKILL.md: corta, con frontmatter y
+// con la superficie nueva (los comandos de siempre con `unicorn` delante).
+func TestRepoSkill(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "skills", "unicorn", "SKILL.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out
+	skill := string(data)
+	if !strings.HasPrefix(skill, "---\nname: unicorn\ndescription: ") {
+		t.Errorf("frontmatter inesperado:\n%s", skill)
+	}
+	if lines := strings.Count(skillBody(skill), "\n"); lines > 40 {
+		t.Errorf("la skill tiene %d líneas (máximo 40)", lines)
+	}
+	for _, want := range []string{"unicorn rg", "--words", "--weight", "unicorn web"} {
+		if !strings.Contains(skill, want) {
+			t.Errorf("la skill no menciona %q", want)
+		}
+	}
+	assertAbsent(t, skill, "unicorn search", "unicorn read", "{{", "<!--")
 }
 
 func assertAbsent(t *testing.T, text string, words ...string) {
@@ -37,103 +51,10 @@ func assertAbsent(t *testing.T, text string, words ...string) {
 	}
 }
 
-func TestRenderSkillNone(t *testing.T) {
-	out := mustRender(t, engineNone)
-	assertAbsent(t, out, "semantic", "hybrid", "potion", "qwen", "engine:")
-	if !strings.Contains(out, "- No engine.\n") || !strings.Contains(out, "- Always.\n") {
-		t.Errorf("faltan líneas esperadas:\n%s", out)
-	}
-}
-
-func TestRenderSkillPotion(t *testing.T) {
-	assertAbsent(t, mustRender(t, enginePotion), "qwen", "rerank", "engine:")
-}
-
-func TestRenderSkillQwen(t *testing.T) {
-	assertAbsent(t, mustRender(t, engineQwen), "potion", "engine:")
-}
-
-func TestRenderSkillUnknownMarker(t *testing.T) {
-	if _, err := renderSkill("line <!-- engine: other -->\n", Plan{Engine: engineNone}); err == nil {
-		t.Error("se esperaba un error con un marcador desconocido")
-	}
-}
-
-func TestRenderSkillSources(t *testing.T) {
-	const template = "Common.\n" +
-		"- Web: {{web_sources}}. <!-- engine: any -->\n" +
-		"- Web again: {{web_sources}}.\n" +
-		"- MCP. <!-- sources: mcp -->\n"
-	render := func(plan Plan) string {
-		out, err := renderSkill(template, plan)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-
-	free := strings.Join(freeWebSources, ", ")
-	base := "Common.\n- Web: " + free + ".\n- Web again: " + free + ".\n"
-	if got := render(Plan{}); got != base {
-		t.Errorf("sin extras:\n%s", got)
-	}
-	if got, want := render(Plan{Brave: true, OtherMCP: true}), strings.ReplaceAll(base, free, free+", brave")+"- MCP.\n"; got != want {
-		t.Errorf("con Brave y otros MCP:\n%s", got)
-	}
-	if _, err := renderSkill("line <!-- sources: other -->\n", Plan{}); err == nil {
-		t.Error("se esperaba un error con un marcador de fuentes desconocido")
-	}
-}
-
-// TestRepoSkillTemplate comprueba la plantilla real de skills/unicorn/SKILL.md
-// con cada motor y cada combinación de otros MCP y Brave.
-func TestRepoSkillTemplate(t *testing.T) {
-	template, err := os.ReadFile(filepath.Join("..", "skills", "unicorn", "SKILL.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	combos := map[string]Plan{
-		"sin extras": {},
-		"solo MCP":   {OtherMCP: true},
-		"solo Brave": {Brave: true},
-		"todo":       {OtherMCP: true, Brave: true},
-	}
-	for _, engine := range []Engine{engineNone, enginePotion, engineQwen} {
-		for name, plan := range combos {
-			plan.Engine = engine
-			out, err := renderSkill(string(template), plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if lines := strings.Count(out, "\n"); lines > 25 {
-				t.Errorf("la skill para %s, %s tiene %d líneas (máximo 25)", engine, name, lines)
-			}
-			assertAbsent(t, out, "{{", "<!--")
-			switch engine {
-			case engineNone:
-				assertAbsent(t, out, "semantic", "hybrid", "potion", "qwen")
-			case enginePotion:
-				assertAbsent(t, out, "qwen", "rerank")
-			case engineQwen:
-				assertAbsent(t, out, "potion")
-			}
-			if !strings.Contains(out, "wikipedia, stackoverflow") || !strings.Contains(out, "ddg") {
-				t.Errorf("%s, %s: faltan las fuentes web gratuitas:\n%s", engine, name, out)
-			}
-			if got := strings.Contains(out, "brave"); got != plan.Brave {
-				t.Errorf("%s, %s: brave en la skill = %v, se esperaba %v", engine, name, got, plan.Brave)
-			}
-			if got := strings.Contains(out, "MCP sources"); got != plan.OtherMCP {
-				t.Errorf("%s, %s: línea de MCP = %v, se esperaba %v", engine, name, got, plan.OtherMCP)
-			}
-		}
-	}
-}
-
 func skillEnvironment(t *testing.T) environment {
 	t.Helper()
 	env, _ := testEnvironment(t)
-	env.payload = fstest.MapFS{skillTemplateName: {Data: []byte(testSkillTemplate)}}
+	env.payload = fstest.MapFS{skillFileName: {Data: []byte(testSkill)}}
 	return env
 }
 

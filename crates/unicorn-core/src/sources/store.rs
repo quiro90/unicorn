@@ -1,10 +1,8 @@
-//! Estado compartido de las fuentes externas en `~/.unicorn/tmp/sources.db` (SQLite):
-//! caché de respuestas con TTL, salud de cada fuente e índice de documentos externos
-//! (ver [`documents`]).
+//! Estado compartido de las fuentes web en `~/.unicorn/tmp/sources.db` (SQLite):
+//! caché de respuestas con TTL y salud de cada fuente.
 //!
-//! Una fuente desactivada no se ofrece hasta que cambie el hash de su definición o se
-//! pida un refresco (`unicorn sources --refresh`).
-mod documents;
+//! Una fuente desactivada no se ofrece hasta que pase [`DISABLED_FOR`] o cambie el hash de su
+//! definición.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -14,16 +12,17 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use xxhash_rust::xxh3::xxh3_128;
 
-pub use documents::DEFAULT_LIMIT as DOCUMENT_LIMIT;
-
 const FILE: &str = "sources.db";
 
 /// Timeouts seguidos que desactivan una fuente.
 pub const MAX_TIMEOUTS: u32 = 3;
 
+/// Tiempo que una fuente desactivada queda fuera antes de volver a probarse.
+pub const DISABLED_FOR: Duration = Duration::from_secs(60 * 60);
+
 /// Versión del esquema (`PRAGMA user_version`). Si el archivo es de otra, se recrea todo:
-/// caché, salud y documentos indexados son descartables y no hay migraciones.
-const SCHEMA_VERSION: i64 = 2;
+/// caché y salud son descartables.
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS cache (
@@ -40,7 +39,8 @@ CREATE TABLE IF NOT EXISTS health (
     disabled INTEGER NOT NULL,
     reason   TEXT NOT NULL,
     timeouts INTEGER NOT NULL,
-    hash     TEXT NOT NULL
+    hash     TEXT NOT NULL,
+    since    INTEGER NOT NULL
 );";
 
 /// Respuesta guardada en la caché.
@@ -49,7 +49,7 @@ pub struct Cached {
     pub body: Vec<u8>,
     /// El cuerpo se cortó por el tope de bytes.
     pub truncated: bool,
-    /// Tipo MIME de una respuesta web (las de MCP no lo tienen).
+    /// Tipo MIME de la respuesta.
     pub content_type: Option<String>,
 }
 
@@ -61,16 +61,10 @@ pub struct Health {
     pub timeouts: u32,
 }
 
-/// Hash de la definición de una fuente (comando, args, mapeo...): al cambiar, la fuente
-/// vuelve a probarse aunque estuviera desactivada.
+/// Hash de la definición de una fuente: al cambiar, la fuente vuelve a probarse aunque
+/// estuviera desactivada.
 pub fn definition_hash(definition: &str) -> String {
     format!("{:032x}", xxh3_128(definition.as_bytes()))
-}
-
-fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
 }
 
 fn now() -> i64 {
@@ -86,17 +80,13 @@ fn prepare(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version != SCHEMA_VERSION {
-        // los triggers e índices de `documents` caen con la tabla
         tx.execute_batch(
             "DROP TABLE IF EXISTS cache;
-             DROP TABLE IF EXISTS health;
-             DROP TABLE IF EXISTS documents_fts;
-             DROP TABLE IF EXISTS documents;",
+             DROP TABLE IF EXISTS health;",
         )?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     tx.execute_batch(SCHEMA)?;
-    tx.execute_batch(documents::SCHEMA)?;
     tx.execute("DELETE FROM cache WHERE expires <= ?1", [now()])?;
     tx.commit()?;
     Ok(())
@@ -104,8 +94,6 @@ fn prepare(conn: &mut Connection) -> Result<()> {
 
 pub struct Store {
     conn: Mutex<Connection>,
-    /// Bytes que puede ocupar el índice de documentos antes de expulsar los menos usados.
-    document_limit: u64,
 }
 
 impl Store {
@@ -118,14 +106,7 @@ impl Store {
         prepare(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
-            document_limit: DOCUMENT_LIMIT,
         })
-    }
-
-    /// Cambia el tope del índice de documentos (los tests usan uno chico).
-    pub fn with_document_limit(mut self, bytes: u64) -> Self {
-        self.document_limit = bytes;
-        self
     }
 
     /// `~/.unicorn/tmp/sources.db`. Si no se puede abrir ni escribir (carpeta de solo lectura,
@@ -199,7 +180,7 @@ impl Store {
         let stored = self
             .conn()
             .query_row(
-                "SELECT disabled, reason, timeouts, hash FROM health WHERE source = ?1",
+                "SELECT disabled, reason, timeouts, hash, since FROM health WHERE source = ?1",
                 [source],
                 |row| {
                     Ok((
@@ -209,12 +190,18 @@ impl Store {
                             timeouts: row.get(2)?,
                         },
                         row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
                     ))
                 },
             )
             .optional()?;
+        let expired = |since: i64| now() - since >= DISABLED_FOR.as_secs() as i64;
         Ok(match stored {
-            Some((health, stored_hash)) if stored_hash == hash => health,
+            Some((health, stored_hash, since))
+                if stored_hash == hash && !(health.disabled && expired(since)) =>
+            {
+                health
+            }
             _ => Health::default(),
         })
     }
@@ -226,8 +213,8 @@ impl Store {
 
     fn save(&self, source: &str, hash: &str, health: &Health) -> Result<()> {
         self.conn().execute(
-            "INSERT OR REPLACE INTO health (source, disabled, reason, timeouts, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![source, health.disabled, health.reason, health.timeouts, hash],
+            "INSERT OR REPLACE INTO health (source, disabled, reason, timeouts, hash, since) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![source, health.disabled, health.reason, health.timeouts, hash, now()],
         )?;
         Ok(())
     }
@@ -259,7 +246,7 @@ impl Store {
         self.save(source, hash, &health)
     }
 
-    /// Desactiva la fuente (falla al arrancar, pide autenticación...).
+    /// Desactiva la fuente (pide autenticación, rechaza las consultas...).
     pub fn disable(&self, source: &str, hash: &str, reason: &str) -> Result<()> {
         let health = self.health(source, hash)?;
         self.save(
@@ -271,12 +258,6 @@ impl Store {
                 ..health
             },
         )
-    }
-
-    /// Reactiva todas las fuentes (`unicorn sources --refresh`).
-    pub fn refresh(&self) -> Result<()> {
-        self.conn().execute("DELETE FROM health", [])?;
-        Ok(())
     }
 }
 
@@ -371,14 +352,14 @@ mod tests {
         let store = store();
         let hash = definition_hash("cmd a");
         for _ in 0..MAX_TIMEOUTS - 1 {
-            store.record_timeout("mcp", &hash).unwrap();
+            store.record_timeout("web", &hash).unwrap();
         }
-        assert!(store.is_available("mcp", &hash).unwrap());
-        store.record_timeout("mcp", &hash).unwrap();
-        assert!(!store.is_available("mcp", &hash).unwrap());
+        assert!(store.is_available("web", &hash).unwrap());
+        store.record_timeout("web", &hash).unwrap();
+        assert!(!store.is_available("web", &hash).unwrap());
         assert!(
             store
-                .health("mcp", &hash)
+                .health("web", &hash)
                 .unwrap()
                 .reason
                 .contains("timeouts")
@@ -387,13 +368,13 @@ mod tests {
         // Otra definición: vuelve a probarse.
         assert!(
             store
-                .is_available("mcp", &definition_hash("cmd b"))
+                .is_available("web", &definition_hash("cmd b"))
                 .unwrap()
         );
     }
 
     #[test]
-    fn ok_resets_the_streak_and_refresh_reenables() {
+    fn ok_resets_the_streak_and_disable_holds() {
         let store = store();
         let hash = definition_hash("x");
         store.record_timeout("s", &hash).unwrap();
@@ -405,7 +386,5 @@ mod tests {
         store.disable("s", &hash, "pide autenticación").unwrap();
         let health = store.health("s", &hash).unwrap();
         assert!(health.disabled && health.reason == "pide autenticación");
-        store.refresh().unwrap();
-        assert!(store.is_available("s", &hash).unwrap());
     }
 }

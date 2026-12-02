@@ -1,0 +1,73 @@
+question,args,rc,mode,chars,lines,located,rank,first_hit
+q01,"{""pattern"": ""llama_decode\\(|llama_context::decode\\("", ""path"": ""C:\\Users\\Juan Quiroga\\Desarrollo\\unicorn\\bench\\llama.cpp\\src"", ""output_mode"": ""content""}",0,content,225,3,1,1,1
+q01,"{""pattern"": ""llama_decode\\("", ""path"": ""src"", ""output_mode"": ""content""}",0,content,49,1,1,1,1
+q01,"{""pattern"": ""^int32_t llama_decode\\(|llama_context::decode\\("", ""path"": ""src"", ""output_mode"": ""content""}",0,content,225,3,1,1,1
+q01,"{""pattern"": ""^int32_t llama_decode\\(|llama_decode\\("", ""path"": ""src"", ""output_mode"": ""content""}",0,content,49,1,1,1,1
+q01,"{""pattern"": ""^int32_t llama_decode\\(|int32_t llama_decode\\("", ""path"": ""src"", ""output_mode"": ""content"", ""-A"": 20}",0,content,1005,21,1,1,1
+q02,"{""pattern"": ""struct ggml_tensor \\{|define GGML_MAX_DIMS"", ""path"": ""ggml/include/ggml.h"", ""output_mode"": ""content""}",0,content,106,2,1,1,1
+q02,"{""pattern"": ""define GGML_MAX_DIMS|^\\s*struct ggml_tensor \\{"", ""path"": ""ggml/include/ggml.h"", ""output_mode"": ""content""}",0,content,106,2,1,1,1
+q02,"{""pattern"": ""GGML_MAX_DIMS\\s|^\\s*struct ggml_tensor \\{|int64_t ne\\[GGML_MAX_DIMS\\]|size_t\\s+nb\\[GGML_MAX_DIMS\\]"", ""path"": ""ggml/include/ggml.h"", ""output_mode"": ""content""}",0,content,266,4,1,1,1
+q02,"{""pattern"": ""GGML_MAX_DIMS\\s|struct ggml_tensor \\{|ne\\[GGML_MAX_DIMS\\]|nb\\[GGML_MAX_DIMS\\]"", ""path"": ""ggml/include/ggml.h"", ""output_mode"": ""content""}",0,content,266,4,1,1,1
+q02,"{""pattern"": ""define GGML_MAX_DIMS|^    struct ggml_tensor \\{|int64_t ne\\[GGML_MAX_DIMS\\]|size_t  ?nb\\[GGML_MAX_DIMS\\]"", ""path"": ""ggml/include/ggml.h"", ""output_mode"": ""content""}",0,content,266,4,1,1,1
+q03,"{""pattern"": ""GGUF_DEFAULT_ALIGNMENT|general\\.alignment|GGUF_KEY_GENERAL_ALIGNMENT"", ""output_mode"": ""content"", ""glob"": ""{ggml/include/gguf.h,ggml/src/gguf.cpp}""}",0,content,1031,11,1,1,1
+q03,"{""pattern"": ""GGUF_DEFAULT_ALIGNMENT|GGUF_KEY_GENERAL_ALIGNMENT"", ""path"": ""C:\\Users\\Juan Quiroga\\Desarrollo\\unicorn\\bench\\llama.cpp\\ggml\\include\\gguf.h"", ""output_mode"": ""content""}",0,content,205,3,1,1,1
+q03,"{""pattern"": ""GGUF_DEFAULT_ALIGNMENT|general\\.alignment|GGUF_KEY_ALIGNMENT"", ""path"": ""ggml/include/gguf.h"", ""output_mode"": ""content""}",0,content,318,4,1,1,1
+q03,"{""pattern"": ""GGUF_DEFAULT_ALIGNMENT|general\\.alignment"", ""path"": ""ggml"", ""output_mode"": ""content""}",0,content,519,6,1,1,1
+q03,"{""pattern"": ""GGUF_DEFAULT_ALIGNMENT|GGUF_KEY_GENERAL_ALIGNMENT"", ""output_mode"": ""content""}",0,content,2493,27,1,1,1
+q03,"{""pattern"": ""GGUF_DEFAULT_ALIGNMENT|general\\.alignment"", ""output_mode"": ""content"", ""glob"": ""ggml/include/gguf.h""}",0,content,318,4,1,1,1
+q04,"{""pattern"": ""float\\s+(temp|top_p|min_p)\\s*=|int32_t\\s+top_k\\s*="", ""path"": ""common/common.h"", ""output_mode"": ""content""}",0,content,368,4,1,1,1
+q04,"{""pattern"": ""\\b(temp|top_k|top_p|min_p)\\s*=\\s*[-0-9.]+f?;"", ""path"": ""common/common.h"", ""output_mode"": ""content""}",0,content,368,4,1,1,1
+q04,"{""pattern"": ""^\\s*(float|int32_t)\\s+(temp|top_k|top_p|min_p)\\s*="", ""path"": ""common/common.h"", ""output_mode"": ""content""}",0,content,368,4,1,1,1
+q05,"{""pattern"": ""add_tokenizer_model\\(\""gpt2\""\\)|tokenizer_model = \""gpt2\""|== \""gpt2\""|LLAMA_VOCAB_TYPE_BPE"", ""glob"": ""{convert_hf_to_gguf.py,src/llama-vocab.cpp,gguf-py/gguf/gguf_writer.py}"", ""output_mode"": ""content"", ""head_limit"": 30}",0,content,938,12,1,1,1
+q05,"{""pattern"": ""tokenizer\\.ggml\\.model|set_vocab_gpt2|\""gpt2\"""", ""path"": ""."", ""glob"": ""{convert_hf_to_gguf.py,gguf-py/gguf/gguf_writer.py,gguf-py/gguf/constants.py,src/llama-vocab.cpp}"", ""output_mode"": ""content"", ""head_limit"": 40}",0,content,298,3,1,1,1
+q05,"{""pattern"": ""tokenizer_model == \""gpt2\""|set_vocab_gpt2|add_tokenizer_model\\(\""gpt2\""\\)"", ""output_mode"": ""content"", ""glob"": ""{convert_hf_to_gguf.py,src/llama-vocab.cpp,gguf-py/gguf/gguf_writer.py}"", ""head_limit"": 15}",0,content,142,1,1,1,1
+q05,"{""pattern"": ""add_tokenizer_model\\(\""gpt2\""\\)|def _set_vocab_gpt2|TOKENIZER_MODEL\\s*=|def add_tokenizer_model"", ""path"": ""."", ""glob"": ""*.py"", ""output_mode"": ""content""}",0,content,2362,30,1,2,1
+q05,"{""pattern"": ""add_tokenizer_model\\(\""gpt2\""\\)|MODEL\\s*=\\s*\""tokenizer.ggml.model\""|def add_tokenizer_model"", ""output_mode"": ""content""}",0,content,2238,28,1,2,1
+q05,"{""pattern"": ""def _set_vocab_gpt2|add_tokenizer_model\\(\""gpt2\""\\)|MODEL\\s*=\\s*\""tokenizer.ggml.model\"""", ""output_mode"": ""content""}",0,content,2279,29,1,2,1
+q06,"{""pattern"": ""n_gpu_layers"", ""path"": ""C:\\Users\\Juan Quiroga\\Desarrollo\\unicorn\\bench\\llama.cpp\\common"", ""output_mode"": ""content""}",0,content,2759,29,1,1,1
+q06,"{""pattern"": ""n_gpu_layers"", ""path"": ""common/arg.cpp"", ""output_mode"": ""content"", ""-C"": 12}",0,content,5649,72,1,1,1
+q06,"{""pattern"": ""n-gpu-layers|n_gpu_layers"", ""path"": ""C:\\Users\\Juan Quiroga\\Desarrollo\\unicorn\\bench\\llama.cpp\\common"", ""output_mode"": ""content""}",0,content,2946,31,1,1,1
+q06,"{""pattern"": ""\""-ngl\"""", ""path"": ""common/arg.cpp"", ""output_mode"": ""content"", ""-A"": 25}",0,content,2002,26,1,1,1
+q06,"{""pattern"": ""n-gpu-layers|n_gpu_layers"", ""path"": ""common/arg.cpp"", ""output_mode"": ""content"", ""-C"": 3}",0,content,2825,36,1,1,1
+q07,"{""pattern"": ""cpu_get_num_math|n_threads\\s*=\\s*cpu_get_num"", ""output_mode"": ""content"", ""glob"": ""common/*""}",0,content,195,3,1,1,1
+q07,"{""pattern"": ""cpu_get_num_math|n_threads\\s*=\\s*cpu_get_num_math|int32_t n_threads"", ""path"": ""C:\\Users\\Juan Quiroga\\Desarrollo\\unicorn\\bench\\llama.cpp\\common"", ""output_mode"": ""content""}",0,content,329,4,1,1,1
+q07,"{""pattern"": ""cpu_get_num_math|n_threads\\s*=\\s*cpu_get_num_math|int32_t cpu_get_num_physical_cores"", ""path"": ""common"", ""output_mode"": ""content""}",0,content,195,3,1,1,1
+q07,"{""pattern"": ""cpu_get_num_math|n_threads\\s*=\\s*-1|GGML_DEFAULT_N_THREADS"", ""output_mode"": ""content"", ""glob"": ""!**/examples/**""}",0,content,1195,14,1,1,1
+q07,"{""pattern"": ""cpu_get_num_math|int32_t cpu_get_num_physical_cores|n_threads\\s*=\\s*-1|GGML_DEFAULT_N_THREADS"", ""output_mode"": ""content"", ""glob"": ""{common/common.*,common/arg.cpp,ggml/include/ggml.h,src/llama-context.cpp,src/llama.cpp}""}",0,content,530,7,1,1,1
+q07,"{""pattern"": ""cpu_get_num_math|int32_t n_threads\\s*="", ""path"": ""common"", ""output_mode"": ""content""}",0,content,195,3,1,1,1
+q08,"{""pattern"": ""get_available_slot|get_slot_by_id|slot_prompt_similarity"", ""path"": ""tools/server"", ""output_mode"": ""content""}",0,content,1302,12,1,2,1
+q08,"{""pattern"": ""get_available_slot|get_slot_by_id|get_slot_by_lcp|slot_prompt_similarity"", ""path"": ""tools/server"", ""output_mode"": ""content""}",0,content,1302,12,1,2,1
+q08,"{""pattern"": ""get_available_slot|get_slot_by_id|slot_prompt_similarity|lcp_similarity"", ""path"": ""tools/server"", ""output_mode"": ""content"", ""glob"": ""*.cpp""}",0,content,1224,11,1,2,1
+q08,"{""pattern"": ""get_available_slot|get_slot_by_id"", ""path"": ""tools/server"", ""output_mode"": ""content""}",0,content,624,6,0,0,0
+q08,"{""pattern"": ""get_available_slot|get_slot_by_id|slot_prompt_similarity|id_slot"", ""path"": ""tools/server/server-context.cpp"", ""output_mode"": ""content""}",0,content,4873,47,0,0,0
+q09,"{""pattern"": ""n_ctx\\s*=|-c,\\s*--ctx-size"", ""path"": ""common"", ""output_mode"": ""content""}",0,content,2209,29,1,3,1
+q09,"{""pattern"": ""n_ctx\\s*=|--ctx-size|-c, "", ""path"": ""common/arg.cpp"", ""output_mode"": ""content""}",0,content,976,16,0,0,0
+q09,"{""pattern"": ""n_ctx\\s*=|--ctx-size|-c, "", ""path"": ""common/common.h"", ""output_mode"": ""content""}",0,content,244,2,1,1,1
+q09,"{""pattern"": ""n_ctx\\s*=|ctx-size"", ""path"": ""common/common.h"", ""output_mode"": ""content""}",0,content,244,2,1,1,1
+q09,"{""pattern"": ""n_ctx\\s*="", ""path"": ""common/common.h"", ""output_mode"": ""content""}",0,content,244,2,1,1,1
+q09,"{""pattern"": ""n_ctx\\s*=|\""-c\"", \""--ctx-size\"""", ""path"": ""common"", ""output_mode"": ""content""}",0,content,2264,30,1,3,1
+q10,"{""pattern"": ""GGML_NATIVE"", ""output_mode"": ""content"", ""glob"": ""**/CMakeLists.txt""}",0,content,1890,21,1,3,1
+q10,"{""pattern"": ""GGML_NATIVE"", ""output_mode"": ""content"", ""glob"": ""CMakeLists.txt"", ""path"": ""ggml""}",0,content,1802,20,1,1,1
+q10,"{""pattern"": ""GGML_NATIVE|INS_ENB"", ""path"": ""ggml/CMakeLists.txt"", ""output_mode"": ""content""}",0,content,1390,17,1,1,1
+q10,"{""pattern"": ""GGML_NATIVE"", ""path"": ""ggml/CMakeLists.txt"", ""output_mode"": ""content""}",0,content,645,8,1,1,1
+q10,"{""pattern"": ""GGML_NATIVE"", ""path"": ""ggml/CMakeLists.txt"", ""output_mode"": ""content"", ""-C"": 3}",0,content,2363,41,1,1,1
+q11,"{""pattern"": ""TPU"", ""-i"": false, ""output_mode"": ""content"", ""head_limit"": 30, ""glob"": ""!*.{gguf,json}""}",0,content,2621,30,0,0,0
+q11,"{""pattern"": ""TPU"", ""-i"": false, ""output_mode"": ""content"", ""head_limit"": 30}",0,content,2710,30,0,0,0
+q11,"{""pattern"": ""TPU"", ""-i"": false, ""output_mode"": ""content"", ""glob"": ""!**/*.{gguf,bin}"", ""head_limit"": 40}",0,content,3586,40,0,0,0
+q11,"{""pattern"": ""TPU"", ""-i"": false, ""output_mode"": ""content"", ""head_limit"": 40}",0,content,3748,40,1,9,0
+q12,"{""pattern"": ""kernel_mul_mv(_|<)"", ""glob"": ""**/*.metal"", ""output_mode"": ""count""}",0,count,93,2,1,0,0
+q12,"{""pattern"": ""kernel_mul_mv(_f32_f32)?\\b|kernel_mul_mv_t_t\\b"", ""path"": ""ggml/src/ggml-metal"", ""output_mode"": ""content"", ""head_limit"": 15}",0,content,1069,8,1,1,1
+q12,"{""pattern"": ""kernel_mul_mv_f32_f32|kernel void kernel_mul_mv\\b|kernel_mul_mv_t_t"", ""glob"": ""**/*.metal"", ""output_mode"": ""content"", ""head_limit"": 10}",0,content,1300,10,1,1,1
+q12,"{""pattern"": ""kernel void kernel_mul_mv"", ""path"": ""ggml/src/ggml-metal/kernels"", ""output_mode"": ""content"", ""head_limit"": 8}",0,content,662,8,1,1,1
+q12,"{""pattern"": ""kernel void kernel_mul_mv"", ""path"": ""ggml/src/ggml-metal/kernels"", ""output_mode"": ""content"", ""head_limit"": 6}",0,content,500,6,1,1,1
+q12,"{""pattern"": ""kernel_mul_mv"", ""path"": ""ggml/src/ggml-metal/kernels"", ""output_mode"": ""count""}",0,count,93,2,1,0,0
+q13,"{""pattern"": ""\\.gbnf"", ""path"": ""grammars/README.md"", ""output_mode"": ""content"", ""head_limit"": 10}",0,content,254,2,1,1,1
+q13,"{""pattern"": ""grammars"", ""path"": ""grammars/README.md"", ""output_mode"": ""count""}",0,count,22,1,1,0,0
+q13,"{""pattern"": ""grammars/"", ""path"": ""grammars/README.md"", ""output_mode"": ""content"", ""head_limit"": 10}",0,content,430,3,1,1,1
+q13,"{""pattern"": ""^root\\s*::="", ""path"": ""grammars"", ""output_mode"": ""content""}",0,content,971,15,1,1,1
+q13,"{""pattern"": ""\\.gbnf"", ""path"": ""grammars/README.md"", ""output_mode"": ""content""}",0,content,254,2,1,1,1
+q14,"{""pattern"": ""nodes_per_submit|GGML_VK_.*SUBMIT|VK_.*NODES"", ""path"": ""ggml/src/ggml-vulkan/ggml-vulkan.cpp"", ""output_mode"": ""content"", ""-i"": true}",0,content,4811,38,1,1,1
+q14,"{""pattern"": ""GGML_VK_NODES|nodes_per_submit|VK_SUBMIT"", ""path"": ""ggml/src/ggml-vulkan"", ""output_mode"": ""content""}",0,content,538,5,1,2,1
+q14,"{""pattern"": ""GGML_VK_NODES|nodes_per_submit|VK_.*SUBMIT"", ""path"": ""ggml/src/ggml-vulkan/ggml-vulkan.cpp"", ""output_mode"": ""content""}",0,content,688,6,1,1,1
+q14,"{""pattern"": ""nodes_per_submit|GGML_VK_.*SUBMIT|submit_count|submitted_nodes"", ""path"": ""ggml/src/ggml-vulkan/ggml-vulkan.cpp"", ""output_mode"": ""content""}",0,content,1282,13,1,1,1
+q14,"{""pattern"": ""nodes_per_submit|submit_count|GGML_VK_.*SUBMIT"", ""path"": ""ggml/src/ggml-vulkan/ggml-vulkan.cpp"", ""output_mode"": ""content""}",0,content,904,9,1,1,1

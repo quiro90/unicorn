@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags, params};
 
 /// Versión del esquema; si no coincide, el índice se reconstruye entero.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Tope de memoria mapeada para leer el índice (1 GiB; solo se mapea lo que ocupa el archivo).
 const MMAP_BYTES: i64 = 1 << 30;
@@ -116,7 +116,7 @@ pub fn open_read_only(db: &Path) -> Result<(Connection, String)> {
     let (version, root) = stored_identity(&conn).context("el índice no tiene metadatos válidos")?;
     if version != SCHEMA_VERSION {
         bail!(
-            "el índice usa el esquema {version} y esta versión espera el {SCHEMA_VERSION}; ejecuta `unicorn index`"
+            "el índice usa el esquema {version} y esta versión espera el {SCHEMA_VERSION}; ejecuta `unicorn admin index`"
         );
     }
     Ok((conn, root))

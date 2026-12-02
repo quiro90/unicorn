@@ -5,61 +5,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
-// skillTemplateName es la plantilla dentro del payload; el script de
-// compilación la copia de skills/unicorn/SKILL.md.
-const skillTemplateName = "SKILL.md"
+// skillFileName es la skill dentro del payload; el script de compilación la copia de
+// skills/unicorn/SKILL.md. Se instala tal cual: es el mismo texto que describe el MCP.
+const skillFileName = "SKILL.md"
 
 // skillFolder es la carpeta de la skill dentro de la carpeta de skills del cliente.
 const skillFolder = "unicorn"
-
-// marker es el comentario HTML que cierra las líneas de la plantilla que
-// dependen del motor (<!-- engine: any|none|potion|qwen -->) o de los otros
-// MCP (<!-- sources: mcp -->).
-var marker = regexp.MustCompile(`\s*<!-- (engine|sources): (\w+) -->\s*$`)
-
-// webPlaceholder se reemplaza por los nombres de las fuentes web activas.
-const webPlaceholder = "{{web_sources}}"
-
-// renderSkill genera el texto de la skill para el plan: conserva las líneas sin
-// marcador y las cuyo marcador se cumple (`any` siempre; si no, el motor elegido
-// o los otros MCP activos), y quita los marcadores.
-func renderSkill(template string, plan Plan) (string, error) {
-	webSources := strings.Join(plan.webSources(), ", ")
-	var out strings.Builder
-	for line := range strings.Lines(template) {
-		body := strings.TrimRight(line, "\r\n")
-		match := marker.FindStringSubmatch(body)
-		if match == nil {
-			out.WriteString(strings.ReplaceAll(line, webPlaceholder, webSources))
-			continue
-		}
-		keep, err := plan.keepsLine(match[1], match[2])
-		if err != nil {
-			return "", err
-		}
-		if keep {
-			out.WriteString(strings.ReplaceAll(strings.TrimSuffix(body, match[0]), webPlaceholder, webSources) + "\n")
-		}
-	}
-	return out.String(), nil
-}
-
-// keepsLine dice si una línea marcada `<!-- kind: value -->` va en la skill del plan.
-func (plan Plan) keepsLine(kind, value string) (bool, error) {
-	switch kind + ": " + value {
-	case "engine: any":
-		return true, nil
-	case "engine: " + string(engineNone), "engine: " + string(enginePotion), "engine: " + string(engineQwen):
-		return Engine(value) == plan.Engine, nil
-	case "sources: mcp":
-		return plan.OtherMCP, nil
-	}
-	return false, fmt.Errorf("marcador %s desconocido %q en la plantilla de la skill", kind, value)
-}
 
 // skillTarget es una carpeta de skills y el primer cliente que la usa.
 type skillTarget struct{ root, client string }
@@ -86,15 +40,14 @@ func skillTargets(plan Plan, env environment) (targets []skillTarget, unsupporte
 	return targets, unsupported
 }
 
-// installSkills genera la skill según el motor y las fuentes del plan, y la instala para cada
-// cliente del plan; no hace nada si plan.Skill es false. Reemplaza solo
-// unicorn/SKILL.md y deja las demás skills de la carpeta.
+// installSkills instala la skill del payload para cada cliente del plan; no hace nada si
+// plan.Skill es false. Reemplaza solo unicorn/SKILL.md y deja las demás skills de la carpeta.
 func installSkills(plan Plan, env environment, ui UI) error {
 	if !plan.Skill {
 		return nil
 	}
 	text := ui.Lang().text
-	content, err := generateSkill(env.payload, plan)
+	content, err := readSkill(env.payload)
 	if err != nil {
 		return err
 	}
@@ -115,13 +68,25 @@ func installSkills(plan Plan, env environment, ui UI) error {
 	return nil
 }
 
-// generateSkill lee la plantilla del payload y la adapta al plan.
-func generateSkill(payload fs.FS, plan Plan) (string, error) {
-	template, err := fs.ReadFile(payload, skillTemplateName)
+// readSkill lee la skill del payload.
+func readSkill(payload fs.FS) (string, error) {
+	data, err := fs.ReadFile(payload, skillFileName)
 	if err != nil {
-		return "", fmt.Errorf("este instalador no incluye la plantilla de la skill (payload/%s): compílalo con installer/scripts/build.ps1", skillTemplateName)
+		return "", fmt.Errorf("este instalador no incluye la skill (payload/%s): compílalo con installer/scripts/build.ps1", skillFileName)
 	}
-	return renderSkill(string(template), plan)
+	return string(data), nil
+}
+
+// skillBody es la skill sin su frontmatter (`---` … `---`).
+func skillBody(skill string) string {
+	rest, ok := strings.CutPrefix(skill, "---")
+	if !ok {
+		return skill
+	}
+	if _, body, ok := strings.Cut(rest, "\n---"); ok {
+		return strings.TrimLeft(strings.TrimPrefix(body, "-"), "\r\n")
+	}
+	return skill
 }
 
 // writeSkill escribe <root>/unicorn/SKILL.md y devuelve su ruta.

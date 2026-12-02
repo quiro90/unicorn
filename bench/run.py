@@ -66,28 +66,10 @@ def rel(path):
 # ---------- prompts ----------
 
 def render_skill():
-    """skills/unicorn/SKILL.md sin el encabezado, con el motor 'none' y sin fuentes MCP (como el instalador)."""
+    """skills/unicorn/SKILL.md sin el frontmatter: el mismo texto que instala el instalador, que
+    describe la herramienta MCP y que va al bloque opcional de AGENTS.md."""
     text = (REPO / "skills" / "unicorn" / "SKILL.md").read_text(encoding="utf-8")
-    text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
-    out = []
-    marker = re.compile(r"\s*<!-- (engine|sources): (\w+) -->\s*$")
-    for line in text.splitlines():
-        m = marker.search(line)
-        if m:
-            kind, value = m.groups()
-            if (kind, value) in (("engine", "none"), ("engine", "any")):
-                out.append(line[: m.start()])
-            continue
-        out.append(line.replace("{{web_sources}}", ""))
-    return "\n".join(out).strip()
-
-
-def render_agents_block():
-    """El bloque que el instalador agrega a AGENTS.md (installer/agents.go, `agentsBlock`)."""
-    src = (REPO / "installer" / "agents.go").read_text(encoding="utf-8")
-    body = src.split("const agentsBlock = ", 1)[1].split("\n\n", 1)[0]
-    parts = re.findall(r'`([^`]*)`|"((?:[^"\\]|\\.)*)"', body)
-    return "".join(raw or quoted.replace('\\"', '"') for raw, quoted in parts).strip()
+    return re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S).strip()
 
 
 def build_prompt(q, variant):
@@ -95,8 +77,6 @@ def build_prompt(q, variant):
     block = (BENCH / "prompts" / "variants" / f"{variant}.md").read_text(encoding="utf-8").strip()
     if "{skill}" in block:
         block = block.replace("{skill}", render_skill())
-    if "{agents}" in block:
-        block = block.replace("{agents}", render_agents_block())
     web_rule = "" if q.get("reproducible", True) else " o en la web (esta pregunta lo requiere)"
     return (tpl.replace("{variant_block}", block)
                .replace("{web_rule}", web_rule)
@@ -163,13 +143,13 @@ def ensure_index(unicorn, corpus_path, commit, env):
     index_dir.mkdir(parents=True, exist_ok=True)
     print("creando el índice de Unicorn (una vez por commit) ...", flush=True)
     t0 = time.perf_counter()
-    r = subprocess.run([unicorn, "index"], cwd=corpus_path, env=env, capture_output=True, text=True,
+    r = subprocess.run([unicorn, "admin", "index"], cwd=corpus_path, env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     secs = round(time.perf_counter() - t0, 2)
     if r.returncode != 0:
-        sys.exit(f"unicorn index falló:\n{r.stderr}")
+        sys.exit(f"unicorn admin index falló:\n{r.stderr}")
     info = {"seconds": secs, "unicorn_version": run_quiet([unicorn, "--version"]), "date": today(),
-            "status": run_quiet([unicorn, "status"], cwd=corpus_path, env=env)}
+            "status": run_quiet([unicorn, "admin", "status"], cwd=corpus_path, env=env)}
     info_file.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"índice listo en {secs} s")
     return info

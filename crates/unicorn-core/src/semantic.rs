@@ -19,6 +19,8 @@ pub const CACHE_FILE: &str = "semantic.db";
 /// de 15 s en frío. El motor recorta además a 64 tokens.
 const BODY_LINES: usize = 2;
 const BODY_CHARS: usize = 160;
+/// Tope del cuerpo cuando se toman las líneas alrededor de las coincidencias.
+const AROUND_CHARS: usize = 320;
 const SIGNATURE_CHARS: usize = 160;
 
 const SCHEMA: &str = "
@@ -60,11 +62,20 @@ pub fn candidate_text(c: &Candidate) -> String {
         text.push('\n');
         text.extend(signature.chars().take(SIGNATURE_CHARS));
     }
+    let lines: Vec<&str> = c
+        .content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let (picked, max_chars): (Vec<&str>, usize) = match around_matches(&lines, &c.matches) {
+        Some(picked) => (picked, AROUND_CHARS),
+        None => (lines.iter().take(BODY_LINES).copied().collect(), BODY_CHARS),
+    };
     let mut body = String::new();
-    let lines = c.content.lines().map(str::trim).filter(|l| !l.is_empty());
-    for line in lines.take(BODY_LINES) {
-        if body.len() + line.len() > BODY_CHARS {
-            body.extend(line.chars().take(BODY_CHARS.saturating_sub(body.len())));
+    for line in picked {
+        if body.len() + line.len() > max_chars {
+            body.extend(line.chars().take(max_chars.saturating_sub(body.len())));
             break;
         }
         body.push_str(line);
@@ -73,6 +84,40 @@ pub fn candidate_text(c: &Candidate) -> String {
     text.push('\n');
     text.push_str(body.trim_end());
     text
+}
+
+/// La primera línea y cada línea con un término coincidente, con una vecina a cada lado (en
+/// prosa o en una función larga, lo que responde suele estar en el medio). `None` si ningún
+/// término aparece después de las primeras líneas.
+fn around_matches<'a>(lines: &[&'a str], matches: &[String]) -> Option<Vec<&'a str>> {
+    let terms: Vec<String> = matches
+        .iter()
+        .map(|m| m.to_lowercase())
+        .filter(|m| m.len() >= 2)
+        .collect();
+    if terms.is_empty() || lines.len() <= BODY_LINES {
+        return None;
+    }
+    let mut keep = vec![false; lines.len()];
+    keep[0] = true;
+    let mut found = false;
+    for (i, line) in lines.iter().enumerate().skip(BODY_LINES) {
+        let lower = line.to_lowercase();
+        if terms.iter().any(|t| lower.contains(t.as_str())) {
+            found = true;
+            for k in keep.iter_mut().take(i + 2).skip(i - 1) {
+                *k = true;
+            }
+        }
+    }
+    found.then(|| {
+        lines
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .map(|(l, _)| *l)
+            .collect()
+    })
 }
 
 pub fn digest(text: &str) -> [u8; 16] {
@@ -371,5 +416,33 @@ mod tests {
         let t = candidate_text(&c);
         assert!(t.starts_with("src/a.rs\nfunction run\nfn run()\nline 0"));
         assert!(t.contains("line 1") && !t.contains("line 2"));
+    }
+
+    #[test]
+    fn candidate_text_takes_the_lines_around_the_matches() {
+        let content: String = (0..40)
+            .map(|i| match i {
+                25 => "the draft model proposes tokens\n".to_owned(),
+                _ => format!("line {i}\n"),
+            })
+            .collect();
+        let c = Candidate {
+            origin: Origin::local("docs/guide.md", 1, 40),
+            content,
+            symbol: None,
+            kind: None,
+            matches: vec!["draft".into()],
+            signature: None,
+            name_match: false,
+            decl_line: 1,
+            members: vec![],
+        };
+        let t = candidate_text(&c);
+        assert!(t.contains("line 0\n"), "{t}");
+        assert!(
+            t.contains("line 24\nthe draft model proposes tokens\nline 26"),
+            "{t}"
+        );
+        assert!(!t.contains("line 1\n"), "{t}");
     }
 }

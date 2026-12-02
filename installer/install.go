@@ -26,13 +26,15 @@ func install(plan Plan, env environment, ui UI) error {
 	}
 	ui.Info(fmt.Sprintf(text("Configuración escrita en %s", "Configuration written to %s"), configPath(env.home)))
 
-	sourcesFile, err := writeSources(env.home, plan)
+	configFile, err := writeUnicornConfig(env.home, plan)
 	if err != nil {
 		return err
 	}
-	ui.Info(fmt.Sprintf(text("Fuentes escritas en %s", "Sources written to %s"), sourcesFile))
-	if err := recordInstallation(env, plan, "", kindSources, sourcesFile); err != nil {
-		return err
+	if configFile != "" {
+		ui.Info(fmt.Sprintf(text("Key de Brave anotada en %s", "Brave key id written to %s"), configFile))
+		if err := recordInstallation(env, plan, "", kindConfig, configFile); err != nil {
+			return err
+		}
 	}
 
 	if plan.NoPath {

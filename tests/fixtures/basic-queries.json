@@ -15,7 +15,7 @@
       "relevant": [ { "path": "src/layer.rs", "lines": [23, 25] } ] },
     { "id": "f7-title", "query": "set title document",
       "relevant": [ { "path": "web/panel.ts", "lines": [8, 10] } ] },
-    { "id": "f8-drawall", "query": "draw all layers", "args": ["--include", "*.rs"],
+    { "id": "f8-drawall", "query": "draw all layers", "include": ["*.rs"],
       "relevant": [ { "path": "src/renderer.rs", "lines": [12, 14] } ] }
   ]
 }

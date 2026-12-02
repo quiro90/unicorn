@@ -1,4 +1,4 @@
-//! Tokenizador de código: partes de `camelCase`/`PascalCase`/`snake_case`/dígitos
+//! Tokenizador de código: partes de `camelCase`/`PascalCase`/`snake_case`
 //! más el identificador completo, en minúsculas.
 
 const STOPWORDS: &[&str] = &[
@@ -11,7 +11,8 @@ pub fn is_stopword(t: &str) -> bool {
     STOPWORDS.contains(&t)
 }
 
-/// Divide un identificador (`[alfanumérico_]+`) en partes camel/Pascal/snake/dígitos.
+/// Divide un identificador (`[alfanumérico_]+`) en partes camel/Pascal/snake; letras y
+/// números van juntos (`bm25_k1` → bm25, k1).
 pub fn split_identifier(ident: &str) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
     for seg in ident.split('_').filter(|s| !s.is_empty()) {
@@ -21,9 +22,8 @@ pub fn split_identifier(ident: &str) -> Vec<String> {
             if i > 0 {
                 let p = chars[i - 1];
                 let next = chars.get(i + 1).copied();
+                // letras y números quedan juntos: `bm25`, `k1`, `gpt2`, `int32`
                 let boundary = (p.is_lowercase() && c.is_uppercase())
-                    || (p.is_alphabetic() && c.is_ascii_digit())
-                    || (p.is_ascii_digit() && c.is_alphabetic())
                     // HTTPServer -> HTTP | Server
                     || (p.is_uppercase()
                         && c.is_uppercase()
@@ -95,8 +95,9 @@ mod tests {
 
     #[test]
     fn acronym_and_digits() {
-        // el dígito suelto (1 carácter) se descarta
-        assert_eq!(tokenize("HTTPServer2"), ["httpserver2", "http", "server"]);
+        // letras y números van juntos
+        assert_eq!(tokenize("HTTPServer2"), ["httpserver2", "http", "server2"]);
+        assert_eq!(tokenize("bm25_k1"), ["bm25_k1", "bm25", "k1"]);
     }
 
     #[test]

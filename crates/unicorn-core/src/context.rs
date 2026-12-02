@@ -43,28 +43,16 @@ fn token_budget(q: &Query, r: &Retrieved) -> usize {
 
 /// Qué candidatos se consideran y en qué orden; no depende del presupuesto de salida.
 struct Plan {
-    /// Índices de `ranked` que superan `min_score`, en orden de entrega, seguidos de los
-    /// que entran solo por su familia (refs que no cuentan para `max_fragments` ni `max_files`).
+    /// Índices de `ranked` que superan `min_score`, en orden de entrega.
     order: Vec<usize>,
     /// Índices de `ranked` bajo `min_score`.
     below: Vec<usize>,
     /// MMR cambió el orden: la diversidad sustituye al corte por salto de score.
     diversified: bool,
-    /// Por candidato de `ranked`: es miembro de una familia entregable.
-    in_family: Vec<bool>,
 }
 
 fn is_eligible(q: &Query, rk: &Ranked) -> bool {
-    rk.via_family || q.limits.min_score.is_none_or(|min| rk.score >= min)
-}
-
-/// Familia (posición en `Retrieved::families`) a la que pertenece el candidato.
-fn family_of(r: &Retrieved, c: &Candidate) -> Option<usize> {
-    r.families.iter().position(|f| {
-        f.members
-            .iter()
-            .any(|m| m.path == c.origin.path() && m.line == c.start_line())
-    })
+    q.limits.min_score.is_none_or(|min| rk.score >= min)
 }
 
 fn mmr_item(r: &Retrieved, i: usize) -> mmr::Item<'_> {
@@ -73,15 +61,12 @@ fn mmr_item(r: &Retrieved, i: usize) -> mmr::Item<'_> {
         relevance: rk.score,
         file: rk.candidate.origin.path(),
         tokens: unique_tokens(&rk.candidate.content).into_iter().collect(),
-        family: family_of(r, &rk.candidate),
     }
 }
 
 fn plan(q: &Query, r: &Retrieved) -> Plan {
-    let (eligible, below): (Vec<usize>, Vec<usize>) =
+    let (order, below): (Vec<usize>, Vec<usize>) =
         (0..r.ranked.len()).partition(|&i| is_eligible(q, &r.ranked[i]));
-    let (family_refs, order): (Vec<usize>, Vec<usize>) =
-        eligible.into_iter().partition(|&i| r.ranked[i].via_family);
     // las definiciones que impone la vía van primero y no se reordenan
     let fixed = order
         .iter()
@@ -92,16 +77,11 @@ fn plan(q: &Query, r: &Retrieved) -> Plan {
     let items: Vec<mmr::Item> = pool.iter().map(|&i| mmr_item(r, i)).collect();
     let reordered: Vec<usize> = mmr::reorder(&items).into_iter().map(|k| pool[k]).collect();
     let diversified = reordered != pool;
-    let order = [&order[..fixed], &reordered, &order[window..], &family_refs].concat();
+    let order = [&order[..fixed], &reordered, &order[window..]].concat();
     Plan {
         order,
         below,
         diversified,
-        in_family: r
-            .ranked
-            .iter()
-            .map(|rk| family_of(r, &rk.candidate).is_some())
-            .collect(),
     }
 }
 
@@ -258,53 +238,6 @@ fn with_hits(rk: &Ranked, f: Fragment, cost: usize, slot: &Slot) -> (Fragment, u
     (f, cost)
 }
 
-/// Coste en caracteres de entregar el candidato solo como ref.
-fn ref_cost(rk: &Ranked) -> usize {
-    let c = &rk.candidate;
-    let f = make_fragment(rk, c.end_line(), None, false, c.signature.is_some());
-    render_fragment(1, &f).chars().count()
-}
-
-/// Espacio de los miembros de familia: no cuentan para `max_fragments` ni `max_files` (son
-/// refs baratas que completan el flujo) y su coste se reserva, para que el contenido de
-/// los primeros resultados no lo agote.
-struct FamilySpace {
-    /// Caracteres que aún deben quedar libres para los miembros por entregar.
-    pending: usize,
-    /// Miembros ya entregados.
-    delivered: usize,
-}
-
-impl FamilySpace {
-    fn new(r: &Retrieved, plan: &Plan) -> Self {
-        let pending = plan
-            .order
-            .iter()
-            .filter(|&&i| plan.in_family[i])
-            .map(|&i| ref_cost(&r.ranked[i]))
-            .sum();
-        FamilySpace {
-            pending,
-            delivered: 0,
-        }
-    }
-
-    /// Espacio que `rk` deja a los demás miembros. Las refs que solo entran por la familia
-    /// ya son esa reserva; un miembro regular deja la de los otros, no la suya.
-    fn reserved_from(&self, rk: &Ranked, member: bool) -> usize {
-        match (rk.via_family, member) {
-            (true, _) => 0,
-            (false, true) => self.pending.saturating_sub(ref_cost(rk)),
-            (false, false) => self.pending,
-        }
-    }
-
-    fn record(&mut self, cost: usize) {
-        self.pending = self.pending.saturating_sub(cost);
-        self.delivered += 1;
-    }
-}
-
 /// Ubicaciones `path:a-b Símbolo` de los candidatos aún sin resolver.
 fn omitted_refs(ranked: &[Ranked], settled: &[bool]) -> Vec<String> {
     ranked
@@ -375,40 +308,6 @@ fn term_coverage(
                     .filter(|r| r.present.get(i) == Some(&true))
                     .count(),
             }
-        })
-        .collect()
-}
-
-/// Familias con al menos dos miembros entre los fragmentos entregados.
-fn family_lines(families: &[Family], frags: &[Fragment]) -> Vec<FamilyLine> {
-    families
-        .iter()
-        .filter_map(|family| {
-            let members: Vec<FamilyRef> = family
-                .members
-                .iter()
-                .filter_map(|m| {
-                    let at = frags
-                        .iter()
-                        .position(|f| f.origin.path() == m.path && f.lines()[0] == m.line)?;
-                    Some(FamilyRef {
-                        label: m.label.clone(),
-                        fragment: at + 1,
-                        content: frags[at].content.is_some(),
-                    })
-                })
-                .collect();
-            (members.len() >= 2).then(|| FamilyLine {
-                root: family.root.clone(),
-                directory: families
-                    .iter()
-                    .any(|other| !std::ptr::eq(other, family) && other.root == family.root)
-                    .then(|| {
-                        let path = frags[members[0].fragment - 1].origin.path();
-                        path.rsplit_once('/').map_or(".", |(dir, _)| dir).to_owned()
-                    }),
-                members,
-            })
         })
         .collect()
 }
@@ -662,14 +561,12 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     for &i in &plan.below {
         settled[i] = true;
     }
-    let mut family = FamilySpace::new(r, plan);
 
     for &i in &plan.order {
         let rk = &r.ranked[i];
         let c = &rk.candidate;
-        let member = plan.in_family[i];
         // 1. corte adaptativo: salto de score respecto al primero (sin diversidad MMR)
-        if !plan.diversified && !member && top > 0.0 && rk.score < cut_ratio * top {
+        if !plan.diversified && top > 0.0 && rk.score < cut_ratio * top {
             settled[i] = true;
             cut = Some(CutKind::ScoreGap);
             cut_count += 1;
@@ -684,12 +581,9 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
             settled[i] = true;
             continue;
         }
-        // 2. límite de fragmentos (los miembros de familia no cuentan)
-        if !member && frags.len() - family.delivered >= l.max_fragments {
+        // 2. límite de fragmentos
+        if frags.len() >= l.max_fragments {
             limit = Some(LimitKind::Fragments);
-            if family.pending > 0 {
-                continue;
-            }
             break;
         }
         let is_new = !files.contains(c.origin.path());
@@ -699,20 +593,19 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
             continue;
         }
         // 3. archivo nuevo con el cupo lleno: omitir y seguir
-        if is_new && !member && files.len() >= l.max_files {
+        if is_new && files.len() >= l.max_files {
             skipped_files = true;
             continue;
         }
 
-        // 4. refs sin contenido: detail=refs, tope de la vía, resto tras el top o miembro solo de familia
+        // 4. refs sin contenido: detail=refs, tope de la vía o resto tras el top
         let no_content = l.detail == Detail::Refs
-            || rk.via_family
             || r.content_cap.is_some_and(|cap| frags.len() >= cap)
             || (l.detail == Detail::Auto && frags.len() >= AUTO_CONTENT)
             || (l.detail == Detail::Locate
-                && (frags.len() > family.delivered || rk.relevance != Relevance::High));
+                && (!frags.is_empty() || rk.relevance != Relevance::High));
         // 5. coste de cabecera + contenido; recortar líneas o dar el esquema hasta caber
-        let mut remaining = avail.saturating_sub(used + family.reserved_from(rk, member));
+        let mut remaining = avail.saturating_sub(used);
         // ubicar: el contenido del primero deja al menos la mitad para el resto de la lista
         if l.detail == Detail::Locate && !no_content {
             remaining = remaining.min(avail / 2);
@@ -727,15 +620,15 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
                 || r.content_cap.is_some_and(|cap| frags.len() < cap),
             locate: l.detail == Detail::Locate,
         };
-        let full_room = avail.saturating_sub(used + family.reserved_from(rk, member));
-        // sin lugar para el contenido: un miembro de familia o el primero al ubicar van como ref
+        let full_room = avail.saturating_sub(used);
+        // sin lugar para el contenido: el primero al ubicar va como ref
         let as_ref = Slot {
             no_content: true,
             remaining: full_room,
             ..slot
         };
         let fitted = fit_fragment(rk, &slot).or_else(|| {
-            (!no_content && (member || slot.locate))
+            (!no_content && slot.locate)
                 .then(|| fit_fragment(rk, &as_ref))
                 .flatten()
         });
@@ -744,7 +637,6 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
             if (slot.locate || l.detail == Detail::Refs)
                 && f.content.is_none()
                 && f.schema.is_none()
-                && !rk.via_family
             {
                 with_hits(rk, f, cost, &as_ref)
             } else {
@@ -754,18 +646,11 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
         match fitted {
             Some((f, cost)) => {
                 used += cost;
-                if member {
-                    family.record(ref_cost(rk));
-                }
                 files.insert(c.origin.path());
                 settled[i] = true;
                 delivered.push((c.origin.path(), f.lines()[0], f.lines()[1]));
                 delivered_ranked.push(rk);
                 frags.push(f);
-            }
-            // sin espacio: los siguientes siguen su turno si aún hay refs de familia por reservar
-            None if family.pending > 0 && !rk.via_family => {
-                limit = Some(label);
             }
             None => {
                 limit = Some(label);
@@ -805,7 +690,6 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     }
     link_refs(&mut frags);
     link_members(&mut frags);
-    let families = family_lines(&r.families, &frags);
     let coverage = term_coverage(&r.terms, &r.ranked, &delivered_ranked, &frags);
 
     let omitted_all = omitted_refs(&r.ranked, &settled);
@@ -880,11 +764,9 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
         coverage,
         suggestions,
         expanded: r.expanded.clone(),
-        families,
         warnings: r.warnings.clone(),
         stale: r.stale,
         filters: r.filters.clone(),
-        offset: q.offset,
         verbose: l.detail == Detail::Full,
         list_omitted: !matches!(l.detail, Detail::Locate | Detail::Refs),
     }
@@ -926,7 +808,6 @@ mod tests {
             score,
             relevance: Relevance::from_score(score),
             present: vec![],
-            via_family: false,
             boost: 0.0,
         }
     }
@@ -945,12 +826,12 @@ mod tests {
             route: Route::Text,
             token_cap: None,
             content_cap: None,
-            families: vec![],
             warnings: vec![],
             stale: 0,
             sources: vec![],
             filters: None,
             partial: false,
+            similar: vec![],
         }
     }
     fn many(n: usize, lines: u32) -> Retrieved {
@@ -1558,112 +1439,6 @@ mod tests {
 
     /// `regular` resultados sueltos y la familia `Share`: `Update` (pasa `min_score`)
     /// y `Stop`, `Start` (entran solo por la familia).
-    fn family_retrieved(regular: usize) -> Retrieved {
-        let mut v: Vec<Ranked> = (0..regular)
-            .map(|i| named(&format!("r{i}.rs"), &format!("regular{i}"), "text", 0.9))
-            .collect();
-        let members = [
-            ("UpdateShare", 0.7, false),
-            ("StopShare", 0.2, true),
-            ("StartShare", 0.1, true),
-        ];
-        for (name, score, via_family) in members {
-            let mut r = named(&format!("svc/{name}.cs"), name, "body", score);
-            r.via_family = via_family;
-            v.push(r);
-        }
-        let mut rt = retrieved(v);
-        rt.families = vec![Family {
-            root: "Share".into(),
-            members: members
-                .iter()
-                .map(|(n, _, _)| FamilyMember {
-                    label: n.trim_end_matches("Share").into(),
-                    path: format!("svc/{n}.cs"),
-                    line: 1,
-                })
-                .collect(),
-        }];
-        rt
-    }
-
-    #[test]
-    fn family_members_below_min_score_are_delivered_as_refs() {
-        let r = build_context(&Query::new("x"), family_retrieved(0));
-        assert_eq!(r.below_min, 0);
-        let content: Vec<bool> = r.fragments.iter().map(|f| f.content.is_some()).collect();
-        assert_eq!(content, [true, false, false]);
-        let refs: Vec<(&str, usize, bool)> = r.families[0]
-            .members
-            .iter()
-            .map(|m| (m.label.as_str(), m.fragment, m.content))
-            .collect();
-        assert_eq!(
-            refs,
-            [("Update", 1, true), ("Stop", 2, false), ("Start", 3, false)]
-        );
-        let out = render_compact(&r);
-        assert!(
-            out.contains("FAMILY: Share → Update[1] ✓ Stop[2](ref) Start[3](ref)\n"),
-            "{out}"
-        );
-        assert!(render_json(&r).contains("\"families\":[{\"root\":\"Share\""));
-    }
-
-    #[test]
-    fn family_refs_do_not_count_against_max_fragments_or_files() {
-        let mut q = Query::new("x");
-        q.limits.max_fragments = 2;
-        q.limits.max_files = 2;
-        let r = build_context(&q, family_retrieved(3));
-        // 2 resultados sueltos (el tope) y los 3 miembros de la familia, que no cuentan
-        let regular = r
-            .fragments
-            .iter()
-            .filter(|f| f.origin.path().starts_with('r'))
-            .count();
-        assert_eq!(regular, 2);
-        assert_eq!(r.fragments.len(), 5);
-        assert_eq!(r.limit, Some(LimitKind::Fragments));
-        assert_eq!(r.families[0].members.len(), 3);
-    }
-
-    #[test]
-    fn family_refs_keep_their_space_when_content_would_use_it_all() {
-        let mut q = Query::new("x");
-        q.limits.max_tokens = 333;
-        let mut rt = family_retrieved(0);
-        let long: Vec<String> = (0..200).map(|i| format!("line number {i}")).collect();
-        rt.ranked[0].candidate.content = long.join("\n");
-        let start = rt.ranked[0].candidate.start_line();
-        rt.ranked[0].candidate.origin.set_lines([start, 200]);
-        let r = build_context(&q, rt);
-        assert_eq!(r.fragments.len(), 3, "{}", render_compact(&r));
-        assert!(r.fragments[0].truncated);
-        assert!(estimate_tokens(&render_compact(&r)) <= 333);
-    }
-
-    #[test]
-    fn family_member_with_an_oversized_line_still_gets_a_reference() {
-        let mut q = Query::new("x");
-        q.limits.max_tokens = 333;
-        let mut rt = family_retrieved(0);
-        rt.ranked[0].candidate.content = "x".repeat(4_000);
-        let response = build_context(&q, rt);
-        assert_eq!(response.families[0].members.len(), 3);
-        assert!(response.fragments[0].content.is_none());
-        assert!(estimate_tokens(&render_compact(&response)) <= 333);
-    }
-
-    #[test]
-    fn score_gap_cut_never_drops_family_refs() {
-        let mut rt = family_retrieved(0);
-        rt.ranked[0].score = 1.0;
-        let r = build_context(&Query::new("x"), rt);
-        assert_eq!(r.fragments.len(), 3);
-        assert_eq!(r.cut, None);
-    }
-
     /// Contenedor de 60 líneas con tres miembros; el candidato trae solo `content_lines`.
     fn container(content_lines: u32) -> Ranked {
         let mut c = cand("src/poller.rs", 1, content_lines);

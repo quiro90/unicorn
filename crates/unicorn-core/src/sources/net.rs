@@ -17,10 +17,10 @@ use anyhow::Result;
 use ureq::http::Uri;
 use ureq::unversioned::transport::DefaultConnector;
 
-use super::config::Limits;
 use super::guard::{self, GuardedResolver};
 use super::robots::Robots;
 use super::store::{Cached, Store};
+use crate::config::WebLimits as Limits;
 
 /// URL del proyecto: el contacto que piden las APIs (Wikimedia) sin datos de la persona.
 pub const REPOSITORY: &str = "https://github.com/quiro90/unicorn";
@@ -57,6 +57,8 @@ pub enum NetError {
         wait: Duration,
     },
     Status(u16),
+    /// La respuesta no es texto (imagen, binario, comprimido…): es una descarga.
+    NotText(String),
     Other(String),
 }
 
@@ -73,6 +75,7 @@ impl fmt::Display for NetError {
                 )
             }
             Self::Status(code) => write!(f, "respuesta HTTP {code}"),
+            Self::NotText(mime) => write!(f, "contenido no textual ({mime})"),
             Self::Other(msg) => f.write_str(msg),
         }
     }
@@ -126,7 +129,7 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// Política base con los límites de `sources.toml` (5 s y 1 MB por defecto).
+    /// Política base con los límites de `[web.limits]` de `unicorn.toml` (5 s y 1 MB por defecto).
     pub fn new(limits: &Limits) -> Self {
         Self {
             min_interval: Duration::ZERO,
@@ -530,7 +533,7 @@ impl Page {
     fn ensure_textual(self) -> Result<Self> {
         match self.content_type.as_deref() {
             Some(mime) if !guard::is_textual(mime) => {
-                Err(NetError::Other(format!("contenido no textual ({mime})")).into())
+                Err(NetError::NotText(mime.to_owned()).into())
             }
             _ => Ok(self),
         }

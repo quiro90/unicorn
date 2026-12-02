@@ -1,6 +1,6 @@
 use crate::model::{
-    FamilyLine, Filters, Fragment, Response, STALE_WARN_THRESHOLD, SchemaMember, SourceStatus,
-    Status, TermCoverage,
+    Filters, Fragment, Response, STALE_WARN_THRESHOLD, SchemaMember, SourceStatus, Status,
+    TermCoverage,
 };
 
 /// Bloque compacto de un fragmento (`n` es 1-based).
@@ -96,29 +96,6 @@ fn render_schema(members: &[SchemaMember]) -> String {
     s
 }
 
-/// Línea `FAMILY: Raíz → Start[3](ref) Update[1] ✓`: entre corchetes el fragmento del
-/// miembro; ✓ si lleva contenido, (ref) si no.
-fn render_family(family: &FamilyLine) -> String {
-    let members: Vec<String> = family
-        .members
-        .iter()
-        .map(|m| match m.content {
-            true => format!("{}[{}] ✓", m.label, m.fragment),
-            false => format!("{}[{}](ref)", m.label, m.fragment),
-        })
-        .collect();
-    let directory = family
-        .directory
-        .as_ref()
-        .map_or(String::new(), |d| format!(" ({d})"));
-    format!(
-        "FAMILY: {}{} → {}\n",
-        family.root,
-        directory,
-        members.join(" ")
-    )
-}
-
 /// Línea `COVERAGE: t1 ✓2 · t2 ✓1+2ref · t3 ref1 · t4 ✗`: ✓ con los fragmentos entregados donde el
 /// término se ve; `ref` con los que lo tienen solo en lo no mostrado (refs o la parte recortada).
 fn render_coverage(coverage: &[TermCoverage]) -> String {
@@ -147,7 +124,7 @@ fn render_sources(sources: &[SourceStatus]) -> String {
 }
 
 /// Formato `compact` (por defecto).
-/// `FILTER: +lib/ -*.md · kind: const (12 files, 3 dirs out) · no match: nada/`
+/// `FILTER: +lib/ -*.md (12 files, 3 dirs out) · no match: nada/`
 pub fn render_filters(f: &Filters) -> String {
     let mut groups: Vec<String> = Vec::new();
     let paths: Vec<String> = f
@@ -158,21 +135,6 @@ pub fn render_filters(f: &Filters) -> String {
         .collect();
     if !paths.is_empty() {
         groups.push(paths.join(" "));
-    }
-    if !f.kind.is_empty() {
-        groups.push(format!("kind: {}", f.kind.join(" ")));
-    }
-    if !f.must.is_empty() {
-        groups.push(format!("must: {}", f.must.join(", ")));
-    }
-    if !f.not.is_empty() {
-        groups.push(format!("not: {}", f.not.join(", ")));
-    }
-    if !f.prefer.is_empty() {
-        groups.push(format!("prefer: {}", f.prefer.join(" ")));
-    }
-    if let Some(n) = &f.near {
-        groups.push(format!("near: {n}"));
     }
     let mut s = format!("FILTER: {}", groups.join(" · "));
     if f.has_path_filters() {
@@ -221,16 +183,9 @@ pub fn render_compact(r: &Response) -> String {
         s.pop();
         s.push_str(&format!("  STALE: {}\n", r.stale));
     }
-    if r.offset > 0 {
-        s.pop();
-        s.push_str(&format!("  OFFSET: {}\n", r.offset));
-        if r.status == Status::Empty {
-            s.push_str("HINT: no more results at this offset; use --fresh to start over\n");
-        }
-    }
     if r.stale > STALE_WARN_THRESHOLD {
         s.push_str(&format!(
-            "WARNING: {} files changed since the last index; run `unicorn index`\n",
+            "WARNING: {} files changed since the last index; run `unicorn admin index`\n",
             r.stale
         ));
     }
@@ -262,9 +217,6 @@ pub fn render_compact(r: &Response) -> String {
         s.push_str(&r.suggestions.join(", "));
         s.push('\n');
     }
-    for family in &r.families {
-        s.push_str(&render_family(family));
-    }
     for (i, f) in r.fragments.iter().enumerate() {
         s.push_str(&render_fragment(i + 1, f));
     }
@@ -293,26 +245,20 @@ fn render_lean(r: &Response) -> String {
     if let Some(l) = r.limit {
         s.push_str(&format!("  LIMIT: {}", l.as_str()));
     }
-    if r.offset > 0 {
-        s.push_str(&format!("  OFFSET: {}", r.offset));
-    }
     if r.stale > 0 {
         s.push_str(&format!("  STALE: {}", r.stale));
     }
     s.push('\n');
-    if r.offset > 0 && r.status == Status::Empty {
-        s.push_str("HINT: no more results at this offset; use --fresh to start over\n");
-    }
     match r.status {
         Status::Weak => {
             s.push_str("WEAK: no strong match; these are only the closest, not evidence\n")
         }
-        Status::Empty if r.offset == 0 => s.push_str("EMPTY: nothing matched this search\n"),
+        Status::Empty => s.push_str("EMPTY: nothing matched this search\n"),
         _ => {}
     }
     if r.stale > STALE_WARN_THRESHOLD {
         s.push_str(&format!(
-            "WARNING: {} files changed since the last index; run `unicorn index`\n",
+            "WARNING: {} files changed since the last index; run `unicorn admin index`\n",
             r.stale
         ));
     }
@@ -338,9 +284,6 @@ fn render_lean(r: &Response) -> String {
         s.push_str("TRY: ");
         s.push_str(&r.suggestions.join(", "));
         s.push('\n');
-    }
-    for family in &r.families {
-        s.push_str(&render_family(family));
     }
     for (i, f) in r.fragments.iter().enumerate() {
         s.push_str(&render_fragment(i + 1, f));

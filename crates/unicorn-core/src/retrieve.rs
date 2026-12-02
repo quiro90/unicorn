@@ -5,18 +5,17 @@ use anyhow::{Result, anyhow};
 use regex::{Regex, RegexBuilder};
 
 use crate::chunk::{
-    Chunk, EXACT_SYMBOL_SCORE, chunk_file_in, constant_chunks_at_hits, is_documentation_line,
-    split_doc, symbol_chunks_in,
+    Chunk, EXACT_SYMBOL_SCORE, chunk_file_in, constant_chunks_at_hits, is_comment_line,
+    is_documentation_line, is_markdown, split_doc, symbol_chunks_in,
 };
 use crate::corpus::{Corpus, FileText, Loaded};
 use crate::definition::{Defines, Definitions};
-use crate::expand::{self, Expansion, Stems, Synonyms};
+use crate::expand::{self, Stems, Synonyms};
 use crate::model::*;
 use crate::prefilter::Prefilter;
 use crate::query::{identifier_words, preferred_mode};
-use crate::related;
 use crate::score::{self, Fields, Term};
-use crate::tokenize::{tokenize, unique_tokens};
+use crate::tokenize::{is_stopword, tokenize, unique_tokens};
 use crate::walk::SourceFile;
 
 /// Tope interno de fragmentos candidatos antes de `build_context`.
@@ -37,14 +36,15 @@ const SYMBOL_ROUTE_TOKENS: usize = 500;
 /// Presupuesto de la vía mixta: las definiciones más unas pocas refs de texto.
 const MIXED_ROUTE_TOKENS: usize = 670;
 
+/// Constantes de nivel superior como fragmentos propios (paso 06 de `unicorn-familiar-tools`).
+const HEADER_CONSTANTS: bool = true;
+
 /// Comienzo del aviso de archivos que no se leyeron por el plazo.
 const PARTIAL_WARNING: &str = "partial:";
 
 struct Frag {
     cand: Candidate,
     is_test: bool,
-    /// La ruta coincide con `--prefer`.
-    preferred: bool,
     /// Generado, vendorizado, lockfile, `.claude/` o `.agents/` (salvo que la consulta lo nombre).
     is_noise: bool,
     /// Fracción (0..1) de la señal de nombre: términos en símbolo/firma (satura en 3).
@@ -58,6 +58,9 @@ struct Frag {
     defines: Defines,
     /// Lo que sumó `defines` al score.
     boost: f32,
+    /// 0..1: qué tan juntos aparecen los términos de la consulta en el código (ver
+    /// [`FileContext::proximity`]).
+    proximity: f32,
 }
 
 enum Outcome {
@@ -79,7 +82,7 @@ pub fn retrieve(q: &Query) -> Result<Retrieved> {
     let mut found = route(q, &corpus)?;
     found.stale = corpus.stale();
     found.warnings.extend(corpus.warnings().iter().cloned());
-    found.filters = query_filters(q, &corpus);
+    found.filters = corpus.filters().cloned();
     found.partial = corpus.partial()
         || found
             .warnings
@@ -143,7 +146,7 @@ fn mixed(q: &Query, corpus: &Corpus, whole_query_tried: bool) -> Result<Option<R
     if exact.is_empty() {
         return Ok(None);
     }
-    let mut found = search_with(q, corpus, Mode::Text, Relations::Skip)?;
+    let mut found = search_with(q, corpus, Mode::Text, Feedback::Skip)?;
     found
         .ranked
         .retain(|r| !exact.iter().any(|e| overlaps(&e.candidate, &r.candidate)));
@@ -244,12 +247,11 @@ fn query_tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Si la búsqueda de texto se enriquece con el grafo de relaciones (segunda pasada, PageRank, familias).
+/// Si la búsqueda de texto admite la expansión por realimentación (`prf`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Relations {
-    Use,
-    /// En la vía mixta mandan las definiciones exactas y el texto va solo como refs baratas:
-    /// ni las familias ni la segunda pasada responden a lo que se pidió.
+enum Feedback {
+    Allow,
+    /// En la vía mixta mandan las definiciones exactas y el texto va solo como refs baratas.
     Skip,
 }
 
@@ -257,10 +259,10 @@ enum Relations {
 const MAX_STEM_VARIANTS: usize = 8;
 
 fn search(q: &Query, corpus: &Corpus, mode: Mode) -> Result<Retrieved> {
-    search_with(q, corpus, mode, Relations::Use)
+    search_with(q, corpus, mode, Feedback::Allow)
 }
 
-fn search_with(q: &Query, corpus: &Corpus, mode: Mode, relations: Relations) -> Result<Retrieved> {
+fn search_with(q: &Query, corpus: &Corpus, mode: Mode, feedback: Feedback) -> Result<Retrieved> {
     // los errores de regex salen antes de recorrer nada
     let (mut terms, matcher) = build_matcher(q, mode)?;
     let main_terms: Vec<String> = terms
@@ -268,7 +270,7 @@ fn search_with(q: &Query, corpus: &Corpus, mode: Mode, relations: Relations) -> 
         .filter(|t| t.weight >= 1.0)
         .map(|t| t.text.clone())
         .collect();
-    let text_route = mode == Mode::Text && relations == Relations::Use;
+    let text_route = mode == Mode::Text && feedback == Feedback::Allow;
     let synonyms = Synonyms::new(&main_terms, mode == Mode::Text && q.expansion.synonyms);
     let stems = (mode == Mode::Text && q.expansion.stem).then(|| Stems::new(&main_terms));
     let mut literals = main_terms.clone();
@@ -280,20 +282,6 @@ fn search_with(q: &Query, corpus: &Corpus, mode: Mode, relations: Relations) -> 
             term.weight = synonym.weight;
         } else {
             terms.push(synonym);
-        }
-    }
-    // `--near`: los identificadores del lugar entran como términos de bajo peso
-    if text_route && let Some(near) = &q.near {
-        for t in &near.terms {
-            if terms.iter().any(|x| &x.text == t) {
-                continue;
-            }
-            literals.push(t.clone());
-            expanded.push(t.clone());
-            terms.push(Term {
-                text: t.clone(),
-                weight: score::NEAR_WEIGHT,
-            });
         }
     }
     let definitions = Definitions::of_query(&q.text);
@@ -310,7 +298,6 @@ fn search_with(q: &Query, corpus: &Corpus, mode: Mode, relations: Relations) -> 
         } else {
             Prefilter::any_substring(literals)
                 .with_stems(stems.as_ref().map_or_else(Vec::new, Stems::keys))
-                .require_all(&q.must.literals())
         };
         let expanded_matcher = (literals.len() != main_terms.len())
             .then(|| literal_matcher(literals))
@@ -331,8 +318,7 @@ fn search_with(q: &Query, corpus: &Corpus, mode: Mode, relations: Relations) -> 
                 },
             )
         });
-        let (mut frags, warnings) = gather(outcomes);
-        apply_scope(q, &mut frags);
+        let (frags, warnings) = gather(outcomes);
         Ok((
             rank(frags, mode, terms, report_terms, q, &synonyms, feedback),
             warnings,
@@ -360,23 +346,7 @@ fn search_with(q: &Query, corpus: &Corpus, mode: Mode, relations: Relations) -> 
     let low_confidence =
         mode != Mode::Regex && ranked.first().is_some_and(|r| r.score < MEDIUM_SCORE);
 
-    let mut families = Vec::new();
-    if text_route {
-        ranked.extend(expansion_candidates(corpus, q, &ranked, &main_terms));
-        // `--near`: los fragmentos del lugar siembran el grafo; no se entregan si no coinciden
-        let near_of = |r: &Ranked| {
-            q.near.as_ref().is_some_and(|n| {
-                let [a, b] = r.candidate.origin.lines().unwrap_or([0, 0]);
-                n.overlaps(r.candidate.origin.path(), a, b)
-            })
-        };
-        let seeds: Vec<usize> = (0..ranked.len()).filter(|&i| near_of(&ranked[i])).collect();
-        let related = related::relate_seeded(ranked, min_score(q), MAX_CANDIDATES, &seeds);
-        (ranked, families) = (related.ranked, related.families);
-        ranked.retain(|r| !(near_of(r) && r.candidate.matches.is_empty()));
-    } else {
-        ranked.truncate(MAX_CANDIDATES);
-    }
+    ranked.truncate(MAX_CANDIDATES);
     if q.limits.detail == Detail::Full {
         attach_whole_files(&mut ranked, corpus);
     }
@@ -390,97 +360,16 @@ fn search_with(q: &Query, corpus: &Corpus, mode: Mode, relations: Relations) -> 
         route: mode.into(),
         token_cap: None,
         content_cap: None,
-        families,
         warnings,
         stale: 0,
         filters: None,
         partial: false,
         sources: vec![],
+        similar: vec![],
     })
 }
 
-fn min_score(q: &Query) -> f32 {
-    q.limits.min_score.unwrap_or(0.0)
-}
-
-/// Segunda pasada: llamadores de los mejores símbolos y miembros de su familia en
-/// los archivos que la primera no tocó. Entran sin score léxico (0): solo valen
-/// por su relación con los resultados.
-fn expansion_candidates(
-    corpus: &Corpus,
-    q: &Query,
-    ranked: &[Ranked],
-    main_terms: &[String],
-) -> Vec<Ranked> {
-    let Some(plan) = Expansion::plan(ranked, main_terms) else {
-        return Vec::new();
-    };
-    let known: BTreeSet<&str> = ranked.iter().map(|r| r.candidate.origin.path()).collect();
-    let outcomes: Vec<Outcome> = corpus.process(&plan.prefilter, &known, |f, loaded| {
-        process_file(
-            f,
-            loaded,
-            q,
-            Mode::Text,
-            Matching {
-                re: &plan.matcher,
-                terms: main_terms,
-                literals: main_terms,
-                stems: None,
-                definitions: None,
-            },
-        )
-    });
-    let (mut frags, _) = gather(outcomes);
-    apply_scope(q, &mut frags);
-    let mut extra: Vec<Ranked> = frags
-        .into_iter()
-        .filter(|f| plan.accepts(&f.cand))
-        .map(|f| ranked_from(f, 0.0, main_terms))
-        .collect();
-    extra.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
-    extra
-}
-
 /// Junta los fragmentos de todos los archivos y avisa de los omitidos.
-/// Lo que se aplicó: los filtros del recorrido más los de fragmento de la consulta.
-fn query_filters(q: &Query, corpus: &Corpus) -> Option<Filters> {
-    let mut f = corpus.filters().cloned();
-    if !q.kind.is_empty() {
-        f.get_or_insert_default().kind = q.kind.describe();
-    }
-    if !q.must.is_empty() {
-        f.get_or_insert_default().must = q.must.raw.clone();
-    }
-    if !q.not.is_empty() {
-        f.get_or_insert_default().not = q.not.raw.clone();
-    }
-    if !q.prefer.is_empty() {
-        f.get_or_insert_default().prefer = q.prefer.applied.clone();
-    }
-    if let Some(n) = &q.near {
-        f.get_or_insert_default().near = Some(n.spec.clone());
-    }
-    f
-}
-
-/// Filtros duros por fragmento que pidió quien busca (`--kind`, `--must`, `--not`). Van
-/// antes del ranking: lo que se quita no ocupa lugares de `max_fragments`.
-fn apply_scope(q: &Query, frags: &mut Vec<Frag>) {
-    if q.kind.is_empty() && q.must.is_empty() && q.not.is_empty() {
-        return;
-    }
-    frags.retain(|f| {
-        let path = f.cand.origin.path();
-        let tokens = f.fields.content_slices();
-        // una definición de lo buscado cuenta como fn/type/const aunque el índice no la nombre
-        (q.kind.allows(f.cand.kind.as_deref(), path)
-            || f.defines != Defines::No && q.kind.wants_code())
-            && q.must.all_in(&tokens)
-            && !q.not.any_in(&tokens)
-    });
-}
-
 fn gather(outcomes: Vec<Outcome>) -> (Vec<Frag>, Vec<String>) {
     let (mut large, mut binary, mut late) = (0usize, 0usize, 0usize);
     let mut frags = Vec::new();
@@ -587,6 +476,9 @@ fn rank(
         .enumerate()
         .map(|(i, f)| {
             let mut s = scoring.base_score(i, &f);
+            if mode == Mode::Text && q.proximity && s > 0.0 {
+                s = (s + score::PROXIMITY_BONUS * f.proximity).min(1.0);
+            }
             if f.is_test && !query_mentions_test {
                 s *= score::TEST_PENALTY;
             }
@@ -596,14 +488,6 @@ fn rank(
             (f, s, i)
         })
         .collect();
-    // `--prefer` reordena sin quitar: el preferido pasa adelante, pero no supera al mejor sin
-    // boost por más de un margen, así el corte por salto de score y los umbrales no cambian
-    let top = scored.iter().map(|(_, s, _)| *s).fold(0.0f32, f32::max);
-    for (f, s, _) in &mut scored {
-        if f.preferred {
-            *s = (*s * score::PREFER_BOOST).min(top + score::PREFER_MARGIN);
-        }
-    }
     // la definición de lo buscado va antes que sus usos (si ya es de relevancia media: una
     // definición floja no salta adelante); el bono queda aparte para el corte por salto
     for (f, s, _) in &mut scored {
@@ -649,11 +533,6 @@ fn rank(
     }
 }
 
-/// Desempate determinista: archivo y primera línea.
-fn order_key(r: &Ranked) -> (&str, u32) {
-    (r.candidate.origin.path(), r.candidate.start_line())
-}
-
 fn ranked_from(f: Frag, score: f32, report_terms: &[String]) -> Ranked {
     Ranked {
         relevance: Relevance::from_score(score),
@@ -662,7 +541,6 @@ fn ranked_from(f: Frag, score: f32, report_terms: &[String]) -> Ranked {
             .iter()
             .map(|t| f.fields.has_content(t))
             .collect(),
-        via_family: false,
         boost: f.boost,
         candidate: f.cand,
     }
@@ -723,9 +601,6 @@ fn process_file(
     if stems.is_none() && !re.is_match(&content) {
         return Outcome::Skip;
     }
-    if !q.must.is_empty() && !q.must.maybe_all_in(&content.to_lowercase()) {
-        return Outcome::Skip;
-    }
     let lines: Vec<&str> = content.lines().collect();
     let line_tokens = line_tokens
         .as_deref()
@@ -758,9 +633,20 @@ fn process_file(
         if !hits.iter().any(|&h| h) {
             return Outcome::Skip;
         }
+        // el esquema se calcula una vez para los dos fragmentadores
+        let structure = match structure {
+            crate::syntax::Structure::Parse if HEADER_CONSTANTS && !is_markdown(&f.rel) => {
+                crate::syntax::Structure::Known(
+                    crate::syntax::outline(&f.rel, &content).map(std::sync::Arc::new),
+                )
+            }
+            known => known,
+        };
         let mut chunks = chunk_file_in(&f.rel, &content, &structure, &hits, literals, max_lines);
-        if q.kind.wants_const() {
-            chunks.extend(constant_chunks_at_hits(&f.rel, &content, &structure, &hits));
+        if HEADER_CONSTANTS {
+            chunks.extend(constant_chunks_at_hits(
+                &f.rel, &content, &structure, &hits, terms,
+            ));
         }
         chunks.into_iter().map(|c| (c, None)).collect()
     };
@@ -775,8 +661,6 @@ fn process_file(
         definitions,
         test_path: is_test_path(&f.rel),
         is_noise: is_noise_path(&f.rel, &q.text),
-        preferred: q.prefer.matches(&f.rel),
-        near: q.near.as_ref(),
         // primera línea de un bloque de tests (`#[cfg(test)]` / `mod tests`)
         test_from: lines.iter().position(|l| {
             let t = l.trim_start();
@@ -803,30 +687,10 @@ struct FileContext<'a> {
     definitions: Option<&'a Definitions>,
     test_path: bool,
     is_noise: bool,
-    preferred: bool,
-    /// `--near`: los fragmentos que nombran sus identificadores suben como con `--prefer`.
-    near: Option<&'a crate::near::Near>,
     test_from: Option<usize>,
 }
 
 impl FileContext<'_> {
-    /// El fragmento está fuera del lugar de `--near` y nombra alguno de sus identificadores.
-    fn near_linked(&self, c: &Chunk, body: &[&str]) -> bool {
-        let Some(near) = self.near else { return false };
-        if near.overlaps(&self.file.display, c.start as u32 + 1, c.end as u32 + 1) {
-            return false;
-        }
-        let text = body.join(" ").to_lowercase();
-        // solo código y solo identificadores de varias partes (su forma `snake_case`): los docs
-        // nombran de todo y una palabra suelta enlaza con cualquier cosa
-        crate::scope::is_code_path(&self.file.rel)
-            && near.terms.iter().any(|t| {
-                t.contains('_')
-                    && t.chars().count() >= crate::near::LINK_MIN_CHARS
-                    && text.contains(t.as_str())
-            })
-    }
-
     fn fragment(&self, c: Chunk, direct_score: Option<f32>) -> Frag {
         let body_lines = &self.lines[c.start..=c.end];
         let (doc, body) = self.content_tokens(&c);
@@ -874,7 +738,6 @@ impl FileContext<'_> {
         Frag {
             is_test: self.test_path || c.is_test || self.test_from.is_some_and(|t| c.start >= t),
             is_noise: self.is_noise,
-            preferred: self.preferred || self.near_linked(&c, body_lines),
             name_frac: (name_hits as f32 / NAME_SATURATION).min(1.0),
             direct_score,
             regex_hits,
@@ -883,6 +746,7 @@ impl FileContext<'_> {
                 .definitions
                 .map_or(Defines::No, |d| d.classify(body_lines)),
             boost: 0.0,
+            proximity: self.proximity(&c),
             cand: Candidate {
                 origin: Origin::local(
                     self.file.display.clone(),
@@ -900,6 +764,46 @@ impl FileContext<'_> {
             },
             fields,
         }
+    }
+
+    /// Fracción de los términos de la consulta (desde el segundo) que aparecen juntos en
+    /// [`score::PROXIMITY_WINDOW`] líneas seguidas de código o de un comentario pegado a una
+    /// declaración. Las docs y la prosa no cuentan: subirían texto que solo menciona las palabras.
+    fn proximity(&self, c: &Chunk) -> f32 {
+        let terms: Vec<&String> = self.terms.iter().filter(|t| !is_stopword(t)).collect();
+        if terms.len() < 2 || self.mode != Mode::Text || !crate::run::is_code(&self.file.rel) {
+            return 0.0;
+        }
+        let lines = &self.lines[c.start..=c.end];
+        // un comentario cuenta si la línea siguiente no está en blanco (pegado a algo)
+        let counts = |k: usize| {
+            let l = lines[k];
+            !l.trim().is_empty()
+                && (!is_comment_line(l) || lines.get(k + 1).is_some_and(|n| !n.trim().is_empty()))
+        };
+        let tokens: Vec<Vec<String>> = (0..lines.len())
+            .map(|k| match self.line_tokens {
+                Some(t) => t[c.start + k]
+                    .split_ascii_whitespace()
+                    .map(str::to_owned)
+                    .collect(),
+                None => tokenize(lines[k]),
+            })
+            .collect();
+        let mut best = 0;
+        for k in 0..lines.len() {
+            let window = k..(k + score::PROXIMITY_WINDOW).min(lines.len());
+            let present = terms
+                .iter()
+                .filter(|t| {
+                    window
+                        .clone()
+                        .any(|j| counts(j) && tokens[j].iter().any(|x| x == **t))
+                })
+                .count();
+            best = best.max(present);
+        }
+        best.saturating_sub(1) as f32 / (terms.len() - 1) as f32
     }
 
     fn content_tokens(&self, chunk: &Chunk) -> (Vec<String>, Vec<String>) {
@@ -1103,7 +1007,6 @@ mod route_helper_tests {
             score: 0.5,
             relevance: Relevance::Medium,
             present: vec![],
-            via_family: true,
             boost: 0.0,
         }
     }

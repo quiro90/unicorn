@@ -14,8 +14,8 @@ import (
 const (
 	kindSkill = "skill"
 	kindMCP   = "mcp"
-	// kindSources es <home>/sources.toml; no es de ningún cliente.
-	kindSources = "sources"
+	// kindConfig es <home>/unicorn.toml; no es de ningún cliente.
+	kindConfig = "config"
 	// kindKey es una key del almacén seguro: File es su id (nunca su valor).
 	kindKey = "key"
 )
@@ -71,7 +71,7 @@ func readRegistry(home string) ([]installation, error) {
 // el instalador acaba de escribir.
 func recordInstallation(env environment, plan Plan, client, kind, file string) error {
 	entry := installation{Scope: plan.Scope, Root: plan.Project, Client: client, Kind: kind, File: file, InstalledAt: time.Now().UTC()}
-	if plan.Scope == scopeUser || kind == kindSources || kind == kindKey { // sources.toml y las keys son globales
+	if plan.Scope == scopeUser || kind == kindConfig || kind == kindKey { // unicorn.toml y las keys son globales
 		entry.Scope, entry.Root = scopeUser, env.userHome
 	}
 	entries, err := readRegistry(env.home)

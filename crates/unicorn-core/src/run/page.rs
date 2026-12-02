@@ -1,0 +1,470 @@
+//! Salida por etapas, con un mensaje corto al inicio de cada una:
+//! `-- high relevance` (lo mejor con contenido, hasta `content_tokens`), `-- low relevance` (el
+//! resto en el formato de la herramienta, hasta `total_tokens`), y al final lo omitido, lo que
+//! quedó afuera por tope y, si corresponde, `TRY`/`STOP`.
+use std::collections::BTreeSet;
+
+use super::analyze::{Intent, RankedLines, excerpt};
+use super::found::{Content, Hit, Output};
+use super::strikes::{Status, Tally};
+use crate::config::Output as Limits;
+use crate::model::Ranked;
+use crate::tokens::chars_for;
+
+/// Caracteres de una línea mostrada.
+const LINE_CHARS: usize = 200;
+/// Tokens reservados para el pie (avisos, omitidos, `-- N more`, `TRY`/`STOP`).
+const FOOTER_TOKENS: usize = 70;
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    let cut: String = s.chars().take(max).collect();
+    format!("{cut}…")
+}
+
+/// Página en construcción con su presupuesto.
+struct Page {
+    body: String,
+    foot: Vec<String>,
+    total_chars: usize,
+}
+
+impl Page {
+    fn new(limits: &Limits) -> Self {
+        Page {
+            body: String::new(),
+            foot: vec![],
+            total_chars: chars_for(limits.total_tokens.saturating_sub(FOOTER_TOKENS)),
+        }
+    }
+
+    fn fits(&self, extra: &str) -> bool {
+        self.body.chars().count() + extra.chars().count() <= self.total_chars
+    }
+
+    fn finish(self) -> String {
+        let mut s = self.body;
+        for f in self.foot {
+            s.push_str(&f);
+            s.push('\n');
+        }
+        s
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Con qué se buscó la relación, para el mensaje de omitidos.
+fn ranking_flags(intent: &Intent) -> &'static str {
+    match (
+        intent.words.is_empty(),
+        intent.zones.is_empty() && intent.weight_words.is_empty(),
+    ) {
+        (false, true) => "--words",
+        (true, false) => "--weight",
+        _ => "--words/--weight",
+    }
+}
+
+/// `-- omitted N files with no relation to --words`.
+pub fn omitted_line(n: usize, noun: (&str, &str), intent: &Intent) -> Option<String> {
+    (n > 0).then(|| {
+        format!(
+            "-- omitted {} with no relation to {}",
+            plural(n, noun.0, noun.1),
+            ranking_flags(intent)
+        )
+    })
+}
+
+/// Pie común: avisos de la herramienta, corte de la salida, strikes.
+fn common_foot(
+    page: &mut Page,
+    out: &Output,
+    max_lines: usize,
+    tally: &Tally,
+    try_names: &[String],
+) {
+    for n in &out.notes {
+        page.foot.push(clip(n, LINE_CHARS));
+    }
+    if out.cut {
+        page.foot.push(format!(
+            "-- output cut at {max_lines} lines or the time limit; narrow with -g or a path"
+        ));
+    }
+    strikes_foot(&mut page.foot, tally, try_names);
+}
+
+/// `TRY:` en una búsqueda débil y `STOP:` cuando se llegó al tope de strikes.
+pub fn strikes_foot(foot: &mut Vec<String>, tally: &Tally, try_names: &[String]) {
+    match tally.status {
+        Status::Weak if !try_names.is_empty() => foot.push(format!(
+            "TRY: {} (real names from the results)",
+            try_names.join(", ")
+        )),
+        Status::Weak => foot.push("TRY: other words, or the names the code uses".into()),
+        _ => {}
+    }
+    foot.extend(stop_line(tally));
+}
+
+/// `STOP:` cuando se llegó al tope de strikes (2 vacíos o 3 débiles seguidos).
+pub fn stop_line(tally: &Tally) -> Option<String> {
+    tally.stop().then(|| {
+        format!(
+            "STOP: no useful results in {} searches; answer with what you have or change the approach",
+            tally.streak
+        )
+    })
+}
+
+/// Sin resultados: una línea, y el pie de strikes.
+pub fn no_results(out: &Output, tally: &Tally) -> String {
+    let mut s = format!("-- no results ({})\n", out.engine);
+    let mut foot = vec![];
+    for n in &out.notes {
+        foot.push(clip(n, LINE_CHARS));
+    }
+    strikes_foot(&mut foot, tally, &[]);
+    for f in foot {
+        s.push_str(&f);
+        s.push('\n');
+    }
+    s
+}
+
+/// Error de la herramienta: su mensaje tal cual. No es strike.
+pub fn error(out: &Output, message: &str) -> String {
+    let mut s = format!("-- error ({}):\n", out.engine);
+    for l in message.lines().take(10) {
+        s.push_str(&clip(l, LINE_CHARS));
+        s.push('\n');
+    }
+    for n in &out.notes {
+        s.push_str(n);
+        s.push('\n');
+    }
+    s
+}
+
+/// Salida de una herramienta que no se rankea (escrituras, envíos): stdout y stderr tal cual,
+/// con el tope total, y el código de salida si falló.
+pub fn direct(name: &str, ran: &super::exec::Ran, limits: &Limits) -> String {
+    let budget = chars_for(limits.total_tokens.saturating_sub(FOOTER_TOKENS));
+    let mut s = format!("-- {name} ran as-is:\n");
+    let mut shown = 0;
+    let stderr: Vec<&str> = ran.stderr.lines().collect();
+    for l in ran
+        .lines
+        .iter()
+        .map(String::as_str)
+        .chain(stderr.iter().copied())
+    {
+        if s.chars().count() + l.chars().count() + 1 > budget {
+            break;
+        }
+        s.push_str(&clip(l, LINE_CHARS));
+        s.push('\n');
+        shown += 1;
+    }
+    let total = ran.lines.len() + stderr.len();
+    if shown < total || ran.cut {
+        s.push_str(&format!(
+            "-- cut: {} more lines\n",
+            total.saturating_sub(shown)
+        ));
+    }
+    if ran.timed_out {
+        s.push_str("-- stopped at the time limit\n");
+    }
+    match ran.code {
+        Some(0) if total == 0 => s.push_str("-- done, no output\n"),
+        Some(0) | None => {}
+        Some(code) => s.push_str(&format!("-- exit code {code}\n")),
+    }
+    s
+}
+
+/// `rg`/`grep`/`Select-String`.
+#[allow(clippy::too_many_arguments)]
+pub fn lines(
+    out: &Output,
+    hits: &[Hit],
+    ranked: &RankedLines,
+    intent: &Intent,
+    limits: &Limits,
+    max_lines: usize,
+    tally: &Tally,
+    try_names: &[String],
+) -> String {
+    let matches = hits.iter().filter(|h| !h.context).count();
+    if matches == 0 {
+        return no_results(out, tally);
+    }
+    let files: BTreeSet<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+    let mut page = Page::new(limits);
+    let content_chars = chars_for(limits.content_tokens);
+    let mut high = String::new();
+    let mut shown: BTreeSet<usize> = BTreeSet::new();
+    let mut level1 = 0;
+    for unit in ranked.units.iter() {
+        if level1 >= limits.max_candidates {
+            break;
+        }
+        let symbol = unit
+            .symbol
+            .as_deref()
+            .map_or(String::new(), |s| format!(" {s}"));
+        let mut block = format!(
+            "[{}] {}:{}-{}{symbol}\n",
+            level1 + 1,
+            unit.path,
+            unit.lines[0],
+            unit.lines[1]
+        );
+        let matched: BTreeSet<u32> = unit
+            .hits
+            .iter()
+            .filter(|&&i| !hits[i].context)
+            .map(|&i| hits[i].line)
+            .collect();
+        for line in excerpt(unit, hits) {
+            match line {
+                Some((n, text)) => {
+                    let sep = if matched.contains(&n) { ':' } else { '-' };
+                    block.push_str(&format!("{n}{sep}{}\n", clip(&text, LINE_CHARS)));
+                }
+                None => block.push_str("…\n"),
+            }
+        }
+        // si no entra entero, solo la cabecera y sus coincidencias
+        let fits = |b: &str, high: &str, page: &Page| {
+            high.chars().count() + b.chars().count() <= content_chars
+                && page.fits(&format!("{high}{b}"))
+        };
+        if !fits(&block, &high, &page) {
+            let mut short = block.lines().next().unwrap_or_default().to_owned() + "\n";
+            for &i in &unit.hits {
+                if !hits[i].context {
+                    short.push_str(&format!(
+                        "{}:{}\n",
+                        hits[i].line,
+                        clip(&hits[i].text, LINE_CHARS)
+                    ));
+                }
+            }
+            if !fits(&short, &high, &page) {
+                break;
+            }
+            block = short;
+        }
+        high.push_str(&block);
+        shown.extend(unit.hits.iter().copied());
+        level1 += 1;
+    }
+    if level1 > 0 {
+        let in_high = shown.iter().filter(|&&i| !hits[i].context).count();
+        page.body = format!(
+            "-- high relevance ({in_high} of {} in {}):\n{high}",
+            plural(matches, "match", "matches"),
+            plural(files.len(), "file", "files"),
+        );
+    }
+    // etapa baja: el resto de las coincidencias, en el formato de la herramienta
+    let rest: Vec<usize> = ranked
+        .units
+        .iter()
+        .flat_map(|u| u.hits.iter().copied())
+        .filter(|&i| !hits[i].context && !shown.contains(&i))
+        .collect();
+    let mut listed = 0;
+    if !rest.is_empty() {
+        let head = if level1 > 0 {
+            "-- low relevance:\n".to_owned()
+        } else {
+            format!(
+                "-- {} in {}:\n",
+                plural(matches, "match", "matches"),
+                plural(files.len(), "file", "files")
+            )
+        };
+        if page.fits(&head) {
+            page.body.push_str(&head);
+            for &i in &rest {
+                let h = &hits[i];
+                let line = format!("{}:{}:{}\n", h.path, h.line, clip(h.text.trim_end(), 160));
+                if !page.fits(&line) {
+                    break;
+                }
+                page.body.push_str(&line);
+                listed += 1;
+            }
+        }
+    }
+    if let Some(line) = omitted_line(ranked.omitted_files, ("file", "files"), intent) {
+        page.foot.push(line);
+    }
+    let left: Vec<usize> = rest[listed..].to_vec();
+    if !left.is_empty() {
+        let files: BTreeSet<&str> = left.iter().map(|&i| hits[i].path.as_str()).collect();
+        page.foot.push(format!(
+            "-- {} more {} in {} (narrow with -g, a path or --words)",
+            left.len(),
+            if left.len() == 1 { "match" } else { "matches" },
+            plural(files.len(), "file", "files")
+        ));
+    }
+    common_foot(&mut page, out, max_lines, tally, try_names);
+    page.finish()
+}
+
+/// `find`, `ls`, `Get-ChildItem`, `rg -l`, `-c`: una línea por elemento en el orden dado, con
+/// `head` como mensaje de la etapa.
+pub fn paths(
+    out: &Output,
+    head: &str,
+    items: &[String],
+    omitted: Option<String>,
+    limits: &Limits,
+    max_lines: usize,
+    tally: &Tally,
+) -> String {
+    if items.is_empty() && omitted.is_none() {
+        return no_results(out, tally);
+    }
+    let mut page = Page::new(limits);
+    page.body = format!("{head}\n");
+    let mut listed = 0;
+    for item in items {
+        let line = format!("{}\n", clip(item, LINE_CHARS));
+        if !page.fits(&line) {
+            break;
+        }
+        page.body.push_str(&line);
+        listed += 1;
+    }
+    if let Some(line) = omitted {
+        page.foot.push(line);
+    }
+    if listed < items.len() {
+        page.foot.push(format!(
+            "-- {} more (narrow with a path, a pattern or --words)",
+            items.len() - listed
+        ));
+    }
+    common_foot(&mut page, out, max_lines, tally, &[]);
+    page.finish()
+}
+
+/// `cat`/`head`/`tail`/`sed -n`/`Get-Content` sin `--words`: el contenido tal cual, con tope.
+pub fn content_plain(out: &Output, c: &Content, limits: &Limits) -> String {
+    let budget = chars_for(limits.total_tokens.saturating_sub(FOOTER_TOKENS));
+    let mut s = String::new();
+    let mut shown = 0;
+    for l in &c.lines {
+        if s.chars().count() + l.chars().count() + 1 > budget {
+            break;
+        }
+        s.push_str(l);
+        s.push('\n');
+        shown += 1;
+    }
+    if shown < c.lines.len() {
+        let next = c.first_line as usize + shown;
+        let end = c
+            .total_lines
+            .map_or(next + 150, |t| (t as usize).min(next + 150));
+        match &c.path {
+            Some(p) => s.push_str(&format!(
+                "-- cut at line {next}{}; use sed -n '{next},{end}p' {p} (or --words to get only what answers)\n",
+                c.total_lines.map_or(String::new(), |t| format!(" of {t}"))
+            )),
+            None => s.push_str(&format!("-- cut after {shown} lines\n")),
+        }
+    }
+    for n in &out.notes {
+        s.push_str(n);
+        s.push('\n');
+    }
+    s
+}
+
+/// Lectura con `--words`: las partes que responden (etapa alta) y las otras secciones como
+/// `ARCHIVO:A-B` (etapa baja). `omitted` = partes sin relación que no se listan.
+pub fn content_words(
+    out: &Output,
+    c: &Content,
+    parts: &[Ranked],
+    omitted: usize,
+    intent: &Intent,
+    limits: &Limits,
+    tally: &Tally,
+) -> String {
+    let path = c.path.as_deref().unwrap_or("-");
+    let mut page = Page::new(limits);
+    let content_chars = chars_for(limits.content_tokens);
+    let from = c.first_line;
+    let to = from + c.lines.len().saturating_sub(1) as u32;
+    let mut high = String::new();
+    let mut level1 = 0;
+    let mut rest = vec![];
+    for r in parts {
+        let cand = &r.candidate;
+        let [a, b] = cand.origin.lines().unwrap_or([from, to]);
+        let (a, b) = (a.max(from), b.min(to));
+        let symbol = cand
+            .symbol
+            .as_deref()
+            .map_or(String::new(), |s| format!(" {s}"));
+        let mut block = format!("[{}] {path}:{a}-{b}{symbol}\n", level1 + 1);
+        for n in a..=b {
+            let text = &c.lines[(n - from) as usize];
+            let hit = !intent.words.is_empty() && intent.coverage("", text) > 0.0;
+            block.push_str(&format!(
+                "{n}{}{}\n",
+                if hit { ':' } else { '-' },
+                clip(text, LINE_CHARS)
+            ));
+        }
+        let fits = high.chars().count() + block.chars().count() <= content_chars
+            && page.fits(&format!("{high}{block}"));
+        if level1 < limits.max_candidates && fits {
+            high.push_str(&block);
+            level1 += 1;
+        } else {
+            rest.push(format!("{path}:{a}-{b}{symbol}"));
+        }
+    }
+    if level1 > 0 {
+        page.body = format!(
+            "-- high relevance ({} of {path}):\n{high}",
+            plural(level1, "part", "parts")
+        );
+    }
+    if !rest.is_empty() {
+        page.body.push_str("-- low relevance:\n");
+        let mut listed = 0;
+        for r in &rest {
+            let line = format!("{r}\n");
+            if !page.fits(&line) {
+                break;
+            }
+            page.body.push_str(&line);
+            listed += 1;
+        }
+        if listed < rest.len() {
+            page.foot
+                .push(format!("-- {} more parts", rest.len() - listed));
+        }
+    }
+    if let Some(line) = omitted_line(omitted, ("part", "parts"), intent) {
+        page.foot.insert(0, line);
+    }
+    common_foot(&mut page, out, 0, tally, &[]);
+    page.finish()
+}

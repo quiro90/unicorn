@@ -13,15 +13,10 @@ pub struct Item<'a> {
     pub relevance: f32,
     pub file: &'a str,
     pub tokens: HashSet<String>,
-    /// Los miembros de una misma familia se piden juntos: no se penalizan entre sí.
-    pub family: Option<usize>,
 }
 
 /// Similitud 0..=1: mismo archivo y solapamiento (Jaccard) de tokens.
 fn similarity(a: &Item, b: &Item) -> f32 {
-    if a.family.is_some() && a.family == b.family {
-        return 0.0;
-    }
     let same_file = if a.file == b.file { 1.0 } else { 0.0 };
     let shared = a.tokens.intersection(&b.tokens).count() as f32;
     let union = (a.tokens.len() + b.tokens.len()) as f32 - shared;
@@ -71,7 +66,6 @@ mod tests {
             relevance,
             file,
             tokens: tokens.iter().map(|t| t.to_string()).collect(),
-            family: None,
         }
     }
 
@@ -102,18 +96,6 @@ mod tests {
             item(0.8, "a", &["p", "q"]),
             item(0.2, "b", &["z"]),
         ];
-        assert_eq!(reorder(&items), vec![0, 1, 2]);
-    }
-
-    #[test]
-    fn family_members_do_not_penalise_each_other() {
-        let mut items = [
-            item(0.9, "svc", &["execute", "request"]),
-            item(0.85, "svc", &["execute", "request"]),
-            item(0.8, "other", &["unrelated"]),
-        ];
-        items[0].family = Some(0);
-        items[1].family = Some(0);
         assert_eq!(reorder(&items), vec![0, 1, 2]);
     }
 

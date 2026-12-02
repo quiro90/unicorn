@@ -4,8 +4,6 @@
 //! candidato, así que `high`/`medium`, `COVERAGE` y `LOW`/`CUT` funcionan como en local.
 use std::collections::HashSet;
 
-use super::SourceKind;
-use crate::fuse::{Signal, rrf};
 use crate::model::{Candidate, MEDIUM_SCORE, Query, Ranked, Relevance, Retrieved};
 use crate::score::{B, K1, idf};
 use crate::tokenize::{tokenize, unique_tokens};
@@ -79,7 +77,7 @@ fn order_by_score(scores: &[f32]) -> Vec<usize> {
 
 /// Candidatos de una fuente externa, puntuados y ordenados. El orden propio de un
 /// servidor MCP entra como una señal más de RRF.
-pub(super) fn rank(q: &Query, kind: SourceKind, found: Vec<Candidate>) -> Retrieved {
+pub(super) fn rank(q: &Query, found: Vec<Candidate>) -> Retrieved {
     if found.is_empty() {
         return Retrieved::default();
     }
@@ -88,14 +86,7 @@ pub(super) fn rank(q: &Query, kind: SourceKind, found: Vec<Candidate>) -> Retrie
     let raw = bm25f(&docs, &terms);
     let best = raw.iter().copied().fold(0.0, f32::max);
 
-    let mut order = order_by_score(&raw);
-    if kind == SourceKind::Mcp {
-        let signals = [order, (0..found.len()).collect()].map(|ranking| Signal {
-            ranking,
-            weight: 1.0,
-        });
-        order = order_by_score(&rrf(found.len(), &signals));
-    }
+    let order = order_by_score(&raw);
 
     let mut slots: Vec<Option<Candidate>> = found.into_iter().map(Some).collect();
     let ranked: Vec<Ranked> = order
@@ -108,7 +99,6 @@ pub(super) fn rank(q: &Query, kind: SourceKind, found: Vec<Candidate>) -> Retrie
                 candidate,
                 score,
                 relevance: Relevance::from_score(score),
-                via_family: false,
                 boost: 0.0,
             })
         })

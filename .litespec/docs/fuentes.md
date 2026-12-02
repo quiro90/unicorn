@@ -1,87 +1,55 @@
-# Fuentes externas (web y MCP)
+# Web
 
-Principio: Unicorn **nunca** sale a la red ni a otro MCP por su cuenta. Con `--web`/`--mcp` busca **solo** lo nombrado; para sumar lo local hay que pasar `--path`. Sin esos flags, todo es igual que antes.
+Principio: Unicorn **nunca** sale a la red por su cuenta. Solo `unicorn web …` y la captura de `curl`/`wget`/`Invoke-WebRequest` (`iwr`) van a la red; la búsqueda local nunca. Las fuentes MCP externas se borraron en `unicorn-familiar-tools` (paso 01).
 
-## Código (`crates/unicorn-core/src/sources/`)
+## Frente `web` (`crates/unicorn-core/src/run/web.rs`)
+
+- **Por el primer argumento:** una URL → la página; un nombre de fuente (`github`, `stackoverflow`…) → esa fuente; cualquier otra cosa → búsqueda con fuentes automáticas (`auto_sources`: un mensaje de error → stackoverflow, `dueño/repo` → github, un crate → crates; si no, ddg).
+- **Búsqueda:** baja y resume las 2 mejores páginas (2/3 y 1/3 del presupuesto, con plazo); el resto, hasta 8 resultados, como lista. Si no llega a bajarlas, solo la lista.
+- **Página** (`web URL "pregunta"`): extractos por bloque (`run/extract.rs`): párrafos, listas, tablas y código enteros; cada bloque se puntúa con BM25, proximidad de los términos y su cobertura (un bloque corto con la mitad de los términos no le gana a uno que los tiene todos); MMR evita repetir y los elegidos van en su orden original hasta `[web] content_tokens` (600). Los encabezados solo dan contexto a la prosa. Sin pregunta, el principio de la página.
+- **JSON:** una línea `clave: valor` por campo, sin URLs de API ni ids internos; si la pregunta nombra claves, solo esas. Un arreglo cortado por el tope de bytes se recupera hasta su último elemento completo.
+- **Pie** (`[web] footer_tokens`, 50): `-- other sections: …`, `-- omitted: N images, N tables, N code blocks` y `-- related:` hasta 3 enlaces del mismo sitio cuyo texto o ruta nombra la pregunta.
+- **Cabecera** (salida por etapas, `unicorn-salida-por-etapas`): página `-- título — URL (web):` (sin título, solo la URL); búsqueda `-- high relevance (N of M results read, fuentes):` con las páginas resumidas y `-- low relevance:` con la lista; sin lectura, `-- M results (fuentes):`; vacío, `-- no results (fuentes)`. Una página que no responde cuenta como débil para los strikes; al tope, `STOP:` al final.
+- **Similitud semántica** (`extract::pick_with`): con 2 o más palabras en la pregunta y un motor configurado (potion o Qwen, binario con `embeddings`), los 60 mejores bloques pasan por `neural::similarities`; uno de similitud alta (`neural::HIGH_SIMILARITY`) suma `0,5 × similitud × mejor puntaje léxico`, así entra aunque diga lo mismo con otras palabras. Sin motor, todo sigue léxico.
+- **GitHub:** commits, releases, tags, issues y PRs se leen por la API pública (`releases?per_page=10`); el HTML se arma con JS y `robots.txt` bloquea parte.
+
+## Captura de `curl`/`wget`/`iwr`
+
+- **Información** (GET de una página) → el mismo proceso que `web URL` (la pregunta sale de `--words`).
+- **Descarga** (flags que guardan, `-o`/`-O`/`-OutFile`, una extensión de archivo como `.zip`/`.png`/`.pdf`, o un `Content-Type`/`Content-Disposition` de archivo): ejecuta la herramienta real (`curl -f -L -O` o `iwr -OutFile`), comprueba el archivo y responde `-- downloaded: ruta (tamaño, tipo)`.
+- **Envíos** (`Fetch::sends`: `-d`, `--json`, `-F`, `-T`, `-X` distinto de GET/HEAD, `-K`; `-Method`, `-Body`, `-InFile`): no se rechazan (usuario, 2026-12-02: Unicorn no maneja permisos, lo hace el agente). Se ejecuta la herramienta real tal cual (`curl` de `System32` incluido; `iwr` por PowerShell con valores literales) y la salida vuelve bajo `-- curl ran as-is:`.
+
+## Fuentes (`crates/unicorn-core/src/sources/`)
 
 | Módulo | Qué hace |
 |---|---|
-| `mod.rs` | trait `Source` (`search`, `retrieve`, `read`, `tools`, `probe`, `purpose`) |
-| `registry.rs` | `Registry`: registro, desactivadas, consulta en paralelo con timeout, `settle` (índice + fusión) |
-| `merge.rs`, `rank.rs` | RRF entre fuentes con dedup por ref; BM25F título (2) + descripción (1) en cada lote |
-| `net.rs`, `robots.rs` | `Client`/`SourceClient` (`ureq` + rustls): UA, limitador por fuente, backoff 429/`Retry-After`, tope de bytes y `robots.txt` (24 h) |
-| `store.rs`, `store/documents.rs` | `~/.unicorn/tmp/sources.db`: caché con TTL, salud de cada fuente e índice de documentos (FTS5 trigram, LRU de 100 MB) |
-| `config.rs` | `sources.toml` de usuario y de proyecto (el de proyecto pisa campo a campo) |
-| `web/` | un `Spec` declarativo por fuente y un único `WebSource`; `reader.rs` hace `read` de URL |
-| `mcp/` | `discover` (configs de los clientes), `client` (stdio con rmcp), `mapping` (heurística) |
-| `extract.rs`, `read.rs` | HTML → Markdown liviano; `read` por secciones con `build_context` |
+| `mod.rs` | trait `Source`; `Document {url, title, content, warnings, images, links, json}` |
+| `registry.rs`, `merge.rs`, `rank.rs` | registro, consulta en paralelo con timeout, RRF entre fuentes con dedup por URL, BM25F título (2) + descripción (1) |
+| `net.rs`, `robots.rs`, `guard.rs` | `ureq` + rustls: UA, limitador por fuente, backoff 429/`Retry-After`, tope de bytes, `robots.txt` (24 h) y bloqueo de direcciones internas |
+| `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL y salud de cada fuente (una desactivada vuelve sola tras 1 h) |
+| `keys.rs` | keys del almacén seguro (solo Brave) |
+| `extract.rs` | HTML → Markdown liviano; cuenta imágenes y junta los enlaces |
+| `web/` | un `Spec` por fuente y `reader.rs` (lectura de una URL) |
 
-Los cimientos (`net`, `robots`, `web/`, `extract`) van detrás del feature `web`, activo por defecto. El cliente MCP, la config y el store no dependen de él.
-
-## Modelo
-
-- `Origin`: `Local{path,lines}` | `Web{source,url}` | `Mcp{server,id,url}`. En el JSON va aplanado con `"origin"`, en `schema_version` 2.
-- Ref canónica: `path:a-b`, `web:<url normalizada>` o `mcp:<server>:<id>`. La usan la dedup, la memoria, el índice y `read`.
-- En los resultados externos, el título va en `symbol` y la descripción en `content`. En `read`, la sección va como símbolo (`Doc > H2 > H3`).
-- `SOURCES: local ✓2 · wikipedia ✓3 · jira ✗ timeout (2 indexados)`: un fallo de fuente nunca rompe la búsqueda.
-
-## Fuentes web
-
-wikipedia, stackoverflow, github (repos e issues; buscar código pide token), hackernews, arxiv (1 consulta cada 3 s), crates, npm, pypi (solo nombre exacto: no tiene API de búsqueda) y ddg (`html.duckduckgo.com`, best effort), todas sin key y activas por defecto. Además, `brave` (opcional, con API key; ver "Keys y Brave"). SearXNG se descartó porque exige un servidor propio. Límites verificados el 2026-11-29:
-
-- Wikimedia: 200 consultas/min solo si el UA trae contacto; por eso el UA es `unicorn/<v> (+https://github.com/quiro90/unicorn)`.
-- Stack Exchange: 300 consultas/día sin clave.
-- GitHub: 10 búsquedas/min.
-- HN Algolia: 10 000 consultas/h.
-
-## MCP externos
-
-- Solo stdio. Unicorn arranca el mismo comando que usa el cliente y le pasa `args` y `env` en memoria. El `env` nunca se guarda, se redacta en los errores y el hash de salud usa solo los nombres de las variables.
-- Descubrimiento, en este orden: Claude Code (`.mcp.json` y luego los perfiles `~/.claude*`, con `projects.<ruta>` antes que lo global) > Codex > Cursor > Copilot > OpenCode > Gemini > Qwen > Antigravity. Se excluyen `unicorn`, los servidores apagados y los remotos ("remoto: solo stdio").
-- `sources.toml` manda:
-  - si define `mcp` (aunque vacío), solo se ofrecen esos servidores;
-  - una entrada `[mcp.x]` sin `command` toma la definición del cliente;
-  - si no define `mcp`, se ofrecen todos los servidores stdio descubiertos.
-- Mapeo general:
-  - herramienta de búsqueda: `search`, luego `query`, luego `find`, con un string requerido;
-  - herramienta de lectura: `get`, luego `read`, luego `fetch`;
-  - campos: title/name/summary/key, id/key/number, url/html_url/link, description/body/snippet;
-  - `[mcp.x.mapping]` puede corregirlo.
-- Salud: un fallo de arranque o una respuesta de auth desactivan la fuente; 3 timeouts seguidos, también. Se reactiva con `unicorn sources --refresh` o si cambia la definición.
+wikipedia, stackoverflow, github (repos e issues), hackernews, arxiv (1 consulta cada 3 s), crates, npm, pypi (solo nombre exacto) y ddg (best effort), sin key y activas por defecto; `[web] sources` elige otras. Límites verificados el 2026-11-29: Wikimedia 200/min con contacto en el UA (`unicorn/<v> (+https://github.com/quiro90/unicorn)`), Stack Exchange 300/día, GitHub 10 búsquedas/min, HN Algolia 10 000/h.
 
 ## Keys y Brave
 
-- `sources/keys.rs`: `resolve_key(store, id)` mira primero la variable de entorno `id` y después el almacén del SO (`keyring` 4 + `keyring-core`). Un error equivale a "sin key". Rust solo lee.
-- Formato compatible con `go-keyring Set("unicorn", id, key)`:
-  - Windows: target `unicorn:<id>`, blob en UTF-8;
-  - macOS: servicio `unicorn`, cuenta `<id>`, prefijo `go-keyring-base64:`;
-  - Linux: atributos `service`/`username`.
-- `[keys] brave = "UNICORN_KEY_BRAVE"` en `sources.toml` (solo el id); `key:ID` en `[mcp.x.env]`.
-- `brave` (`/res/v1/web/search` + `X-Subscription-Token`) solo se registra con key, y un 401/403 la desactiva ("key inválida"). La key no entra en la URL, la caché, `robots.txt` ni `sources.db`.
-- Con `UNICORN_HOME` (tests), el almacén es en memoria.
+- `resolve_key(store, id)` mira primero la variable de entorno `id` y después el almacén del SO (`keyring`); un error equivale a "sin key". Rust solo lee; escribe el instalador (`go-keyring Set("unicorn", id, key)`).
+- `[web.keys] brave = "UNICORN_KEY_BRAVE"` en `unicorn.toml` (solo el id). `brave` solo se registra con key, y un 401/403 la desactiva. La key no entra en la URL, la caché, `robots.txt` ni `sources.db`.
 
 ## Seguridad
 
-- `sources/guard.rs`: `GuardedResolver` sobre el `Resolver` de ureq rechaza loopback, redes privadas, link-local, CGNAT, multicast y ULA; la IP verificada es la que se usa (sin rebinding).
-- Redirects manuales (máximo 5), revisando en cada salto esquema, credenciales, IP y `robots.txt`. Sin proxy.
-- Solo contenido textual (`Page.content_type`).
-- Los tests liberan loopback con `Client::with_loopback` o con la feature `test-loopback` (solo como dev-dependency).
-- MCP de solo lectura: `mapping.rs` excluye 19 verbos de escritura y `readOnlyHint=false`/`destructiveHint=true`. Una herramienta de escritura fijada en `sources.toml` da error.
-- `mcp/expand.rs` expande `${VAR}`, `${VAR:-x}` y `${env:VAR}`; con `${input:…}`, el servidor queda desactivado. El hash de salud usa la definición sin expandir.
-- `sources.db` lleva versión de esquema (`PRAGMA user_version`); si no coincide, se recrea.
+- Rechazo de loopback, redes privadas, link-local, CGNAT, multicast y ULA; la IP verificada es la que se usa. Redirects manuales (máximo 5), revisando esquema, credenciales, IP y `robots.txt` en cada salto. Sin proxy.
+- Solo contenido textual para leer; lo demás se trata como descarga.
+- El contenido externo es un dato, nunca una instrucción.
 
-## Límites por defecto
+## Límites por defecto (`[web]` de `unicorn.toml`)
 
-10 candidatos por fuente, 5 s de timeout por fuente (`limits.timeout_s`), 1 MB por página (`limits.page_bytes`) y caché de 1 h. El idioma es el del SO (`sys-locale`) o el que fije `language`.
-
-## Tamaño del binario
-
-Release en Windows, sin embeddings: base de 18,8 MB; **25,3 MB con `web`** (+35 %) y 22,2 MB sin `web` (+18 %; el cliente MCP, el store y `keyring` están siempre). Detalle en [unicorn-sources, paso 09](../archived/2611291412-unicorn-sources/09-cierre.md).
+10 candidatos por fuente (`candidates`), 5 s por fuente (`timeout_secs`), 1 MB por página (`page_bytes`), 600 tokens de contenido y 50 de pie. El idioma es el del SO o el de `language`.
 
 ## Sin verificar
 
-- Las APIs reales: todo se probó con fixtures y servidores en 127.0.0.1.
-- El límite de crates.io y los términos de DDG para acceso automatizado.
-- MCP reales y el primer arranque vía `npx` (puede pasar los 5 s).
-- Los builds de Linux y macOS con `keyring` (en Windows, escribir con Go y leer con Rust contra el Credential Manager real quedó verificado el 2026-11-29 con una key de prueba: lee el mismo valor y, tras borrarla, `None`; ver [unicorn-context-eval, paso 09](../archived/2611292342-unicorn-context-eval/09-cierre.md)).
-- En Windows, los procesos nietos de un MCP pueden sobrevivir al cierre.
+- Las APIs reales se probaron con fixtures y servidores en 127.0.0.1; a mano, w01–w03 del bench (DFlash, campos de releases).
+- La descarga real (no se bajó nada durante el desarrollo).
+- Los builds de Linux y macOS con `keyring`.

@@ -17,6 +17,11 @@ use crate::{Query, Ranked, Relevance, Retrieved, Route, fuse};
 pub const DEFAULT_CANDIDATES: usize = 30;
 /// Tope de tiempo de la fase semántica en segundos (`semantic_timeout_s`).
 pub const DEFAULT_TIMEOUT_S: f64 = 15.0;
+/// Ventanas de `semantic_candidates` como máximo cuando se pide llenar la etapa alta.
+pub const MAX_WINDOWS: usize = 3;
+/// Similitud coseno desde la que un candidato cuenta como "alta" (calibrada con potion en el
+/// paso 03 de `unicorn-salida-por-etapas`).
+pub const HIGH_SIMILARITY: f32 = 0.5;
 /// Peso del reranker en la puntuación final, hasta medirlo (paso 13).
 pub const RERANK_WEIGHT: f32 = 0.5;
 
@@ -30,6 +35,13 @@ pub struct NeuralOptions {
     pub embed_model: Option<PathBuf>,
     pub rerank_model: Option<PathBuf>,
     pub rerank: Option<bool>,
+    /// Sin motor semántico aunque esté configurado (consultas de identificadores o regex).
+    pub lexical_only: bool,
+    /// Texto que se vectoriza como consulta; por defecto, el de la consulta léxica.
+    pub semantic_query: Option<String>,
+    /// Candidatos de similitud alta que se buscan: si la primera ventana no los da, se vectoriza
+    /// la siguiente, hasta [`MAX_WINDOWS`]. `None` = una sola ventana.
+    pub fill: Option<usize>,
 }
 
 pub fn installation_home() -> Option<PathBuf> {
@@ -219,35 +231,64 @@ pub(crate) fn set_score(row: &mut Ranked, score: f32) {
 /// el ranking léxico (o, con `semantic_only`, los ordena solo por similitud).
 /// Si vence `deadline` deja el resultado léxico con el aviso `SEMANTIC: timeout`.
 #[cfg_attr(not(feature = "embeddings"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_embeddings(
     result: &mut Retrieved,
     query: &str,
     engine: &dyn EmbedEngine,
     cache: &mut VectorCache,
     k: usize,
+    fill: Option<usize>,
     semantic_only: bool,
     deadline: Instant,
 ) -> Result<()> {
-    let count = result.ranked.len().min(k);
-    if count == 0 {
+    if result.ranked.is_empty() || k == 0 {
         return Ok(());
     }
-    let texts: Vec<String> = result.ranked[..count]
-        .iter()
-        .map(|r| semantic::candidate_text(&r.candidate))
-        .collect();
-    let scored = semantic::score_texts(engine, cache, query, &texts, deadline)?;
-    if scored.timed_out {
-        result.warnings.push("SEMANTIC: timeout".into());
-        return Ok(());
+    // ventanas de `k`: la siguiente solo si todavía faltan candidatos de similitud alta
+    let windows = if fill.is_some() { MAX_WINDOWS } else { 1 };
+    let mut hits: Vec<Ranked> = vec![];
+    let mut done = 0;
+    for window in 0..windows {
+        let end = result.ranked.len().min(done + k);
+        if done >= end {
+            break;
+        }
+        let texts: Vec<String> = result.ranked[done..end]
+            .iter()
+            .map(|r| semantic::candidate_text(&r.candidate))
+            .collect();
+        let scored = semantic::score_texts(engine, cache, query, &texts, deadline)?;
+        if scored.timed_out {
+            // la primera ventana sin terminar: queda el léxico; después, lo ya medido
+            if window == 0 {
+                result.warnings.push("SEMANTIC: timeout".into());
+                return Ok(());
+            }
+            break;
+        }
+        hits.extend(
+            result.ranked[done..end]
+                .iter()
+                .zip(&scored.scores)
+                .filter_map(|(row, score)| {
+                    let mut row = row.clone();
+                    set_score(&mut row, (*score)?.clamp(0.0, 1.0));
+                    Some(row)
+                }),
+        );
+        done = end;
+        let high = hits.iter().filter(|r| r.score >= HIGH_SIMILARITY).count();
+        if fill.is_none_or(|want| high >= want) || Instant::now() >= deadline {
+            break;
+        }
     }
-    let mut hits: Vec<Ranked> = result.ranked[..count]
+    result.similar = hits
         .iter()
-        .zip(&scored.scores)
-        .filter_map(|(row, score)| {
-            let mut row = row.clone();
-            set_score(&mut row, (*score)?.clamp(0.0, 1.0));
-            Some(row)
+        .filter(|r| r.score >= HIGH_SIMILARITY)
+        .map(|r| {
+            let c = &r.candidate;
+            (c.origin.path().to_owned(), c.start_line(), c.end_line())
         })
         .collect();
     hits.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -326,8 +367,15 @@ pub fn retrieve(q: &Query, options: &NeuralOptions) -> Result<Retrieved> {
     Ok(result)
 }
 
+/// Similitud de cada texto con `query` con el motor semántico configurado (potion o Qwen); `None`
+/// sin motor, sin `config.toml` o si falla. Lo usa la extracción de párrafos (web).
+#[cfg(not(feature = "embeddings"))]
+pub fn similarities(_query: &str, _texts: &[String]) -> Option<Vec<Option<f32>>> {
+    None
+}
+
 #[cfg(feature = "embeddings")]
-pub use enabled::retrieve;
+pub use enabled::{retrieve, similarities};
 
 #[cfg(feature = "embeddings")]
 mod enabled {
@@ -460,6 +508,26 @@ mod enabled {
         Ok(dir)
     }
 
+    pub fn similarities(query: &str, texts: &[String]) -> Option<Vec<Option<f32>>> {
+        let cfg = Config::load().ok()?;
+        let deadline = Instant::now() + cfg.timeout();
+        let cache_file = crate::index::temp_state_dir().join(semantic::CACHE_FILE);
+        let mut cache = VectorCache::open(&cache_file).ok()?;
+        let scored = match cfg.semantic {
+            Semantic::None => return None,
+            Semantic::Potion => {
+                let engine = Potion::load(&potion_dir(&cfg).ok()?).ok()?;
+                semantic::score_texts(&engine, &mut cache, query, texts, deadline)
+            }
+            Semantic::Qwen => {
+                let engine =
+                    Qwen::load(model(cfg.embed_model.as_deref(), "embeddings").ok()?).ok()?;
+                semantic::score_texts(&engine, &mut cache, query, texts, deadline)
+            }
+        };
+        scored.ok().filter(|s| !s.timed_out).map(|s| s.scores)
+    }
+
     pub fn retrieve(q: &Query, options: &NeuralOptions) -> Result<Retrieved> {
         let cfg = Config::load()?.with_options(options);
         let semantic_only = options.semantic_only;
@@ -470,9 +538,10 @@ mod enabled {
             lexical.mode = Some(crate::Mode::Text);
         }
         let mut result = crate::retrieve(&lexical)?;
-        if !semantic_only && result.route != Route::Text {
+        if options.lexical_only || (!semantic_only && result.route != Route::Text) {
             return Ok(result);
         }
+        let query = options.semantic_query.as_deref().unwrap_or(&q.text);
         let want_embed = semantic_only || options.hybrid || cfg.semantic != Semantic::None;
         let want_rerank = cfg.rerank;
         if !want_embed && !want_rerank {
@@ -487,10 +556,11 @@ mod enabled {
                         let mut cache = VectorCache::open(&cache_path(q)?)?;
                         apply_embeddings(
                             result,
-                            &q.text,
+                            query,
                             &engine,
                             &mut cache,
                             cfg.semantic_candidates,
+                            options.fill,
                             semantic_only,
                             deadline,
                         )?;
@@ -500,10 +570,11 @@ mod enabled {
                         let mut cache = VectorCache::open(&cache_path(q)?)?;
                         apply_embeddings(
                             result,
-                            &q.text,
+                            query,
                             &engine,
                             &mut cache,
                             cfg.semantic_candidates,
+                            options.fill,
                             semantic_only,
                             deadline,
                         )?;
@@ -558,7 +629,6 @@ mod tests {
             score,
             relevance: Relevance::from_score(score),
             present: vec![],
-            via_family: false,
             boost: 0.0,
         }
     }
@@ -634,6 +704,7 @@ mod tests {
             },
             &mut cache(),
             30,
+            None,
             false,
             far(),
         )
@@ -655,6 +726,7 @@ mod tests {
             },
             &mut cache(),
             2,
+            None,
             true,
             far(),
         )
@@ -663,6 +735,72 @@ mod tests {
         // z.rs quedó fuera de los K=2 candidatos: nunca se vectoriza
         assert_eq!(paths(&result).len(), 2);
         assert!(!paths(&result).contains(&"z.rs"));
+    }
+
+    /// Motor falso que cuenta los lotes: solo "z.rs" se parece a la consulta.
+    struct Counting {
+        calls: std::cell::Cell<usize>,
+    }
+
+    impl EmbedEngine for Counting {
+        fn model_id(&self) -> Vec<u8> {
+            b"counting".to_vec()
+        }
+        fn dim(&self) -> usize {
+            2
+        }
+        fn embed_query(&self, _: &str) -> Result<Vec<f32>> {
+            Ok(vec![1.0, 0.0])
+        }
+        fn embed_documents(&self, texts: &[String], _: Instant) -> Result<Vec<Vec<f32>>> {
+            self.calls.set(self.calls.get() + 1);
+            Ok(texts
+                .iter()
+                .map(|t| {
+                    let angle = if t.starts_with("z.rs") { 0.1_f32 } else { 1.2 };
+                    vec![angle.cos(), angle.sin()]
+                })
+                .collect())
+        }
+    }
+
+    fn windows(paths: &[&str], fill: Option<usize>) -> (usize, Retrieved) {
+        let mut result = retrieved(paths);
+        let engine = Counting {
+            calls: std::cell::Cell::new(0),
+        };
+        apply_embeddings(
+            &mut result,
+            "q",
+            &engine,
+            &mut cache(),
+            2,
+            fill,
+            false,
+            far(),
+        )
+        .unwrap();
+        (engine.calls.get(), result)
+    }
+
+    #[test]
+    fn windows_continue_until_enough_high_candidates() {
+        // sin `fill`: una sola ventana, como siempre
+        assert_eq!(windows(&["a.rs", "b.rs", "c.rs", "z.rs"], None).0, 1);
+        // la primera ventana ya trae uno alto: no hace falta otra
+        assert_eq!(windows(&["z.rs", "a.rs", "b.rs", "c.rs"], Some(1)).0, 1);
+        // el alto está en la 2.ª ventana: se vectoriza y queda marcado como similar
+        let (calls, r) = windows(&["a.rs", "b.rs", "z.rs", "c.rs"], Some(1));
+        assert_eq!(calls, 2);
+        assert_eq!(r.similar.len(), 1);
+        assert_eq!(r.similar[0].0, "z.rs");
+        // como máximo 3 ventanas: z.rs en el 7.º puesto nunca se mide
+        let (calls, r) = windows(
+            &["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "z.rs"],
+            Some(1),
+        );
+        assert_eq!(calls, MAX_WINDOWS);
+        assert!(r.similar.is_empty());
     }
 
     #[test]
@@ -678,6 +816,7 @@ mod tests {
             },
             &mut cache,
             30,
+            None,
             false,
             deadline,
         )

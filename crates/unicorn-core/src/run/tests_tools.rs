@@ -1,0 +1,286 @@
+//! Pruebas de punta a punta de los comandos locales: la herramienta real y el respaldo dan lo
+//! mismo, nada se inyecta, y la salida respeta los topes y sus dos niveles.
+use std::path::{Path, PathBuf};
+
+use super::found::Found;
+use super::tool::Tool;
+use super::{builtin, exec, execute_in, real};
+use crate::config::Run;
+use crate::tokens::estimate_tokens;
+
+fn s(v: &[&str]) -> Vec<String> {
+    v.iter().map(|x| x.to_string()).collect()
+}
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic")
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("unicorn-run-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Lo que importa de un resultado, sin el orden de la herramienta.
+fn normalized(found: &Found) -> Vec<String> {
+    let mut v: Vec<String> = match found {
+        Found::Lines(hits) => hits
+            .iter()
+            .map(|h| format!("{}:{}:{}", h.path, h.line, h.context))
+            .collect(),
+        Found::Files(files) => files
+            .iter()
+            .map(|f| f.trim_end_matches('/').to_owned())
+            .collect(),
+        Found::Counts(c) => c.iter().map(|(p, n)| format!("{p}:{n}")).collect(),
+        Found::Content(c) => c.lines.clone(),
+    };
+    v.sort();
+    v
+}
+
+#[test]
+fn the_real_tool_and_the_fallback_agree_on_the_fixture() {
+    let cwd = fixture();
+    let limits = Run::default();
+    let cases: &[(Tool, &[&str])] = &[
+        (Tool::Grep, &["-rn", "-i", "opacity", "src", "lib"]),
+        (Tool::Grep, &["-rn", "-w", "Layer", "src"]),
+        (Tool::Grep, &["-rc", "opacity", "src"]),
+        (Tool::Grep, &["-rl", "fn", "src"]),
+        (Tool::Rg, &["-n", "-i", "opacity", "src", "lib"]),
+        (Tool::Rg, &["-n", "-C", "1", "set_opacity", "src"]),
+        (Tool::Rg, &["-c", "opacity", "src"]),
+        (Tool::Rg, &["-l", "fn", "src"]),
+        (Tool::Grep, &["-rn", "-C", "1", "set_opacity", "src"]),
+        (Tool::Find, &["src", "lib", "-name", "*.rs"]),
+        (Tool::Find, &["src", "-type", "f", "-name", "l*"]),
+        (Tool::Head, &["-n", "3", "src/layer.rs"]),
+        (Tool::Tail, &["-n", "2", "src/layer.rs"]),
+        (Tool::Sed, &["-n", "2,4p", "src/layer.rs"]),
+        (Tool::Sed, &["-n", "/opacity/p", "src/layer.rs"]),
+        (Tool::Cat, &["src/config.rs"]),
+    ];
+    let mut compared = 0;
+    for (tool, argv) in cases {
+        if exec::locate(tool.name()).is_none() {
+            // en CI de Linux y macOS las herramientas de siempre tienen que estar: si faltan, la
+            // prueba no compara nada y un flag roto pasaría sin aviso (rg no viene de fábrica)
+            let required = cfg!(unix) && std::env::var_os("CI").is_some() && *tool != Tool::Rg;
+            assert!(!required, "{} no está instalado en CI", tool.name());
+            eprintln!("{} no está instalado: se salta", tool.name());
+            continue;
+        }
+        let argv = s(argv);
+        let parsed = tool.scan(&argv);
+        let real = real::run(*tool, &argv, &cwd, &limits).unwrap();
+        let fallback = match tool.family() {
+            super::tool::Family::Search => builtin::search(*tool, &parsed, &cwd, &limits),
+            super::tool::Family::Files => builtin::files(*tool, &parsed, &cwd, &limits),
+            _ => builtin::read(*tool, &parsed, &cwd),
+        }
+        .unwrap();
+        assert_eq!(
+            normalized(&real.found),
+            normalized(&fallback.found),
+            "{} {argv:?}",
+            tool.name()
+        );
+        compared += 1;
+    }
+    eprintln!("{compared} casos comparados contra la herramienta real");
+}
+
+#[test]
+fn nothing_in_the_arguments_reaches_a_shell() {
+    let dir = temp_dir("inject");
+    std::fs::write(dir.join("keep.txt"), "x marks\n").unwrap();
+    let attempts: &[&[&str]] = &[
+        &["rg", "x; rm keep.txt", "."],
+        &["grep", "-r", "$(touch pwned)", "."],
+        &["grep", "-r", "x", ".", "|", "touch", "pwned"],
+        &["find", ".", "-name", "*`touch pwned`*"],
+        &["cat", "keep.txt; touch pwned"],
+        &[
+            "Select-String",
+            "-Pattern",
+            "x'; New-Item pwned; '",
+            "-Path",
+            "keep.txt",
+        ],
+        &["Get-Content", "keep.txt; New-Item pwned"],
+    ];
+    for argv in attempts {
+        let _ = execute_in(&s(argv), &dir);
+        assert!(dir.join("keep.txt").exists(), "{argv:?} borró un archivo");
+        assert!(!dir.join("pwned").exists(), "{argv:?} creó un archivo");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_large_output_stays_within_the_budget_in_two_levels() {
+    let dir = temp_dir("volume");
+    for i in 0..200 {
+        let body: String = (0..30)
+            .map(|n| format!("fn decode_{i}_{n}(x: u32) -> u32 {{ decode(x) }}\n"))
+            .collect();
+        std::fs::write(dir.join(format!("f{i:03}.rs")), body).unwrap();
+    }
+    for argv in [
+        s(&["grep", "-rn", "decode", "."]),
+        s(&["rg", "-n", "decode", "--words", "decode"]),
+    ] {
+        let out = execute_in(&argv, &dir).unwrap();
+        // tope total de 1100 tokens, con margen para la línea de estado y el pie
+        assert!(
+            estimate_tokens(&out) <= 1100 + 60,
+            "{} tokens\n{out}",
+            estimate_tokens(&out)
+        );
+        assert!(out.starts_with("-- high relevance ("), "{out}");
+        assert!(out.contains("\n[1] "), "nivel 1 con contenido\n{out}");
+        assert!(out.contains("\n-- low relevance:\n"), "etapa baja\n{out}");
+        assert!(
+            out.contains("more matches in"),
+            "línea final con lo que quedó afuera\n{out}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reading_by_range_and_by_name() {
+    let cwd = fixture();
+    let out = execute_in(&s(&["cat", "src/layer.rs:3-4"]), &cwd).unwrap();
+    assert!(
+        out.contains("pub struct Layer {") && out.contains("pub name: String,"),
+        "{out}"
+    );
+    assert!(!out.contains("opacity: f32"), "{out}");
+    let out = execute_in(&s(&["cat", "src/layer.rs#set_opacity"]), &cwd).unwrap();
+    assert!(
+        out.contains("pub fn set_opacity") && out.contains("clamp"),
+        "{out}"
+    );
+    assert!(!out.contains("is_visible"), "{out}");
+    let out = execute_in(&s(&["sed", "-n", "3,4p", "src/layer.rs"]), &cwd).unwrap();
+    assert!(
+        out.contains("pub struct Layer {") && !out.contains("impl Layer"),
+        "{out}"
+    );
+}
+
+#[test]
+fn what_is_not_a_read_runs_as_is() {
+    let dir = temp_dir("direct");
+    std::fs::write(
+        dir.join("f.txt"),
+        "alpha
+beta
+",
+    )
+    .unwrap();
+    std::fs::write(dir.join("gone.tmp"), "x").unwrap();
+    if exec::locate("sed").is_some() {
+        let out = execute_in(&s(&["sed", "-i", "s/alpha/omega/", "f.txt"]), &dir).unwrap();
+        assert!(out.starts_with("-- sed ran as-is:"), "{out}");
+        assert!(!out.contains("no results"), "{out}");
+        let text = std::fs::read_to_string(dir.join("f.txt")).unwrap();
+        assert!(text.starts_with("omega"), "{text}");
+    }
+    if exec::locate("find").is_some() {
+        let out = execute_in(&s(&["find", ".", "-name", "*.tmp", "-delete"]), &dir).unwrap();
+        assert!(out.starts_with("-- find ran as-is:"), "{out}");
+        assert!(!dir.join("gone.tmp").exists(), "{out}");
+    }
+    // lo único que no se ejecuta: nunca termina
+    let out = execute_in(&s(&["tail", "-f", "f.txt"]), &dir).unwrap();
+    assert!(out.contains("tail -f never ends"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Carpeta con `n` archivos que solo tienen el patrón (`decode`) y uno con algo más.
+fn omission_dir(name: &str, unrelated: usize, related_body: &str) -> PathBuf {
+    let dir = temp_dir(name);
+    std::fs::write(
+        dir.join("hit.rs"),
+        format!("fn decode(x: u32) -> u32 {{\n    {related_body}\n}}\n"),
+    )
+    .unwrap();
+    for i in 0..unrelated {
+        std::fs::write(
+            dir.join(format!("other{i}.rs")),
+            "fn decode(y: u8) -> u8 {\n    y + 1\n}\n",
+        )
+        .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn files_with_no_relation_are_omitted_from_two() {
+    // 3 sin relación: se omiten y se cuentan
+    let dir = omission_dir("omit3", 3, "apply_opacity(x)");
+    let out = execute_in(
+        &s(&["grep", "-rn", "decode", ".", "--words", "opacity"]),
+        &dir,
+    )
+    .unwrap();
+    assert!(out.starts_with("-- high relevance ("), "{out}");
+    assert!(out.contains("hit.rs"), "{out}");
+    assert!(!out.contains("other0.rs"), "{out}");
+    assert!(
+        out.contains("-- omitted 3 files with no relation to --words"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 1 sin relación: no se omite, va al final
+    let dir = omission_dir("omit1", 1, "apply_opacity(x)");
+    let out = execute_in(
+        &s(&["grep", "-rn", "decode", ".", "--words", "opacity"]),
+        &dir,
+    )
+    .unwrap();
+    assert!(!out.contains("-- omitted"), "{out}");
+    let (hit, other) = (out.find("hit.rs").unwrap(), out.find("other0.rs").unwrap());
+    assert!(hit < other, "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // un sinónimo cuenta como relación (`delete` ↔ `remove`)
+    let dir = omission_dir("omitsyn", 2, "remove_entry(x)");
+    let out = execute_in(
+        &s(&["grep", "-rn", "decode", ".", "--words", "delete"]),
+        &dir,
+    )
+    .unwrap();
+    assert!(out.contains("hit.rs"), "{out}");
+    assert!(out.contains("-- omitted 2 files"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // nada tiene relación: no se omite nada y la búsqueda es débil
+    let dir = omission_dir("omitall", 3, "x * 2");
+    let out = execute_in(
+        &s(&["grep", "-rn", "decode", ".", "--words", "opacity"]),
+        &dir,
+    )
+    .unwrap();
+    assert!(!out.contains("-- omitted"), "{out}");
+    assert!(out.contains("other0.rs") && out.contains("hit.rs"), "{out}");
+    assert!(out.contains("TRY:"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn counts_show_the_total_and_raw_output_stays() {
+    let dir = omission_dir("counts", 3, "decode(decode(x))");
+    let out = execute_in(&s(&["grep", "-rc", "decode", "."]), &dir).unwrap();
+    // `-c` cuenta líneas: hit.rs tiene 2, cada otherN.rs 1
+    assert!(out.starts_with("-- 5 matches in 4 files ("), "{out}");
+    let out = execute_in(&s(&["find", ".", "-name", "*.rs"]), &dir).unwrap();
+    assert!(out.starts_with("-- 4 files ("), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
