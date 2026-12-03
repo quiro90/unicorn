@@ -46,6 +46,29 @@ type terminal struct {
 	interactive bool
 	height      int
 	renderer    *lipgloss.Renderer
+	// note es una explicación breve que se muestra en gris bajo la próxima pregunta.
+	note string
+}
+
+// explain devuelve el menú con una nota breve (en gris) para la próxima pregunta.
+func (menu terminal) explain(note string) terminal {
+	menu.note = note
+	return menu
+}
+
+// description junta la nota y la ayuda de teclas, separadas por una línea en blanco.
+func (menu terminal) description(keys string) string {
+	if menu.note == "" {
+		return keys
+	}
+	return menu.note + "\n\n" + keys
+}
+
+// printNote muestra la nota en modo plain, sangrada bajo la pregunta.
+func (menu terminal) printNote() {
+	if menu.note != "" {
+		fmt.Fprintf(menu.out, "   %s\n", strings.ReplaceAll(menu.note, "\n", "\n   "))
+	}
 }
 
 func newTerminal(input io.Reader, output io.Writer, lang language, plain bool) (terminal, func()) {
@@ -132,14 +155,15 @@ func (menu terminal) choose(title string, options []string, selected int) (int, 
 			items[i] = huh.NewOption(label, i)
 		}
 		choice := selected
-		field := huh.NewSelect[int]().Title(title).Description(menu.text(
+		field := huh.NewSelect[int]().Title(title).Description(menu.description(menu.text(
 			"↑ ↓ Moverse    Enter Elegir    Esc Cancelar",
 			"↑ ↓ Move    Enter Choose    Esc Cancel",
-		)).Options(items...).Value(&choice).Filtering(false).Height(menu.optionsHeight(len(options)))
+		))).Options(items...).Value(&choice).Filtering(false).Height(menu.optionsHeight(len(options)))
 		err := menu.form(field)
 		return choice, err
 	}
 	fmt.Fprintln(menu.out, title)
+	menu.printNote()
 	for i, option := range options {
 		fmt.Fprintf(menu.out, "%2d) %s\n", i+1, option)
 	}
@@ -167,10 +191,10 @@ func (menu terminal) chooseMany(title string, options []string, marked []int, re
 			items[i] = huh.NewOption(label, i).Selected(slices.Contains(marked, i))
 		}
 		choices := slices.Clone(marked)
-		field := huh.NewMultiSelect[int]().Title(title).Description(menu.text(
+		field := huh.NewMultiSelect[int]().Title(title).Description(menu.description(menu.text(
 			"↑ ↓ Moverse    [Espacio] Marcar    [Enter] Confirmar    [Esc] Cancelar",
 			"↑ ↓ Move    [Space] Mark    [Enter] Confirm    [Esc] Cancel",
-		)).Options(items...).Value(&choices).Filterable(false).Height(menu.optionsHeight(len(options))).
+		))).Options(items...).Value(&choices).Filterable(false).Height(menu.optionsHeight(len(options))).
 			Validate(func(selected []int) error {
 				if required && len(selected) == 0 {
 					return errors.New(menu.text("Marca al menos una opción", "Mark at least one option"))
@@ -182,6 +206,7 @@ func (menu terminal) chooseMany(title string, options []string, marked []int, re
 		return choices, err
 	}
 	fmt.Fprintln(menu.out, title)
+	menu.printNote()
 	for i, option := range options {
 		fmt.Fprintf(menu.out, "%2d) %s\n", i+1, option)
 	}
@@ -223,9 +248,14 @@ func (menu terminal) confirm(question string, def bool) (bool, error) {
 		answer := def
 		field := huh.NewConfirm().Title(question).Value(&answer).
 			Affirmative(menu.text("Sí", "Yes")).Negative("No").
-			Description(menu.text("←/→ Elegir    Enter Confirmar    Esc Cancelar", "←/→ Choose    Enter Confirm    Esc Cancel"))
+			Description(menu.description(menu.text("←/→ Elegir    Enter Confirmar    Esc Cancelar", "←/→ Choose    Enter Confirm    Esc Cancel")))
 		err := menu.form(field)
 		return answer, err
+	}
+	if menu.note != "" {
+		fmt.Fprintln(menu.out, question)
+		menu.printNote()
+		question = menu.text("Respuesta", "Answer")
 	}
 	hint := menu.text("[S/n]", "[Y/n]")
 	if !def {
@@ -273,9 +303,14 @@ func parseListNumber(text string, count int) (int, error) {
 func (menu terminal) askSecret(label string) (string, error) {
 	if menu.interactive {
 		var value string
-		err := menu.form(huh.NewInput().Title(label).EchoMode(huh.EchoModePassword).Value(&value))
+		input := huh.NewInput().Title(label).EchoMode(huh.EchoModePassword).Value(&value)
+		if menu.note != "" {
+			input = input.Description(menu.note)
+		}
+		err := menu.form(input)
 		return strings.TrimSpace(value), err
 	}
+	menu.printNote()
 	if file, ok := menu.in.(*os.File); ok && term.IsTerminal(file.Fd()) {
 		fmt.Fprint(menu.out, label+": ")
 		value, err := term.ReadPassword(file.Fd())

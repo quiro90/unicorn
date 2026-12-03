@@ -44,7 +44,14 @@ func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 				global, project := found.counts()
 				scopes = append(scopes, fmt.Sprintf(text("Desinstalar todo (%d globales, %d en proyectos)", "Uninstall everything (%d global, %d in projects)"), global, project))
 			}
-			choice, err := menu.choose(text("¿Dónde instalar?", "Where to install?"), scopes, 0)
+			choice, err := menu.explain(text(
+				"Unicorn ayuda a tu agente de IA a gastar menos tokens: usa las herramientas de siempre\n"+
+					"(rg, grep, cat, curl…) con unicorn delante y recibe solo lo relevante, ordenado y con tope.\n"+
+					"Proyecto: solo esta carpeta. Usuario: todos tus proyectos.",
+				"Unicorn helps your AI agent spend fewer tokens: it runs the usual tools\n"+
+					"(rg, grep, cat, curl…) with unicorn in front and gets only what matters, ranked and capped.\n"+
+					"Project: this folder only. User: all your projects.",
+			)).choose(text("¿Dónde instalar?", "Where to install?"), scopes, 0)
 			if err != nil {
 				return Plan{}, err
 			}
@@ -84,7 +91,12 @@ func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 	if !opts.componentsSet {
 		plan.Skill, plan.MCP = true, true
 		if ask {
-			choice, err := menu.choose(text("¿Qué instalar?", "What to install?"), []string{
+			choice, err := menu.explain(text(
+				"Skill: le enseña al agente a poner unicorn delante de sus comandos de terminal.\n"+
+					"MCP: le da al agente una herramienta unicorn propia. Con ambos, el agente elige.",
+				"Skill: teaches the agent to put unicorn in front of its terminal commands.\n"+
+					"MCP: gives the agent its own unicorn tool. With both, the agent picks.",
+			)).choose(text("¿Qué instalar?", "What to install?"), []string{
 				text("Skill y MCP", "Skill and MCP"), "Skill", "MCP",
 			}, 0)
 			if err != nil {
@@ -98,7 +110,14 @@ func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 		// Propuesta: potion (liviano, solo corre con palabras conceptuales).
 		plan.Engine = enginePotion
 		if ask {
-			choice, err := menu.choose(text("Motor semántico", "Semantic engine"), []string{
+			choice, err := menu.explain(text(
+				"Los embeddings encuentran código por su significado y no solo por palabras exactas\n"+
+					"(\"autenticación\" también encuentra login). Corren local, en la CPU, sin nube.\n"+
+					"potion ~32 MB · Qwen 639 MB · Ninguno: solo coincidencia de palabras.",
+				"Embeddings find code by meaning, not just exact words\n"+
+					"(\"authentication\" also finds login). They run locally on the CPU, no cloud.\n"+
+					"potion ~32 MB · Qwen 639 MB · None: word matching only.",
+			)).choose(text("Motor semántico", "Semantic engine"), []string{
 				text("Qwen: mejores resultados, requiere un PC más potente", "Qwen: best results, needs a more powerful PC"),
 				text("potion: rápido (recomendado)", "potion: fast (recommended)"),
 				text("Ninguno: solo búsqueda léxica", "None: lexical search only"),
@@ -130,7 +149,10 @@ func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 	}
 	if ask && plan.Engine == engineQwen && !plan.Rerank {
 		var err error
-		if plan.Rerank, err = menu.confirm(text("¿Instalar también el reranker? (+639 MB)", "Also install the reranker? (+639 MB)"), false); err != nil {
+		if plan.Rerank, err = menu.explain(text(
+			"Un segundo modelo reordena los mejores resultados: más preciso, pero más lento.",
+			"A second model reorders the top results: more precise, but slower.",
+		)).confirm(text("¿Instalar también el reranker? (+639 MB)", "Also install the reranker? (+639 MB)"), false); err != nil {
 			return Plan{}, err
 		}
 	}
@@ -144,7 +166,12 @@ func askSources(plan *Plan, opts options, menu *terminal, env environment, ask b
 	var err error
 	plan.Brave = opts.brave
 	if !plan.Brave && ask {
-		plan.Brave, err = menu.confirm(text(
+		plan.Brave, err = menu.explain(text(
+			"Las fuentes web gratuitas (Wikipedia, Stack Overflow, GitHub, npm…) ya están activas.\n"+
+				"Brave suma un buscador web general a unicorn web, para preguntas que esas fuentes no cubren.",
+			"The free web sources (Wikipedia, Stack Overflow, GitHub, npm…) are always on.\n"+
+				"Brave adds a general web search to unicorn web, for questions those sources don't cover.",
+		)).confirm(text(
 			"¿Activar Brave Search? (experimental) Requiere API key (tarjeta; USD 5/mes de crédito ≈ 1 000 búsquedas)",
 			"Enable Brave Search? (experimental) Requires an API key (card; USD 5/month credit ≈ 1,000 searches)"), false)
 		if err != nil {
@@ -156,7 +183,12 @@ func askSources(plan *Plan, opts options, menu *terminal, env environment, ask b
 	}
 	key := env.getenv(braveKeyID)
 	if ask {
-		if key, err = menu.askSecret(text("API key de Brave", "Brave API key")); err != nil {
+		if key, err = menu.explain(text(
+			"Se crea en api-dashboard.search.brave.com. Se guarda solo en el almacén seguro del sistema,\n"+
+				"nunca en archivos de configuración.",
+			"Create one at api-dashboard.search.brave.com. It is stored only in the system's secure store,\n"+
+				"never in config files.",
+		)).askSecret(text("API key de Brave", "Brave API key")); err != nil {
 			return err
 		}
 	}
@@ -177,7 +209,10 @@ func chooseProfiles(menu *terminal, profiles []string, ask bool) ([]string, erro
 	for i := range profiles {
 		marked[i] = i
 	}
-	choices, err := menu.chooseMany(menu.text("Perfiles de Claude Code", "Claude Code profiles"), profiles, marked, true)
+	choices, err := menu.explain(menu.text(
+		"Hay varias carpetas de configuración de Claude Code; unicorn se instala en las marcadas.",
+		"There are several Claude Code config folders; unicorn is installed in the marked ones.",
+	)).chooseMany(menu.text("Perfiles de Claude Code", "Claude Code profiles"), profiles, marked, true)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +228,10 @@ func askClients(menu *terminal, defaults []Client) ([]Client, error) {
 	for _, client := range defaults {
 		marked = append(marked, indexOfClient(client.Name))
 	}
-	choices, err := menu.chooseMany(menu.text("Elige los clientes", "Choose the clients"), clientNames(), marked, true)
+	choices, err := menu.explain(menu.text(
+		"Los agentes que van a usar unicorn. Vienen marcados los que se detectaron en esta carpeta.",
+		"The agents that will use unicorn. The ones found in this folder come marked.",
+	)).chooseMany(menu.text("Elige los clientes", "Choose the clients"), clientNames(), marked, true)
 	if err != nil {
 		return nil, err
 	}
