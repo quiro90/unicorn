@@ -1,6 +1,8 @@
 mod admin;
 mod mcp;
+mod stats_view;
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -53,7 +55,12 @@ fn main() -> ExitCode {
     let result = if is_own(argv.first().map(String::as_str)) {
         run_own()
     } else {
-        unicorn_core::run::execute(&argv).map(|out| print!("{out}"))
+        unicorn_core::run::execute_measured(&argv).map(|(out, sample)| {
+            // primero la respuesta; las estadísticas después, fuera del camino de la IA
+            print!("{out}");
+            let _ = std::io::stdout().flush();
+            unicorn_core::stats::record(&sample);
+        })
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

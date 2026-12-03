@@ -25,13 +25,23 @@ func TestBraveFlag(t *testing.T) {
 	}
 }
 
-func TestWithoutBraveNothingIsWritten(t *testing.T) {
+func TestWithoutBraveOnlyTheLanguageIsWritten(t *testing.T) {
 	home := t.TempDir()
-	if path, err := writeUnicornConfig(home, Plan{}); err != nil || path != "" {
-		t.Fatalf("sin Brave no se escribe nada: %q (%v)", path, err)
+	path, err := writeUnicornConfig(home, Plan{Lang: english})
+	if err != nil || path != unicornConfigPath(home) {
+		t.Fatalf("%q (%v)", path, err)
 	}
-	if fileExists(unicornConfigPath(home)) {
-		t.Error("no debía crearse unicorn.toml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := toml.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	ui, _ := got["ui"].(map[string]any)
+	if ui["language"] != "en" || got["web"] != nil {
+		t.Errorf("solo [ui] language = \"en\":\n%s", data)
 	}
 }
 
@@ -41,7 +51,7 @@ func TestBraveKeyIdKeepsTheRestOfUnicornToml(t *testing.T) {
 	if err := os.WriteFile(unicornConfigPath(home), []byte(existing), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeUnicornConfig(home, Plan{Brave: true}); err != nil {
+	if _, err := writeUnicornConfig(home, Plan{Brave: true, Lang: spanish}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(unicornConfigPath(home))
@@ -62,6 +72,9 @@ func TestBraveKeyIdKeepsTheRestOfUnicornToml(t *testing.T) {
 	}
 	if got.Output.TotalTokens != 900 || got.Web.Language != "es" || got.Web.Keys["other"] != "OTHER_KEY" {
 		t.Errorf("se perdieron claves ajenas:\n%s", data)
+	}
+	if !strings.Contains(string(data), "[ui]\nlanguage = 'es'") {
+		t.Errorf("falta el idioma:\n%s", data)
 	}
 	if got.Web.Keys["brave"] != braveKeyID || !strings.Contains(string(data), keysComment) {
 		t.Errorf("falta la key de Brave o su comentario:\n%s", data)

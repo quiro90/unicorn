@@ -143,6 +143,27 @@ impl Default for WebConfig {
     }
 }
 
+/// Idioma de lo que lee la persona (`unicorn admin stats`): `es` o `en`. Lo que lee la IA
+/// (skill, MCP, salida de búsqueda) es siempre inglés.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ui {
+    pub language: String,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            language: "en".to_owned(),
+        }
+    }
+}
+
+/// `es` si el idioma empieza con `es` (`es-AR`, `es_ES`), si no `en`.
+fn ui_language(lang: &str) -> String {
+    let lang = lang.trim().to_ascii_lowercase();
+    if lang.starts_with("es") { "es" } else { "en" }.to_owned()
+}
+
 /// Configuración resuelta de `unicorn.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
@@ -150,6 +171,7 @@ pub struct Config {
     pub run: Run,
     pub strikes: Strikes,
     pub web: WebConfig,
+    pub ui: Ui,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -188,6 +210,12 @@ struct RawWeb {
     keys: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUi {
+    language: Option<String>,
+}
+
 /// Una capa del archivo (usuario o proyecto), antes de fusionar.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -200,6 +228,8 @@ struct Layer {
     strikes: RawStrikes,
     #[serde(default)]
     web: RawWeb,
+    #[serde(default)]
+    ui: RawUi,
 }
 
 impl Layer {
@@ -231,6 +261,9 @@ impl Layer {
                 footer_tokens: self.web.footer_tokens.or(base.web.footer_tokens),
                 keys,
             },
+            ui: RawUi {
+                language: self.ui.language.or(base.ui.language),
+            },
         }
     }
 }
@@ -259,7 +292,16 @@ impl Config {
         };
         let raw = layer(project, "del proyecto")?.over(layer(user, "del usuario")?);
         let d = Config::default();
+        let ui = Ui {
+            language: raw
+                .ui
+                .language
+                .as_deref()
+                .or(locale.as_deref())
+                .map_or_else(|| d.ui.language.clone(), ui_language),
+        };
         let cfg = Config {
+            ui,
             output: Output {
                 content_tokens: raw.output.content_tokens.unwrap_or(d.output.content_tokens),
                 total_tokens: raw.output.total_tokens.unwrap_or(d.output.total_tokens),
@@ -399,6 +441,41 @@ mod tests {
         assert_eq!(cfg.web.sources, None);
         assert_eq!(cfg.web.limits, WebLimits::default());
         assert_eq!(Config::parse(None, None, None).unwrap().web.language, "en");
+    }
+
+    #[test]
+    fn ui_language_from_file_locale_or_english() {
+        let ui = |user: Option<&str>, locale: Option<&str>| {
+            Config::parse(user, None, locale.map(str::to_owned))
+                .unwrap()
+                .ui
+                .language
+        };
+        assert_eq!(
+            ui(
+                Some(
+                    "[ui]
+language = \"es\"
+"
+                ),
+                Some("en-US")
+            ),
+            "es"
+        );
+        assert_eq!(
+            ui(
+                Some(
+                    "[ui]
+language = \"en\"
+"
+                ),
+                Some("es-AR")
+            ),
+            "en"
+        );
+        assert_eq!(ui(None, Some("es_ES")), "es");
+        assert_eq!(ui(None, Some("fr-FR")), "en");
+        assert_eq!(ui(None, None), "en");
     }
 
     #[test]

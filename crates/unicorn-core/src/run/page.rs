@@ -306,6 +306,16 @@ pub fn lines(
             }
         }
     }
+    let shown_files: BTreeSet<&str> = shown
+        .iter()
+        .chain(&rest[..listed])
+        .filter(|&&i| !hits[i].context)
+        .map(|&i| hits[i].path.as_str())
+        .collect();
+    let top = (level1 > 0)
+        .then(|| ranked.units.first().map(|u| u.path.as_str()))
+        .flatten();
+    crate::stats::note_page(shown_files.len(), level1, top);
     if let Some(line) = omitted_line(ranked.omitted_files, ("file", "files"), intent) {
         page.foot.push(line);
     }
@@ -348,6 +358,7 @@ pub fn paths(
         page.body.push_str(&line);
         listed += 1;
     }
+    crate::stats::note_page(listed, 0, None);
     if let Some(line) = omitted {
         page.foot.push(line);
     }
@@ -446,6 +457,7 @@ pub fn content_words(
             plural(level1, "part", "parts")
         );
     }
+    crate::stats::note_page(1, level1, c.path.as_deref().filter(|_| level1 > 0));
     if !rest.is_empty() {
         page.body.push_str("-- low relevance:\n");
         let mut listed = 0;

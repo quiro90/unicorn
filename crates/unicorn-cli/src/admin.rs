@@ -36,6 +36,8 @@ enum AdminCommand {
     Status(PathArgs),
     /// Mide la recuperación (Recall, Precision, MRR, nDCG) con un archivo de consultas.
     Eval(EvalArgs),
+    /// Estadísticas locales de uso, por proyecto o globales (`--all`); `--reset` las borra.
+    Stats(crate::stats_view::StatsArgs),
 }
 
 #[derive(clap::Args)]
@@ -106,6 +108,7 @@ pub fn run(a: AdminArgs) -> Result<String> {
         AdminCommand::Index(p) => index_cmd(&p.path, dir),
         AdminCommand::Status(p) => status_cmd(&p.path, dir),
         AdminCommand::Eval(e) => eval(e, dir),
+        AdminCommand::Stats(s) => crate::stats_view::run(s),
     }
 }
 
@@ -116,6 +119,10 @@ fn index_cmd(path: &Path, index_dir: Option<&Path>) -> Result<String> {
         bail!("selecciona un proyecto fuera del directorio de instalación");
     }
     let report = index::update(path, index_dir)?;
+    unicorn_core::stats::record_index(
+        &unicorn_core::stats::project_root(path),
+        report.elapsed.as_millis() as u64,
+    );
     Ok(index::render_update(&report))
 }
 

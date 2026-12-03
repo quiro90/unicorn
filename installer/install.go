@@ -30,7 +30,8 @@ func install(plan Plan, env environment, ui UI) error {
 	if err != nil {
 		return err
 	}
-	if configFile != "" {
+	// unicorn.toml vive en <home> y se va con él; en el registro figura solo si guarda la key de Brave
+	if plan.Brave {
 		ui.Info(fmt.Sprintf(text("Key de Brave anotada en %s", "Brave key id written to %s"), configFile))
 		if err := recordInstallation(env, plan, "", kindConfig, configFile); err != nil {
 			return err

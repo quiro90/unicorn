@@ -23,6 +23,7 @@ pub mod run;
 pub mod score;
 pub mod semantic;
 pub mod sources;
+pub mod stats;
 pub mod suggest;
 pub mod symbol;
 mod synonyms;

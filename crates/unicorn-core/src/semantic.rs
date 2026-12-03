@@ -224,6 +224,7 @@ pub fn score_texts(
         }
     }
     let cached = vectors.len();
+    crate::stats::note_cache(cached, 0);
     let mut out = Scored {
         cached,
         ..Scored::default()
@@ -237,6 +238,7 @@ pub fn score_texts(
         );
         out.timed_out = computed.len() < batch.len();
         out.computed = computed.len();
+        crate::stats::note_cache(0, computed.len());
         let items: Vec<_> = missing
             .iter()
             .zip(&computed)

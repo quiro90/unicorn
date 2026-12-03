@@ -28,7 +28,7 @@ Los pasos del asistente, o los flags equivalentes, arman un `Plan` que ejecuta `
 **Flags:** `--lang`, `--scope project|user`, `--project`, `--clients`, `--components`, `--engine`, `--rerank`, `--brave`, `--agents-md`, `--no-path`, `--uninstall`, `--yes` y `--plain`.
 
 **Fuentes** (`unicorn_toml.go`, `keys.go`): las web gratuitas siempre están activas. El asistente hace una sola pregunta:
-- **Brave** (marcado «experimental»): pide la key con entrada oculta (con `--yes`, se toma de `UNICORN_KEY_BRAVE`). La guarda con `go-keyring` (`Set("unicorn", "UNICORN_KEY_BRAVE", key)`) y escribe `[web.keys] brave = "UNICORN_KEY_BRAVE"` en `~/.unicorn/unicorn.toml`, conservando el resto del archivo. Sin Brave, el instalador no toca `unicorn.toml`. Si el almacén falla, avisa que se use la variable de entorno y no escribe la key en ningún lado. El registro anota `kind: key` con el id y `kind: config` con `unicorn.toml`; la desinstalación borra los dos.
+- **Brave** (marcado «experimental»): pide la key con entrada oculta (con `--yes`, se toma de `UNICORN_KEY_BRAVE`). La guarda con `go-keyring` (`Set("unicorn", "UNICORN_KEY_BRAVE", key)`) y escribe `[web.keys] brave = "UNICORN_KEY_BRAVE"` en `~/.unicorn/unicorn.toml`, conservando el resto del archivo. Sin Brave, el instalador solo escribe `[ui] language` (el idioma elegido, para `unicorn admin stats`) en `unicorn.toml`, y ese archivo no va al registro (se borra con `<home>`). Si el almacén falla, avisa que se use la variable de entorno y no escribe la key en ningún lado. El registro anota `kind: key` con el id y `kind: config` con `unicorn.toml`; la desinstalación borra los dos.
 - Al final hay un resumen: `web (…) · Brave ✓`.
 - Los tests usan `keyring.MockInit()`, nunca el almacén real.
 

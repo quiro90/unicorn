@@ -12,7 +12,8 @@ use rmcp::service::RequestContext;
 use rmcp::transport::stdio;
 use rmcp::{RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Map, Value, json};
-use unicorn_core::run::{execute, guide, split_command};
+use unicorn_core::run::{execute_measured, guide, split_command};
+use unicorn_core::stats;
 
 /// Nombre de la única herramienta.
 const TOOL: &str = "unicorn";
@@ -34,6 +35,7 @@ fn tool() -> Tool {
 }
 
 /// La línea de `command`, separada como en una shell pero sin pasar por ninguna.
+/// Las estadísticas se escriben en otro hilo: la respuesta no las espera.
 fn call(args: Map<String, Value>) -> Result<String> {
     let line = args
         .get("command")
@@ -43,7 +45,9 @@ fn call(args: Map<String, Value>) -> Result<String> {
     if argv.first().is_some_and(|a| a == "unicorn") {
         argv.remove(0);
     }
-    execute(&argv)
+    let (text, sample) = execute_measured(&argv)?;
+    std::thread::spawn(move || stats::record(&sample));
+    Ok(text)
 }
 
 struct Unicorn;

@@ -340,6 +340,7 @@ impl SourceClient {
         let caching = !self.policy.cache_ttl.is_zero();
         // la caché es una ayuda: si no se puede leer o escribir (solo lectura, sandbox) se sigue sin ella
         if caching && let Some(hit) = shared.store.cache_get(&self.name, url).ok().flatten() {
+            crate::stats::note_cache(1, 0);
             return Ok(Page {
                 body: hit.body,
                 truncated: hit.truncated,
@@ -351,6 +352,7 @@ impl SourceClient {
 
         let page = self.request(url, self.policy.max_bytes)?;
         if caching {
+            crate::stats::note_cache(0, 1);
             let value = Cached {
                 body: page.body.clone(),
                 truncated: page.truncated,

@@ -110,7 +110,7 @@ func TestInstallWritesEveryProfileAndRegistry(t *testing.T) {
 		t.Error("falta la entrada en CODEX_HOME")
 	}
 	entries, err := readRegistry(env.home)
-	if err != nil || len(entries) != 6 { // sin Brave no se escribe unicorn.toml
+	if err != nil || len(entries) != 6 { // sin Brave, unicorn.toml (solo el idioma) no va al registro
 		t.Fatalf("registro: %d entradas (%v)", len(entries), err)
 	}
 }

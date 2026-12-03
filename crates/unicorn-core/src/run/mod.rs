@@ -38,6 +38,7 @@ use crate::model::{Mode, Query};
 
 pub use split::split_command;
 pub use tool::reserved;
+pub(crate) use words::fold;
 
 /// Cómo se usa Unicorn: lo mismo en la skill, la descripción del MCP y el bloque de `AGENTS.md`.
 /// La skill del repositorio (`skills/unicorn/SKILL.md`): la misma que instala el instalador.
@@ -82,6 +83,44 @@ pub fn execute(argv: &[String]) -> Result<String> {
 
 /// Como [`execute`], en `cwd`.
 pub fn execute_in(argv: &[String], cwd: &Path) -> Result<String> {
+    execute_in_measured(argv, cwd).map(|(text, _)| text)
+}
+
+/// Como [`execute`], con lo medido para las estadísticas (no escribe nada: eso lo hace quien
+/// llama, después de responder, con [`crate::stats::record`]).
+pub fn execute_measured(argv: &[String]) -> Result<(String, crate::stats::Sample)> {
+    let cwd = std::env::current_dir()?;
+    execute_in_measured(argv, &cwd)
+}
+
+/// Como [`execute_in`], con lo medido para las estadísticas.
+pub fn execute_in_measured(argv: &[String], cwd: &Path) -> Result<(String, crate::stats::Sample)> {
+    crate::stats::measure(
+        cwd,
+        query_fingerprint(argv, cwd),
+        |text: &String| text.chars().count(),
+        || run_in(argv, cwd),
+    )
+}
+
+/// Huella de lo que busca la consulta: `--words`, `--weight` y lo que no es flag ni una ruta
+/// que existe (el patrón, la pregunta web).
+fn query_fingerprint(argv: &[String], cwd: &Path) -> Vec<u32> {
+    if argv
+        .first()
+        .and_then(|first| Tool::recognize(first))
+        .is_none()
+    {
+        return vec![];
+    }
+    let (rest, words, weight) = tool::reserved(&argv[1..]);
+    let free = rest
+        .iter()
+        .filter(|a| !a.starts_with('-') && !cwd.join(a.as_str()).exists());
+    crate::stats::fingerprint(words.iter().chain(&weight).chain(free).map(String::as_str))
+}
+
+fn run_in(argv: &[String], cwd: &Path) -> Result<String> {
     let Some(first) = argv.first() else {
         return Ok(unsupported(""));
     };

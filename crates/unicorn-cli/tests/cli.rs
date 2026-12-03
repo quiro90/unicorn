@@ -130,3 +130,47 @@ fn the_mcp_server_has_one_tool_described_by_the_skill() {
     drop(stdin);
     let _ = child.wait();
 }
+
+#[test]
+fn queries_are_counted_and_shown_in_admin_stats() {
+    let home = std::env::temp_dir().join(format!("unicorn-cli-stats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("unicorn.toml"), "[ui]\nlanguage = \"es\"\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(cargo_bin("unicorn"))
+            .args(args)
+            .current_dir(fixture())
+            .env("UNICORN_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let first = run(&["rg", "-n", "-i", "opacity", "--words", "set layer opacity"]);
+    run(&["rg", "-n", "-i", "opacity", "--words", "layer opacity"]);
+    let stats = std::fs::read_to_string(home.join("stats.json")).unwrap();
+    assert!(stats.contains("\"queries\":2"), "{stats}");
+    assert!(
+        !stats.contains("opacity"),
+        "sin texto de consultas: {stats}"
+    );
+    // la salida para la IA no cambia
+    assert!(first.starts_with("-- high relevance ("), "{first}");
+    // la ventana sale en texto plano (salida redirigida), en español
+    let view = run(&["admin", "stats"]);
+    assert!(view.contains("Consultas\n2 en 1 búsquedas"), "{view}");
+    assert!(
+        view.contains("☕ https://cafecito.app/juanquiroga"),
+        "{view}"
+    );
+    assert!(!view.contains('\x1b'), "{view}");
+    // reinicio
+    assert!(run(&["admin", "stats", "--reset"]).contains("reiniciadas"));
+    assert!(run(&["admin", "stats"]).starts_with("Sin estadísticas todavía"));
+    let _ = std::fs::remove_dir_all(&home);
+}

@@ -16,7 +16,7 @@ Unicorn works with any agent model and runs without a generative LLM. Local sear
 - **Agent integration:** MCP (`unicorn mcp`, a single `unicorn` tool) and/or a skill for 14 clients, including Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Gemini CLI, Qwen Code and Antigravity.
 - **Safe by default:** commands that write or execute (`find -delete`, `sed -i`, `rg --pre`…) are refused, arguments never reach a shell, and `.env*` files, keys and certificates never appear in results.
 
-> **Experimental (v0.2.1).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.2.2).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## Install
 
@@ -79,6 +79,7 @@ unicorn cat src/layer.rs --words "opacity"                         # only the pa
 unicorn cat src/layer.rs#set_opacity                               # one definition by name
 unicorn web https://docs.rs/serde "derive rename field"            # only the parts of the page that answer
 unicorn admin index                                                # optional index (admin status, admin eval)
+unicorn admin stats                                                # local usage stats (--all, --reset)
 unicorn mcp                                                        # MCP server over stdio
 ```
 
@@ -139,7 +140,11 @@ content_tokens = 600     # page text or excerpts
 footer_tokens = 50       # what was omitted and related links
 [web.keys]
 brave = "UNICORN_KEY_BRAVE"   # id in the secure store, never the key itself
+[ui]
+language = "en"          # language of `unicorn admin stats` (written by the installer); the AI always reads English
 ```
+
+**Local stats:** `unicorn admin stats` shows, per project (or all of them with `--all`), queries, searches and tries per search, average and p95 time, files and snippets per query, tokens delivered, tokens avoided (an estimate: the top file of each search, not read in full), cache and indexing; `--reset` clears them. Only numbers are kept, in `~/.unicorn/stats.json`: never queries or code, and nothing leaves your machine. `UNICORN_STATS=0` turns them off.
 
 Keys live in the system secure store (Credential Manager, Keychain, Secret Service) under that id; an environment variable with the same name takes priority.
 
@@ -171,7 +176,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cd installer && go test ./... && go vet ./...
 
 # Full installer for this system (unicorn with engines + skill embedded)
-pwsh -File installer/scripts/build.ps1 [-Version v0.2.1] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
+pwsh -File installer/scripts/build.ps1 [-Version v0.2.2] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
 ```
 
 `build.ps1` writes `installer/dist/unicorn-installer[.exe]`. With `-Package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`. `installer/payload/` and `installer/dist/` are not versioned.
@@ -182,8 +187,8 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.2.1] [-Package] [-TargetDir 
 - **Releasing:** bump the version in `Cargo.toml`, commit, then tag and push:
 
   ```
-  git tag v0.2.1
-  git push origin v0.2.1
+  git tag v0.2.2
+  git push origin v0.2.2
   ```
 - **CI** (`.github/workflows/release.yml`):
   - **Every push and PR:** `cargo fmt`, `clippy -D warnings`, `cargo test`, `go vet` and `go test`, on Windows, Linux and macOS.
