@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -18,32 +17,8 @@ type detection struct {
 
 func (found detection) any() bool { return len(found.items) > 0 || found.bin != "" }
 
-// counts cuenta los archivos globales (de usuario) y los de proyectos.
-func (found detection) counts() (global, project int) {
-	for _, item := range found.items {
-		if item.Scope == scopeUser {
-			global++
-		} else {
-			project++
-		}
-	}
-	return global, project
-}
-
-// projects son las raíces de los proyectos con una instalación, sin repetir.
-func (found detection) projects() []string {
-	var roots []string
-	for _, item := range found.items {
-		// solo raíces absolutas: un registro dañado nunca borra .unicorn/ relativo al cwd
-		if item.Scope == scopeProject && filepath.IsAbs(item.Root) && !slices.Contains(roots, item.Root) {
-			roots = append(roots, item.Root)
-		}
-	}
-	return roots
-}
-
-// detect une el registro con el escaneo de las skills y los archivos MCP de
-// usuario de cada cliente (con todos los perfiles de Claude Code).
+// detect une el registro con el escaneo de las skills y los archivos de hooks de usuario de
+// cada cliente (con todos los perfiles de Claude Code y Codex) y las claves del almacén.
 func detect(env environment) (detection, error) {
 	items, err := readRegistry(env.home)
 	if err != nil {
@@ -56,25 +31,30 @@ func detect(env environment) (detection, error) {
 	add := func(client, kind, file string) {
 		if !known[file] {
 			known[file] = true
-			items = append(items, installation{Scope: scopeUser, Root: env.userHome, Client: client, Kind: kind, File: file})
+			items = append(items, installation{Client: client, Kind: kind, File: file})
 		}
 	}
 
-	profiles := env.claudeProfiles()
+	all := env.allProfiles()
 	for _, client := range clients {
-		for _, root := range env.userSkillRoots(client, profiles) {
+		for _, root := range env.userSkillRoots(client, all) {
 			if file := filepath.Join(root, skillFolder, "SKILL.md"); fileExists(file) {
 				add(client.Name, kindSkill, file)
 			}
 		}
-		spec, ok := mcpSpecs[client.Name]
+		spec, ok := hookSpecs[client.Name]
 		if !ok {
 			continue
 		}
-		for _, file := range env.userMCPFiles(client, spec, profiles) {
-			if data, err := os.ReadFile(file); err == nil && spec.contains(data) {
-				add(client.Name, kindMCP, file)
+		for _, target := range env.userHookFiles(client, spec, all) {
+			if data, err := os.ReadFile(target.path); err == nil && containsHooks(data, target.root, spec) {
+				add(client.Name, kindHook, target.path)
 			}
+		}
+	}
+	for _, p := range providers {
+		if keyStored(p.keyID) {
+			add("", kindKey, p.keyID)
 		}
 	}
 
@@ -93,18 +73,11 @@ func (found detection) describe(env environment, text func(es, en string) string
 		switch item.Kind {
 		case kindSkill:
 			fmt.Fprintf(&out, text("  skill de %s: %s\n", "  %s skill: %s\n"), item.Client, filepath.Dir(item.File))
-		case kindMCP:
-			fmt.Fprintf(&out, text("  entrada MCP de %s: %s\n", "  %s MCP entry: %s\n"), item.Client, item.File)
+		case kindHook:
+			fmt.Fprintf(&out, text("  hooks de %s: %s\n", "  %s hooks: %s\n"), item.Client, item.File)
 		case kindKey:
-			fmt.Fprintf(&out, text("  key %s del almacén seguro\n", "  key %s from the secure store\n"), item.File)
-		case kindAgents:
-			fmt.Fprintf(&out, text("  bloque de unicorn en %s\n", "  unicorn block in %s\n"), item.File)
-		default:
-			fmt.Fprintf(&out, text("  fuentes: %s\n", "  sources: %s\n"), item.File)
+			fmt.Fprintf(&out, text("  clave %s del almacén seguro\n", "  key %s from the secure store\n"), item.File)
 		}
-	}
-	for _, root := range found.projects() {
-		fmt.Fprintf(&out, text("  índice del proyecto: %s\n", "  project index: %s\n"), filepath.Join(root, ".unicorn"))
 	}
 	fmt.Fprintf(&out, text("  %s del PATH de usuario\n", "  %s from the user PATH\n"), binDir(env.home))
 	fmt.Fprintf(&out, "  %s", env.home)
@@ -143,24 +116,19 @@ func uninstall(env environment, ui UI, yes bool) error {
 		}
 	}
 	for _, item := range found.items {
-		switch item.Kind { // sources.toml se borra con <home>
+		switch item.Kind { // unicorn.toml, los modelos y el índice se borran con <home>
 		case kindSkill:
 			fail(removeSkill(item.File))
-		case kindMCP:
-			fail(removeMCPEntry(item))
-		case kindAgents:
-			fail(removeAgentsBlock(item.File))
+		case kindHook:
+			fail(removeHookEntries(item))
 		case kindKey:
 			fail(deleteKey(item.File))
 		}
 	}
-	for _, root := range found.projects() {
-		fail(os.RemoveAll(filepath.Join(root, ".unicorn")))
-	}
 	if _, _, err := env.path.Remove(binDir(env.home)); err != nil {
 		fail(fmt.Errorf("no se pudo quitar %s del PATH: %w", binDir(env.home), err))
 	}
-	if err := os.RemoveAll(env.home); err != nil {
+	if err := removeHome(env); err != nil {
 		fail(fmt.Errorf("no se pudo borrar %s: %w (cierra los clientes que usan unicorn y vuelve a ejecutar --uninstall)", env.home, err))
 	}
 
@@ -180,15 +148,16 @@ func removeSkill(file string) error {
 	return os.RemoveAll(dir)
 }
 
-// removeMCPEntry quita solo la entrada unicorn del archivo MCP, con respaldo.
-func removeMCPEntry(item installation) error {
-	spec, ok := mcpSpecs[item.Client]
-	if !ok {
+// removeHome borra <home>. Si el instalador que corre es la copia de <home>/bin, en Windows no
+// puede borrarse a sí mismo: borra el resto y deja programado el borrado de la carpeta para
+// cuando termine.
+func removeHome(env environment) error {
+	err := os.RemoveAll(env.home)
+	if err == nil {
 		return nil
 	}
-	_, err := editMCPFile(item.File, spec.remove)
-	if err != nil {
-		return fmt.Errorf("no se pudo quitar la entrada unicorn de %s: %w (quítala a mano)", item.File, err)
+	if rel, relErr := filepath.Rel(env.home, env.self); env.self != "" && relErr == nil && !strings.HasPrefix(rel, "..") {
+		return removeAfterExit(env.home)
 	}
-	return nil
+	return err
 }

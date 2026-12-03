@@ -8,13 +8,12 @@ import (
 	"strings"
 )
 
-// Client describe un agente de IA al que se le instala la skill y el MCP.
-// UserSkills vacío significa que el cliente no tiene una carpeta de skills de
-// usuario confirmada. El registro MCP de cada cliente está en mcpSpecs.
+// Client describe un agente de IA al que se le instala la skill y, si lo soporta, el hook.
+// UserSkills vacío significa que el cliente no tiene una carpeta de skills de usuario
+// confirmada. Los hooks de cada cliente están en hookSpecs.
 type Client struct {
-	Name          string
-	ProjectSkills string // carpeta de skills relativa al proyecto
-	UserSkills    string // carpeta de skills relativa al home del usuario
+	Name       string
+	UserSkills string // carpeta de skills relativa al home del usuario
 
 	// ConfigEnv es la variable de entorno documentada que mueve la carpeta de
 	// configuración de usuario del cliente (vacía si no hay una). Con la
@@ -27,6 +26,7 @@ type Client struct {
 
 const (
 	claudeCodeName    = "Claude Code"
+	codexName         = "Codex"
 	defaultClientName = claudeCodeName
 )
 
@@ -35,20 +35,20 @@ const (
 // Devin Local, ADE, Zed y MiniMax Code no tienen una confirmada. Las variables
 // de directorio (ConfigEnv) y sus fuentes están en 06-perfiles-registro-desinstalar.md.
 var clients = []Client{
-	{Name: "Codex", ProjectSkills: ".agents/skills", UserSkills: ".agents/skills", ConfigEnv: "CODEX_HOME", ConfigDir: ".codex"},
-	{Name: claudeCodeName, ProjectSkills: ".claude/skills", UserSkills: ".claude/skills"},
-	{Name: "GitHub Copilot", ProjectSkills: ".github/skills", UserSkills: ".copilot/skills", ConfigEnv: "COPILOT_HOME", ConfigDir: ".copilot"},
-	{Name: "Cursor", ProjectSkills: ".cursor/skills", UserSkills: ".cursor/skills"},
-	{Name: "OpenCode", ProjectSkills: ".opencode/skills", UserSkills: ".config/opencode/skills"},
-	{Name: "Qoder CLI", ProjectSkills: ".qoder/skills", UserSkills: ".qoder/skills"},
-	{Name: "Gemini CLI", ProjectSkills: ".gemini/skills", UserSkills: ".gemini/skills", ConfigEnv: "GEMINI_CLI_HOME", ConfigDir: ".gemini", EnvSubdir: ".gemini"},
-	{Name: "Antigravity", ProjectSkills: ".agents/skills", UserSkills: ".gemini/config/skills"},
-	{Name: "Qwen Code", ProjectSkills: ".qwen/skills", UserSkills: ".qwen/skills", ConfigEnv: "QWEN_HOME", ConfigDir: ".qwen"},
-	{Name: "Cline", ProjectSkills: ".cline/skills", UserSkills: ".cline/skills"},
-	{Name: "Devin Local", ProjectSkills: ".devin/skills"},
-	{Name: "ADE", ProjectSkills: ".ade/skills"},
-	{Name: "Zed", ProjectSkills: ".agents/skills"},
-	{Name: "MiniMax Code", ProjectSkills: ".minimax/skills"},
+	{Name: codexName, UserSkills: ".agents/skills"}, // CODEX_HOME: codexProfiles
+	{Name: claudeCodeName, UserSkills: ".claude/skills"},
+	{Name: "GitHub Copilot", UserSkills: ".copilot/skills", ConfigEnv: "COPILOT_HOME", ConfigDir: ".copilot"},
+	{Name: "Cursor", UserSkills: ".cursor/skills"},
+	{Name: "OpenCode", UserSkills: ".config/opencode/skills"},
+	{Name: "Qoder CLI", UserSkills: ".qoder/skills"},
+	{Name: "Gemini CLI", UserSkills: ".gemini/skills", ConfigEnv: "GEMINI_CLI_HOME", ConfigDir: ".gemini", EnvSubdir: ".gemini"},
+	{Name: "Antigravity", UserSkills: ".gemini/config/skills"},
+	{Name: "Qwen Code", UserSkills: ".qwen/skills", ConfigEnv: "QWEN_HOME", ConfigDir: ".qwen"},
+	{Name: "Cline", UserSkills: ".cline/skills"},
+	{Name: "Devin Local"},
+	{Name: "ADE"},
+	{Name: "Zed"},
+	{Name: "MiniMax Code"},
 }
 
 func clientNames() []string {
@@ -87,12 +87,15 @@ func indexOfClient(name string) int {
 	return -1
 }
 
-// defaultClients son los clientes detectados bajo base (el proyecto o el home
-// del usuario) o, si no hay ninguno, Claude Code.
+// defaultClients son los clientes cuya carpeta está en el home del usuario o, si no hay
+// ninguno, Claude Code.
 func defaultClients(base string) []Client {
 	var detected []Client
 	for _, client := range clients {
-		folder, _, _ := strings.Cut(client.ProjectSkills, "/")
+		if client.UserSkills == "" {
+			continue
+		}
+		folder, _, _ := strings.Cut(client.UserSkills, "/")
 		if info, err := os.Stat(filepath.Join(base, folder)); err == nil && info.IsDir() {
 			detected = append(detected, client)
 		}
@@ -137,6 +140,35 @@ func (env environment) claudeProfiles() []string {
 	return profiles
 }
 
+// codexProfiles son los directorios de configuración de Codex del usuario: $CODEX_HOME (o
+// ~/.codex) y cada carpeta ~/.codex* que tenga un config.toml.
+func (env environment) codexProfiles() []string {
+	primary := filepath.Join(env.userHome, ".codex")
+	if dir := env.getenv("CODEX_HOME"); dir != "" {
+		primary = filepath.Clean(dir)
+	}
+	profiles := []string{primary}
+	entries, _ := os.ReadDir(env.userHome)
+	for _, entry := range entries {
+		dir := filepath.Join(env.userHome, entry.Name())
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), ".codex") && !slices.Contains(profiles, dir) &&
+			fileExists(filepath.Join(dir, "config.toml")) {
+			profiles = append(profiles, dir)
+		}
+	}
+	return profiles
+}
+
+// profiles son las carpetas de configuración elegidas de los clientes que tienen varias.
+type profiles struct{ claude, codex []string }
+
+func (plan Plan) profiles() profiles { return profiles{plan.ClaudeProfiles, plan.CodexProfiles} }
+
+// allProfiles son todas las carpetas que hay en el equipo (para desinstalar).
+func (env environment) allProfiles() profiles {
+	return profiles{env.claudeProfiles(), env.codexProfiles()}
+}
+
 // claudeJSON es el archivo de configuración de un perfil. Para ~/.claude es
 // ~/.claude.json, su ubicación documentada; para los demás, <perfil>/.claude.json.
 func (env environment) claudeJSON(profile string) string {
@@ -148,10 +180,10 @@ func (env environment) claudeJSON(profile string) string {
 
 // userSkillRoots son las carpetas de skills de usuario del cliente; las de
 // Claude Code son una por perfil.
-func (env environment) userSkillRoots(client Client, profiles []string) []string {
+func (env environment) userSkillRoots(client Client, chosen profiles) []string {
 	if client.Name == claudeCodeName {
-		roots := make([]string, len(profiles))
-		for i, profile := range profiles {
+		roots := make([]string, len(chosen.claude))
+		for i, profile := range chosen.claude {
 			roots[i] = filepath.Join(profile, "skills")
 		}
 		return roots
@@ -160,20 +192,4 @@ func (env environment) userSkillRoots(client Client, profiles []string) []string
 		return nil
 	}
 	return []string{env.userPath(client, client.UserSkills)}
-}
-
-// userMCPFiles son los archivos MCP de usuario del cliente; los de Claude Code
-// son uno por perfil.
-func (env environment) userMCPFiles(client Client, spec mcpSpec, profiles []string) []string {
-	if client.Name == claudeCodeName {
-		files := make([]string, len(profiles))
-		for i, profile := range profiles {
-			files[i] = env.claudeJSON(profile)
-		}
-		return files
-	}
-	if spec.userFile == "" {
-		return nil
-	}
-	return []string{env.userPath(client, spec.userFile)}
 }

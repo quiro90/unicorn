@@ -29,7 +29,6 @@ pub fn locate(name: &str) -> Option<PathBuf> {
 }
 
 /// Como [`locate`], sin descartar `System32` (allí está el `curl.exe` real de Windows).
-#[cfg(feature = "web")]
 pub fn locate_any(name: &str) -> Option<PathBuf> {
     search_path(name, false)
 }

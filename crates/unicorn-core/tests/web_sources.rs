@@ -1,6 +1,5 @@
 //! Fuentes web preseteadas contra un servidor local (127.0.0.1) con fixtures recortados.
 //! Ninguna prueba sale a la red.
-#![cfg(feature = "web")]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -9,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use unicorn_core::config::{Config, WebConfig};
+use unicorn_core::sources::answers::{AnswerClient, PROVIDERS, first_answer};
 use unicorn_core::sources::{
-    Client, MemoryKeyStore, Registry, Source, SourceKind, Store, WebSource, register_web,
-    web_presets,
+    Client, MemoryKeyStore, PAID_CHAIN, PaidChain, Registry, Source, SourceKind, Store, WebSource,
+    register_web, web_presets,
 };
 use unicorn_core::{Candidate, Origin, Query};
 
@@ -54,7 +54,29 @@ impl Server {
         thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
+                let mut n = stream.read(&mut buf).unwrap_or(0);
+                // un POST: se lee el cuerpo entero antes de responder
+                let length = String::from_utf8_lossy(&buf[..n])
+                    .to_lowercase()
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("content-length:")?
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                    });
+                if let Some(length) = length {
+                    let header_end = buf[..n]
+                        .windows(4)
+                        .position(|w| w == b"\r\n\r\n")
+                        .map_or(n, |p| p + 4);
+                    while n < header_end + length && n < buf.len() {
+                        match stream.read(&mut buf[n..]) {
+                            Ok(0) | Err(_) => break,
+                            Ok(more) => n += more,
+                        }
+                    }
+                }
                 let head = String::from_utf8_lossy(&buf[..n]);
                 let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
                 seen.lock().unwrap().push(path.clone());
@@ -196,30 +218,6 @@ fn cases() -> Vec<(
             ],
         ),
         (
-            "github",
-            vec![
-                ("/search/repositories", "github_repositories.json"),
-                ("/search/issues", "github_issues.json"),
-            ],
-            vec![
-                [
-                    "tokio-rs/tokio",
-                    "https://github.com/tokio-rs/tokio",
-                    "A runtime for writing reliable asynchronous applications with Rust.",
-                ],
-                [
-                    "example/no-description",
-                    "https://github.com/example/no-description",
-                    "",
-                ],
-                [
-                    "Runtime panics on shutdown",
-                    "https://github.com/tokio-rs/tokio/issues/77",
-                    "tokio-rs/tokio · Steps to reproduce: 1. spawn a task 2. drop the **runtime**",
-                ],
-            ],
-        ),
-        (
             "hackernews",
             vec![("/api/v1/search", "hackernews.json")],
             vec![
@@ -234,55 +232,6 @@ fn cases() -> Vec<(
                     "I want to learn Rust; where do I start?",
                 ],
             ],
-        ),
-        (
-            "arxiv",
-            vec![("/api/query", "arxiv.xml")],
-            vec![
-                [
-                    "Attention Is All You Need",
-                    "http://arxiv.org/abs/1706.03762v7",
-                    "The dominant sequence transduction models are based on complex recurrent or convolutional neural networks & an attention mechanism.",
-                ],
-                [
-                    "Neural Machine Translation by Jointly Learning to Align and Translate",
-                    "http://arxiv.org/abs/1409.0473v7",
-                    "Neural machine translation is a recently proposed approach.",
-                ],
-            ],
-        ),
-        (
-            "crates",
-            vec![("/api/v1/crates", "crates.json")],
-            vec![
-                [
-                    "serde 1.0.219",
-                    "/crates/serde",
-                    "A generic serialization/deserialization framework",
-                ],
-                ["serde_json 1.0.140", "/crates/serde_json", ""],
-            ],
-        ),
-        (
-            "npm",
-            vec![("/-/v1/search", "npm.json")],
-            vec![
-                [
-                    "express",
-                    "https://www.npmjs.com/package/express",
-                    "Fast, unopinionated, minimalist web framework",
-                ],
-                [
-                    "@scope/pkg",
-                    "https://www.npmjs.com/package/%40scope%2Fpkg",
-                    "Scoped package",
-                ],
-            ],
-        ),
-        (
-            "pypi",
-            vec![("/pypi/requests/json", "pypi.json")],
-            vec![["requests", "/project/requests/", "Python HTTP for Humans."]],
         ),
         (
             "brave",
@@ -321,14 +270,10 @@ fn cases() -> Vec<(
 
 #[test]
 fn each_source_returns_title_url_and_plain_description_from_its_fixture() {
-    let queries = [("pypi", "requests")];
     for (name, routes, expected) in cases() {
         let server = Server::start(&routes);
-        let text = queries
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map_or("rust async", |(_, q)| q);
-        let found = search(&source(name, &server), text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let found =
+            search(&source(name, &server), "rust async").unwrap_or_else(|e| panic!("{name}: {e}"));
         // las URL relativas del fixture cuelgan de la base local inyectada
         let want: Vec<_> = expected
             .iter()
@@ -349,24 +294,27 @@ fn each_source_returns_title_url_and_plain_description_from_its_fixture() {
 fn requests_carry_the_query_the_limit_and_nothing_else() {
     let server = Server::start(&[("/api/v1/search", "hackernews.json")]);
     search(&source("hackernews", &server), "rust & más").unwrap();
-    let requests = server.requests();
-    assert_eq!(requests[0], "/robots.txt");
+    // API oficial: sin `robots.txt`
     assert_eq!(
-        requests[1],
-        "/api/v1/search?query=rust%20%26%20m%C3%A1s&tags=story&hitsPerPage=10"
+        server.requests(),
+        ["/api/v1/search?query=rust%20%26%20m%C3%A1s&tags=story&hitsPerPage=10"]
     );
+    // DuckDuckGo es HTML: respeta `robots.txt`
+    let ddg = Server::start(&[("/html/", "ddg.html")]);
+    search(&source("ddg", &ddg), "rust").unwrap();
+    assert_eq!(ddg.requests()[0], "/robots.txt");
 }
 
 #[test]
 fn the_limit_caps_the_candidates() {
-    let server = Server::start(&[("/api/v1/crates", "crates.json")]);
+    let server = Server::start(&[("/2.3/search/advanced", "stackoverflow.json")]);
     let store = store();
     let client = Client::with_loopback(Arc::clone(&store), true);
     let config = parse("[web]\ncandidates = 1\n", None);
-    let source = WebSource::preset("crates", &client, store, &config)
+    let source = WebSource::preset("stackoverflow", &client, store, &config)
         .unwrap()
         .with_base(&server.base);
-    assert_eq!(search(&source, "serde").unwrap().len(), 1);
+    assert_eq!(search(&source, "borrow").unwrap().len(), 1);
 }
 
 #[test]
@@ -378,88 +326,65 @@ fn ddg_with_unrecognizable_html_reports_unknown_format() {
 
 #[test]
 fn json_that_is_not_the_expected_shape_reports_unknown_format() {
-    let server = Server::start(&[("/api/v1/search", "pypi.json")]);
+    let server = Server::start(&[("/api/v1/search", "wikipedia.json")]);
     let err = search(&source("hackernews", &server), "rust").unwrap_err();
     assert_eq!(err.to_string(), "formato desconocido");
 }
 
 #[test]
-fn pypi_answers_only_for_an_exact_name() {
-    let server = Server::start(&[("/pypi/requests/json", "pypi.json")]);
-    let pypi = source("pypi", &server);
-    // nombre inexistente (404): sin resultados, no un error
-    assert!(search(&pypi, "no-such-package").unwrap().is_empty());
-    // varias palabras no son un nombre: ni siquiera se pregunta
-    let before = server.requests().len();
-    assert!(search(&pypi, "http client").unwrap().is_empty());
-    assert_eq!(server.requests().len(), before);
-}
-
-#[test]
 fn a_second_identical_search_does_not_reach_the_server() {
-    let server = Server::start(&[("/api/v1/crates", "crates.json")]);
-    let crates = source("crates", &server);
-    search(&crates, "serde").unwrap();
+    let server = Server::start(&[("/2.3/search/advanced", "stackoverflow.json")]);
+    let so = source("stackoverflow", &server);
+    search(&so, "borrow").unwrap();
     let after_first = server.requests().len();
-    search(&crates, "serde").unwrap();
+    search(&so, "borrow").unwrap();
     assert_eq!(server.requests().len(), after_first);
 }
 
 #[test]
-fn every_preset_declares_what_it_is_for() {
-    let names: Vec<_> = web_presets().map(|(name, _)| name).collect();
+fn the_presets_are_the_free_engines_and_brave() {
+    let names: Vec<_> = web_presets().collect();
     assert_eq!(
         names,
         [
             "wikipedia",
             "stackoverflow",
-            "github",
             "hackernews",
-            "arxiv",
-            "crates",
-            "npm",
-            "pypi",
             "ddg",
-            "brave"
+            "brave",
+            "perplexity-search"
         ]
     );
-    assert!(web_presets().all(|(_, purpose)| purpose.len() > 20 && purpose.is_ascii()));
 }
 
 #[test]
-fn registration_follows_the_config_and_the_health() {
-    // sin `web` en la config, todas las preseteadas
-    let mut all = Registry::new();
-    register_web(&mut all, store(), &config(), &NO_KEYS).unwrap();
-    assert_eq!(names(&all).len(), 9);
-
-    // con `web`, solo lo configurado, sin las desactivadas por la salud
-    let config = parse("[web]\nsources = [\"wikipedia\", \"arxiv\"]", None);
+fn registration_follows_the_health() {
+    // sin key, las gratuitas
     let store = store();
-    let mut some = Registry::new();
-    register_web(&mut some, Arc::clone(&store), &config, &NO_KEYS).unwrap();
-    assert_eq!(names(&some), ["wikipedia", "arxiv"]);
+    let mut all = Registry::new();
+    register_web(&mut all, Arc::clone(&store), &config(), &NO_KEYS).unwrap();
+    assert_eq!(
+        names(&all),
+        ["wikipedia", "stackoverflow", "hackernews", "ddg"]
+    );
 
+    // sin las desactivadas por la salud
+    let cfg = config();
     let client = Client::with_loopback(Arc::clone(&store), true);
-    let arxiv = WebSource::preset("arxiv", &client, Arc::clone(&store), &config).unwrap();
-    store.disable("arxiv", &arxiv.hash(), "prueba").unwrap();
+    let hn = WebSource::preset("hackernews", &client, Arc::clone(&store), &cfg).unwrap();
+    store.disable("hackernews", &hn.hash(), "prueba").unwrap();
     let mut healthy = Registry::new();
-    register_web(&mut healthy, store, &config, &NO_KEYS).unwrap();
-    assert_eq!(names(&healthy), ["wikipedia"]);
+    register_web(&mut healthy, store, &cfg, &NO_KEYS).unwrap();
+    assert_eq!(names(&healthy), ["wikipedia", "stackoverflow", "ddg"]);
 
-    // pedir una desactivada dice por qué; no figura entre las disponibles
+    // pedir una desactivada dice por qué
     let mut q = Query::new("x");
-    (q.paths, q.web) = (vec![], vec!["arxiv".to_owned()]);
+    (q.paths, q.web) = (vec![], vec!["hackernews".to_owned()]);
     let err = healthy.retrieve(&q, Arc::new(NoLocal)).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "fuente `arxiv` desactivada por un rato: prueba"
+        "fuente `hackernews` desactivada por un rato: prueba"
     );
-
-    // una fuente desconocida en la config es un error que lista las disponibles
-    let bad = parse("[web]\nsources = [\"nope\"]", None);
-    let err = register_web(&mut Registry::new(), self::store(), &bad, &NO_KEYS).unwrap_err();
-    assert!(err.to_string().contains("`nope`") && err.to_string().contains("wikipedia"));
 }
 
 #[test]
@@ -471,19 +396,25 @@ fn a_connection_failure_counts_as_a_timeout_and_a_success_clears_it() {
     let store = store();
     let client = Client::with_loopback(Arc::clone(&store), true);
     let cfg = config();
-    let crates = WebSource::preset("crates", &client, Arc::clone(&store), &cfg)
+    let so = WebSource::preset("stackoverflow", &client, Arc::clone(&store), &cfg)
         .unwrap()
         .with_base(&base);
-    assert!(search(&crates, "serde").is_err());
-    assert_eq!(store.health("crates", &crates.hash()).unwrap().timeouts, 1);
+    assert!(search(&so, "borrow").is_err());
+    assert_eq!(
+        store.health("stackoverflow", &so.hash()).unwrap().timeouts,
+        1
+    );
 
     // un éxito corta la racha
-    let server = Server::start(&[("/api/v1/crates", "crates.json")]);
-    let crates = crates.with_base(&server.base);
-    store.record_timeout("crates", &crates.hash()).unwrap();
-    store.record_timeout("crates", &crates.hash()).unwrap();
-    assert!(search(&crates, "serde").is_ok());
-    assert_eq!(store.health("crates", &crates.hash()).unwrap().timeouts, 0);
+    let server = Server::start(&[("/2.3/search/advanced", "stackoverflow.json")]);
+    let so = so.with_base(&server.base);
+    store.record_timeout("stackoverflow", &so.hash()).unwrap();
+    store.record_timeout("stackoverflow", &so.hash()).unwrap();
+    assert!(search(&so, "borrow").is_ok());
+    assert_eq!(
+        store.health("stackoverflow", &so.hash()).unwrap().timeouts,
+        0
+    );
 }
 
 fn names(registry: &Registry) -> Vec<String> {
@@ -507,12 +438,13 @@ fn brave_only_registers_when_its_key_resolves() {
     let keys = MemoryKeyStore::default().with(BRAVE_ID, "test-key");
     let mut with = Registry::new();
     register_web(&mut with, store(), &config(), &keys).unwrap();
-    assert_eq!(names(&with).last().map(String::as_str), Some("brave"));
+    // los de pago van juntos en la cadena
+    assert_eq!(names(&with).last().map(String::as_str), Some(PAID_CHAIN));
 
     // sin key ni aparece ni se menciona, ni siquiera al pedirla
     let mut without = Registry::new();
     register_web(&mut without, store(), &config(), &NO_KEYS).unwrap();
-    assert!(!names(&without).contains(&"brave".to_owned()));
+    assert!(!names(&without).contains(&PAID_CHAIN.to_owned()));
     let mut q = Query::new("x");
     (q.paths, q.web) = (vec![], vec!["brave".to_owned()]);
     let err = without.retrieve(&q, Arc::new(NoLocal)).unwrap_err();
@@ -525,7 +457,7 @@ fn brave_only_registers_when_its_key_resolves() {
     let keys = MemoryKeyStore::default().with("UNICORN_KEY_BRAVE", "k");
     let mut default_id = Registry::new();
     register_web(&mut default_id, store(), &by_default, &keys).unwrap();
-    assert!(names(&default_id).contains(&"brave".to_owned()));
+    assert!(names(&default_id).contains(&PAID_CHAIN.to_owned()));
 }
 
 #[test]
@@ -536,12 +468,9 @@ fn brave_reads_web_results_and_sends_the_key_only_in_the_header() {
     assert_eq!(found.len(), 2);
 
     let (requests, heads) = (server.requests(), server.heads());
-    assert_eq!(requests[0], "/robots.txt");
-    assert_eq!(requests[1], "/res/v1/web/search?q=rust%20async&count=10");
-    assert!(heads[1].contains(&format!("x-subscription-token: {KEY}")));
-    // ni en la URL ni en la petición de `robots.txt`
+    assert_eq!(requests, ["/res/v1/web/search?q=rust%20async&count=10"]);
+    assert!(heads[0].contains(&format!("x-subscription-token: {KEY}")));
     assert!(requests.iter().all(|r| !r.contains(KEY)));
-    assert!(!heads[0].contains(KEY));
 }
 
 #[test]
@@ -583,4 +512,148 @@ fn the_key_never_reaches_the_database_nor_the_results() {
     assert!(!on_disk.windows(KEY.len()).any(|w| w == KEY.as_bytes()));
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Una fuente de pago con su key, contra el servidor local.
+fn paid(name: &str, server: &Server, store: Arc<Store>) -> WebSource {
+    let client = Client::with_loopback(Arc::clone(&store), true);
+    WebSource::preset(name, &client, store, &config())
+        .unwrap()
+        .with_base(&server.base)
+        .with_key("k-123")
+}
+
+#[test]
+fn perplexity_posts_the_query_with_a_bearer_key() {
+    let server = Server::start(&[("/search", "perplexity.json")]);
+    let found = search(&paid("perplexity-search", &server, store()), "rust async").unwrap();
+    assert_eq!(
+        found,
+        [
+            (
+                "Async in depth".into(),
+                "https://tokio.rs/tokio/tutorial/async".into(),
+                "How async works in Rust & Tokio.".into()
+            ),
+            (
+                "No snippet".into(),
+                "https://example.com/no-snippet".into(),
+                String::new()
+            ),
+        ]
+    );
+    let head = &server.heads()[0];
+    assert!(head.starts_with("post /search "), "{head}");
+    assert!(head.contains("authorization: bearer k-123"), "{head}");
+    assert!(head.contains("content-type: application/json"), "{head}");
+    assert!(
+        head.contains(r#"{"max_results":10,"query":"rust async"}"#),
+        "{head}"
+    );
+}
+
+#[test]
+fn the_paid_chain_tries_one_engine_at_a_time() {
+    // Brave sin crédito (402): se usa Perplexity
+    let (brave, perplexity) = (
+        Server::rejecting(402),
+        Server::start(&[("/search", "perplexity.json")]),
+    );
+    let store = store();
+    let chain = PaidChain::new(vec![
+        paid("brave", &brave, Arc::clone(&store)),
+        paid("perplexity-search", &perplexity, Arc::clone(&store)),
+    ]);
+    let found = chain.search(&Query::new("rust async")).unwrap();
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        (brave.requests().len(), perplexity.requests().len()),
+        (1, 1)
+    );
+
+    // Brave responde: Perplexity ni se consulta
+    let (brave, perplexity) = (
+        Server::start(&[("/res/v1/web/search", "brave.json")]),
+        Server::start(&[("/search", "perplexity.json")]),
+    );
+    let store = self::store();
+    let chain = PaidChain::new(vec![
+        paid("brave", &brave, Arc::clone(&store)),
+        paid("perplexity-search", &perplexity, Arc::clone(&store)),
+    ]);
+    assert_eq!(chain.search(&Query::new("rust async")).unwrap().len(), 2);
+    assert!(perplexity.requests().is_empty());
+
+    // todos fallan: el error del último
+    let (a, b) = (Server::rejecting(429), Server::rejecting(500));
+    let chain = PaidChain::new(vec![
+        paid("brave", &a, self::store()),
+        paid("perplexity-search", &b, self::store()),
+    ]);
+    assert!(chain.search(&Query::new("x")).is_err());
+}
+
+/// Una API inteligente contra el servidor local.
+fn answering(name: &str, server: &Server) -> AnswerClient {
+    let provider = PROVIDERS.iter().find(|p| p.name == name).unwrap();
+    let client = Client::with_loopback(store(), true);
+    AnswerClient::new(provider, &client, "sk-test-777", None).with_base(&server.base)
+}
+
+#[test]
+fn the_answer_chain_stops_at_the_first_useful_answer() {
+    let gemini = Server::start(&[("/v1beta/models/", "answer_gemini.json")]);
+    let openai = Server::start(&[("/v1/responses", "answer_openai.json")]);
+    let chain = [answering("gemini", &gemini), answering("openai", &openai)];
+    let a = first_answer(&chain, "who won euro 2024", 1000).unwrap();
+    assert_eq!(a.provider, "gemini");
+    assert_eq!(a.text, "Spain won Euro 2024.");
+    assert_eq!(
+        a.citations,
+        [("uefa.com".into(), "https://uefa.com/euro2024".into())]
+    );
+    // una sola llamada: OpenAI ni se consulta
+    assert_eq!(gemini.requests().len(), 1);
+    assert!(openai.requests().is_empty());
+    // la key va solo en su cabecera
+    let head = &gemini.heads()[0];
+    assert!(head.contains("x-goog-api-key: sk-test-777"), "{head}");
+    assert!(gemini.requests().iter().all(|r| !r.contains("sk-test")));
+    assert!(
+        head.contains("/v1beta/models/gemini-3.5-flash-lite:generatecontent"),
+        "{head}"
+    );
+}
+
+#[test]
+fn a_failing_answer_api_passes_to_the_next_and_the_rest_wait() {
+    let (brave, openai, grok) = (
+        Server::rejecting(429),
+        Server::start(&[("/v1/responses", "answer_openai.json")]),
+        Server::start(&[("/v1/responses", "answer_openai.json")]),
+    );
+    let chain = [
+        answering("brave-answers", &brave),
+        answering("openai", &openai),
+        answering("grok", &grok),
+    ];
+    let a = first_answer(&chain, "latest tokio", 1000).unwrap();
+    assert_eq!(a.provider, "openai");
+    assert_eq!(brave.requests().len(), 1);
+    assert_eq!(openai.requests().len(), 1);
+    assert!(grok.requests().is_empty());
+    assert!(openai.heads()[0].contains("authorization: bearer sk-test-777"));
+
+    // todas fallan (o responden vacío): sin respuesta
+    let (a, b) = (Server::rejecting(500), Server::start(&[]));
+    assert!(
+        first_answer(
+            &[answering("gemini", &a), answering("perplexity", &b)],
+            "x",
+            100
+        )
+        .is_none()
+    );
+    // sin ninguna configurada, tampoco
+    assert!(first_answer(&[], "x", 100).is_none());
 }

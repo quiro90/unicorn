@@ -24,26 +24,12 @@ func (ui *answerUI) Confirm(question string, _ bool) (bool, error) {
 	return ui.answer, nil
 }
 
-// removalUI acepta la descarga y responde con answer solo la pregunta de borrado.
-type removalUI struct{ answerUI }
-
-func (ui *removalUI) Confirm(question string, def bool) (bool, error) {
-	if strings.HasPrefix(question, "Se descargarán") {
-		return true, nil
-	}
-	return ui.answerUI.Confirm(question, def)
-}
-
 func testCatalog(content string) []model {
 	sum := sha256.Sum256([]byte(content))
 	return []model{
 		{
 			Name: modelPotion, Repo: "org/potion", Revision: "rev1", License: "MIT",
 			Files: []modelFile{{Name: "model.bin", Remote: "remote.bin", Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}},
-		},
-		{
-			Name: modelQwenEmbed, Repo: "org/qwen", Revision: "rev2",
-			Files: []modelFile{{Name: "model.gguf", Size: 1, SHA256: strings.Repeat("0", 64)}},
 		},
 	}
 }
@@ -69,7 +55,7 @@ func TestLoadCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{modelPotion, modelQwenEmbed, modelQwenRerank}
+	names := []string{modelPotion}
 	if len(catalog) != len(names) {
 		t.Fatalf("catálogo con %d modelos, se esperaban %d", len(catalog), len(names))
 	}
@@ -85,29 +71,12 @@ func TestLoadCatalog(t *testing.T) {
 	}
 }
 
-func TestModelNames(t *testing.T) {
-	cases := []struct {
-		plan Plan
-		want string
-	}{
-		{Plan{Engine: engineNone}, ""},
-		{Plan{Engine: enginePotion}, modelPotion},
-		{Plan{Engine: engineQwen}, modelQwenEmbed},
-		{Plan{Engine: engineQwen, Rerank: true}, modelQwenEmbed + "," + modelQwenRerank},
-	}
-	for _, c := range cases {
-		if got := strings.Join(modelNames(c.plan), ","); got != c.want {
-			t.Errorf("%+v: %q, se esperaba %q", c.plan, got, c.want)
-		}
-	}
-}
-
 func TestDownloadVerifiesAndWritesManifest(t *testing.T) {
 	downloader, requests := countingServer(t, "contenido del modelo")
 	home := t.TempDir()
 	ui := &recordingUI{}
 
-	if err := downloader.install(testCatalog("contenido del modelo"), Plan{Engine: enginePotion}, home, ui); err != nil {
+	if err := downloader.install(testCatalog("contenido del modelo"), home, ui); err != nil {
 		t.Fatal(err)
 	}
 
@@ -132,7 +101,7 @@ func TestDownloadWithWrongSHA256LeavesNothing(t *testing.T) {
 	downloader, _ := countingServer(t, "contenido alterado")
 	home := t.TempDir()
 
-	err := downloader.install(testCatalog("contenido del modelo"), Plan{Engine: enginePotion}, home, &recordingUI{})
+	err := downloader.install(testCatalog("contenido del modelo"), home, &recordingUI{})
 	if err == nil || !strings.Contains(err.Error(), "sha256 incorrecto") {
 		t.Fatalf("error = %v, se esperaba sha256 incorrecto", err)
 	}
@@ -149,14 +118,13 @@ func TestDownloadReusesVerifiedFiles(t *testing.T) {
 	downloader, requests := countingServer(t, "contenido del modelo")
 	home := t.TempDir()
 	catalog := testCatalog("contenido del modelo")
-	plan := Plan{Engine: enginePotion}
-	if err := downloader.install(catalog, plan, home, &recordingUI{}); err != nil {
+	if err := downloader.install(catalog, home, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	before := requests.Load()
 
 	ui := &answerUI{answer: true}
-	if err := downloader.install(catalog, plan, home, ui); err != nil {
+	if err := downloader.install(catalog, home, ui); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() != before {
@@ -178,7 +146,7 @@ func TestDownloadRepairsCorruptFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := downloader.install(testCatalog("contenido del modelo"), Plan{Engine: enginePotion}, home, &recordingUI{}); err != nil {
+	if err := downloader.install(testCatalog("contenido del modelo"), home, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, "model.bin"))
@@ -191,52 +159,11 @@ func TestDownloadDeclinedStopsBeforeRequests(t *testing.T) {
 	downloader, requests := countingServer(t, "contenido del modelo")
 	ui := &answerUI{answer: false}
 
-	err := downloader.install(testCatalog("contenido del modelo"), Plan{Engine: enginePotion}, t.TempDir(), ui)
+	err := downloader.install(testCatalog("contenido del modelo"), t.TempDir(), ui)
 	if err == nil {
 		t.Fatal("se esperaba un error al rechazar la descarga")
 	}
 	if requests.Load() != 0 {
 		t.Errorf("%d peticiones tras rechazar", requests.Load())
-	}
-}
-
-func TestEngineNoneMakesNoRequests(t *testing.T) {
-	downloader, requests := countingServer(t, "contenido del modelo")
-	home := t.TempDir()
-
-	if err := downloader.install(testCatalog("contenido del modelo"), Plan{Engine: engineNone}, home, &recordingUI{}); err != nil {
-		t.Fatal(err)
-	}
-	if requests.Load() != 0 {
-		t.Errorf("%d peticiones con motor none", requests.Load())
-	}
-	if _, err := os.Stat(filepath.Join(home, "models")); !os.IsNotExist(err) {
-		t.Error("se creó la carpeta models con motor none")
-	}
-}
-
-func TestSwitchingEngineOffersToRemoveOldModel(t *testing.T) {
-	for _, accept := range []bool{false, true} {
-		home := t.TempDir()
-		old := filepath.Join(home, "models", modelQwenEmbed)
-		if err := os.MkdirAll(old, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(old, "model.gguf"), []byte("viejo"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		downloader, _ := countingServer(t, "contenido del modelo")
-		ui := &removalUI{answerUI: answerUI{answer: accept}}
-
-		if err := downloader.install(testCatalog("contenido del modelo"), Plan{Engine: enginePotion}, home, ui); err != nil {
-			t.Fatal(err)
-		}
-		_, err := os.Stat(old)
-		if removed := os.IsNotExist(err); removed != accept {
-			t.Errorf("respuesta %v: modelo borrado = %v", accept, removed)
-		}
-		if !strings.Contains(ui.questions[len(ui.questions)-1], modelQwenEmbed) {
-			t.Errorf("la pregunta no nombra el modelo: %v", ui.questions)
-		}
 	}
 }

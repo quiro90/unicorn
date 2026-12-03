@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -63,7 +64,7 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 		},
 		path:   paths,
 		getenv: func(string) string { return "" },
-		models: func(Plan, string, UI) error { return nil },
+		models: func(string, UI) error { return nil },
 	}, paths
 }
 
@@ -73,3 +74,25 @@ func TestMain(m *testing.M) {
 	keyring.MockInit()
 	os.Exit(m.Run())
 }
+
+func readText(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func writeText(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// clientNamed es el cliente de la tabla con ese nombre.
+func clientNamed(name string) Client { return clients[indexOfClient(name)] }

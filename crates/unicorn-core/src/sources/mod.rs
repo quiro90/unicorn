@@ -3,25 +3,21 @@
 //! Cada fuente devuelve candidatos con su [`Origin`](crate::Origin); el orquestador
 //! ([`Registry`]) las consulta en paralelo, cada una con su timeout, y fusiona las listas en
 //! un solo ranking. Las fuentes externas se puntúan por título y descripción (ver `rank`).
-#[cfg(feature = "web")]
+pub mod answers;
 pub(crate) mod extract;
-#[cfg(feature = "web")]
 mod guard;
 mod keys;
 mod local;
 mod merge;
-#[cfg(feature = "web")]
 mod net;
-#[cfg(all(test, feature = "web"))]
+#[cfg(test)]
 mod net_tests;
 mod rank;
 mod registry;
-#[cfg(feature = "web")]
 mod robots;
 mod store;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "web")]
 pub(crate) mod web;
 
 use std::time::Duration;
@@ -30,12 +26,13 @@ use anyhow::Result;
 
 pub use keys::{KeyStore, MemoryKeyStore, OsKeyStore, default_store, resolve as resolve_key};
 pub use local::LocalSource;
-#[cfg(feature = "web")]
 pub use net::{Client, NetError, Page, Policy, SourceClient, user_agent};
 pub use registry::Registry;
 pub use store::{Cached, DISABLED_FOR, Health, MAX_TIMEOUTS, Store, definition_hash};
-#[cfg(feature = "web")]
-pub use web::{WebReader, WebSource, presets as web_presets, register as register_web};
+pub use web::{
+    PAID as PAID_CHAIN, PaidChain, WebReader, WebSource, presets as web_presets,
+    register as register_web,
+};
 
 use crate::{Candidate, Query, Retrieved};
 
@@ -44,7 +41,6 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Margen que el orquestador da a una fuente sobre su propio timeout, para que el fallo de la
 /// fuente (y la salud) llegue antes que el corte del orquestador.
-#[cfg(feature = "web")]
 const TIMEOUT_GRACE: Duration = Duration::from_secs(1);
 
 /// Tipo de fuente: decide cómo se nombra en la consulta y cómo se puntúa.

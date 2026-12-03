@@ -1,4 +1,4 @@
-//! `unicorn admin stats`: la ventana de estadísticas. Es para la persona, no para la IA: va en
+//! `unicorn stats` y `unicorn admin stats`: la ventana de estadísticas. Es para la persona, no para la IA: va en
 //! el idioma de `[ui] language` y, en una terminal con color, lleva la mascota animada.
 //!
 //! - [`sections`]: qué se muestra (títulos y métricas en es/en).
@@ -36,6 +36,25 @@ pub struct StatsArgs {
     /// Borra las estadísticas del proyecto (con --all, todas).
     #[arg(long)]
     reset: bool,
+}
+
+/// `unicorn stats`: el atajo de solo lectura. Sin ruta, todos los proyectos; no borra nada.
+#[derive(clap::Args)]
+pub struct ViewArgs {
+    /// Carpeta de un proyecto (sin ella, todos los proyectos).
+    path: Option<PathBuf>,
+    /// Todos los proyectos (lo mismo que sin ruta).
+    #[arg(long)]
+    all: bool,
+}
+
+/// La ventana de `unicorn stats`: la misma de `admin stats`, sin `--reset`.
+pub fn view(a: ViewArgs) -> Result<String> {
+    run(StatsArgs {
+        all: a.all || a.path.is_none(),
+        path: a.path.unwrap_or_else(|| PathBuf::from(".")),
+        reset: false,
+    })
 }
 
 /// Nombre corto de un proyecto (su última carpeta).

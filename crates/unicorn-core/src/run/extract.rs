@@ -1,6 +1,8 @@
 //! Extractos de una página sin LLM: se corta en bloques (párrafos, listas, tablas y código
-//! enteros), cada bloque se puntúa contra la pregunta con BM25 y la proximidad de los términos,
-//! MMR evita repetir, y los elegidos van en su orden original hasta el tope.
+//! enteros), se quita el ruido (cookies, "compartir", listas de enlaces), cada bloque se puntúa
+//! contra la pregunta con BM25 y la proximidad de los términos, un párrafo largo se recorta a
+//! sus oraciones con la pregunta (y las vecinas, como contexto), MMR evita repetir, y los
+//! elegidos van en su orden original hasta el tope. Sin pregunta, un resumen por secciones.
 use std::collections::HashSet;
 
 use super::words::fold;
@@ -17,6 +19,37 @@ const DUPLICATE: f32 = 0.8;
 const SEMANTIC_BLOCKS: usize = 60;
 /// Peso de la similitud alta frente al mejor puntaje léxico de la página.
 const SEMANTIC_WEIGHT: f32 = 0.5;
+/// Un párrafo con más oraciones que esto se recorta a las que nombran la pregunta.
+const FOCUS_SENTENCES: usize = 3;
+/// Oraciones del comienzo de cada sección en el resumen sin pregunta.
+const LEAD_SENTENCES: usize = 2;
+/// Frases de relleno de una página (en minúsculas): un bloque corto que las tiene es ruido.
+const BOILERPLATE: [&str; 22] = [
+    "cookie",
+    "consent",
+    "accept all",
+    "privacy policy",
+    "terms of service",
+    "terms of use",
+    "all rights reserved",
+    "©",
+    "subscribe",
+    "newsletter",
+    "sign up",
+    "sign in",
+    "log in",
+    "share on",
+    "share this",
+    "follow us",
+    "skip to content",
+    "advertisement",
+    "aceptar",
+    "suscrib",
+    "política de privacidad",
+    "derechos reservados",
+];
+/// Palabras de un bloque corto (los avisos de relleno lo son).
+const SHORT_BLOCK: usize = 40;
 
 /// Qué es un bloque (las tablas, listas y código van enteros).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +67,165 @@ pub struct Block {
     pub text: String,
     /// Encabezado de la sección donde está el bloque.
     pub heading: Option<String>,
+}
+
+/// Ruido de la página: un bloque corto de relleno (cookies, suscripción, derechos) o una lista
+/// de enlaces sueltos (6 o más elementos de hasta 3 palabras), salvo que nombre la pregunta.
+fn is_noise(b: &Block, terms: &[String]) -> bool {
+    let words = b.text.split_whitespace().count();
+    let lower = b.text.to_lowercase();
+    if matches!(b.kind, Kind::Paragraph | Kind::List)
+        && words <= SHORT_BLOCK
+        && BOILERPLATE.iter().any(|w| lower.contains(w))
+    {
+        return true;
+    }
+    if b.kind != Kind::List {
+        return false;
+    }
+    let items: Vec<&str> = b.text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let link_list = items.len() >= 6
+        && items.iter().all(|l| {
+            l.trim_start_matches([' ', '-', '*', '+'])
+                .split_whitespace()
+                .count()
+                <= 3
+        });
+    let toks = tokenize(&fold(&b.text));
+    link_list && !terms.iter().any(|t| toks.contains(t))
+}
+
+/// Oraciones de un párrafo: corta tras `.`, `?` o `!` seguidos de espacio y mayúscula, dígito
+/// o comilla (no tras abreviaturas en minúscula como "e.g. the").
+pub fn sentences(text: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let mut start = 0;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for w in chars.windows(3) {
+        let [(_, end), (_, space), (next_at, next)] = [w[0], w[1], w[2]];
+        if matches!(end, '.' | '?' | '!')
+            && space.is_whitespace()
+            && (next.is_uppercase()
+                || next.is_ascii_digit()
+                || matches!(next, '"' | '\'' | '¿' | '¡'))
+        {
+            let s = text[start..next_at].trim();
+            if !s.is_empty() {
+                out.push(s);
+            }
+            start = next_at;
+        }
+    }
+    let rest = text[start..].trim();
+    if !rest.is_empty() {
+        out.push(rest);
+    }
+    out
+}
+
+/// Un párrafo largo reducido a las oraciones que nombran la pregunta y sus vecinas (contexto);
+/// los saltos se marcan con `…`. Sin ninguna oración con la pregunta, queda entero.
+fn focus(text: &str, terms: &[String]) -> String {
+    let all = sentences(text);
+    if all.len() <= FOCUS_SENTENCES || terms.is_empty() {
+        return text.to_owned();
+    }
+    let hits: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            let toks = tokenize(&fold(s));
+            terms.iter().any(|t| toks.contains(t))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if hits.is_empty() {
+        return text.to_owned();
+    }
+    let keep: Vec<bool> = (0..all.len())
+        .map(|i| hits.iter().any(|&h| i + 1 >= h && i <= h + 1))
+        .collect();
+    let mut out = String::new();
+    for (i, s) in all.iter().enumerate() {
+        if keep[i] {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            if i > 0 && !keep[i - 1] {
+                out.push_str("… ");
+            }
+            out.push_str(s);
+        }
+    }
+    if keep.last() == Some(&false) {
+        out.push_str(" …");
+    }
+    out
+}
+
+/// Oraciones agrupadas en trozos de hasta `limit` tokens (una oración más larga va sola).
+fn chunks(text: &str, limit: usize) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut current = String::new();
+    for s in sentences(text) {
+        if !current.is_empty() && estimate_tokens(&current) + estimate_tokens(s) > limit {
+            out.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(s);
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Las primeras `n` oraciones de un párrafo (con `…` si había más).
+fn lead(text: &str, n: usize) -> String {
+    let all = sentences(text);
+    if all.len() <= n {
+        return text.to_owned();
+    }
+    format!("{} …", all[..n].join(" "))
+}
+
+/// Resumen sin pregunta dentro de `max_tokens`: primero el comienzo de cada sección (título y
+/// sus primeras oraciones), en orden; con lugar, el resto de los bloques en orden. Devuelve los
+/// índices elegidos; los comienzos quedan recortados en `all`.
+fn outline(all: &mut [Block], max_tokens: usize) -> Vec<usize> {
+    let mut chosen: Vec<usize> = vec![];
+    let mut used = 0;
+    let mut take = |i: usize, all: &[Block], chosen: &mut Vec<usize>| {
+        let cost = estimate_tokens(&all[i].text) + 1;
+        if used + cost <= max_tokens && !chosen.contains(&i) {
+            used += cost;
+            chosen.push(i);
+        }
+    };
+    if all.first().is_some_and(|b| b.kind == Kind::Heading) {
+        take(0, all, &mut chosen);
+    }
+    // el primer bloque de texto de cada sección
+    let mut section: Option<Option<String>> = None;
+    for i in 0..all.len() {
+        let b = &all[i];
+        if b.kind == Kind::Heading || section.as_ref() == Some(&b.heading) {
+            continue;
+        }
+        section = Some(b.heading.clone());
+        if matches!(b.kind, Kind::Paragraph | Kind::List) {
+            all[i].text = lead(&all[i].text, LEAD_SENTENCES);
+            take(i, all, &mut chosen);
+        }
+    }
+    for i in 0..all.len() {
+        if matches!(all[i].kind, Kind::Paragraph | Kind::List) {
+            take(i, all, &mut chosen);
+        }
+    }
+    chosen
 }
 
 /// Corta Markdown en bloques.
@@ -222,18 +414,28 @@ pub fn pick_with(
     max_tokens: usize,
     similar: impl FnOnce(&[String]) -> Option<Vec<Option<f32>>>,
 ) -> Picked {
-    // un párrafo más largo que un tercio del tope se parte en sus líneas: si no, nunca entra
+    // un párrafo más largo que un tercio del tope se parte en grupos de oraciones enteras: si
+    // no, nunca entra (las líneas del párrafo pueden cortar una oración por la mitad)
     let limit = (max_tokens / 3).max(40);
-    let all: Vec<Block> = blocks(markdown)
+    let mut all: Vec<Block> = blocks(markdown)
         .into_iter()
+        .filter(|b| !is_noise(b, terms))
+        .map(|mut b| {
+            if b.kind == Kind::Paragraph {
+                b.text = focus(
+                    &b.text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    terms,
+                );
+            }
+            b
+        })
         .flat_map(|b| {
             if b.kind == Kind::Paragraph && estimate_tokens(&b.text) > limit {
-                b.text
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .map(|l| Block {
+                chunks(&b.text, limit)
+                    .into_iter()
+                    .map(|text| Block {
                         kind: Kind::Paragraph,
-                        text: l.to_owned(),
+                        text,
                         heading: b.heading.clone(),
                     })
                     .collect()
@@ -259,33 +461,31 @@ pub fn pick_with(
             }
         }
     }
-    let mut order: Vec<usize> = (0..all.len()).collect();
-    if !terms.is_empty() {
+    let mut chosen: Vec<usize> = vec![];
+    if terms.is_empty() {
+        chosen = outline(&mut all, max_tokens);
+    } else {
+        let mut order: Vec<usize> = (0..all.len()).collect();
         order.retain(|&i| s[i] > 0.0);
         order.sort_by(|&a, &b| s[b].total_cmp(&s[a]).then(a.cmp(&b)));
-    } else {
-        order.retain(|&i| all[i].kind != Kind::Heading || i == 0);
+        let tokens: Vec<Vec<String>> = all.iter().map(block_tokens).collect();
+        let mut used = 0;
+        for i in order {
+            if chosen
+                .iter()
+                .any(|&c| overlap(&tokens[c], &tokens[i]) > DUPLICATE)
+            {
+                continue;
+            }
+            let cost = estimate_tokens(&all[i].text) + 1;
+            if used + cost > max_tokens {
+                continue;
+            }
+            used += cost;
+            chosen.push(i);
+        }
     }
     let tokens: Vec<Vec<String>> = all.iter().map(block_tokens).collect();
-    let mut chosen: Vec<usize> = vec![];
-    let mut used = 0;
-    for i in order {
-        if chosen
-            .iter()
-            .any(|&c| overlap(&tokens[c], &tokens[i]) > DUPLICATE)
-        {
-            continue;
-        }
-        let cost = estimate_tokens(&all[i].text) + 1;
-        if used + cost > max_tokens {
-            if terms.is_empty() {
-                break;
-            }
-            continue;
-        }
-        used += cost;
-        chosen.push(i);
-    }
     let answered = chosen.first().is_some_and(|&c| {
         let present = terms.iter().filter(|t| tokens[c].contains(t)).count();
         terms.is_empty() || present * 2 >= terms.len()
@@ -441,5 +641,70 @@ mod tests {
             "## [1]\ntag_name: b100\npublished_at: 2026\n## [2]\ntag_name: b99\n"
         );
         assert!(json_fields(text, &["nothing".into()]).is_none());
+    }
+
+    #[test]
+    fn a_long_paragraph_keeps_the_answer_and_its_neighbours() {
+        let text = concat!(
+            "Tokio is a runtime. It was created in 2016. The scheduler steals work between ",
+            "threads. That keeps all cores busy. Many crates depend on it. The logo is a turtle."
+        );
+        let out = focus(text, &question_terms("scheduler work stealing"));
+        // la oración con la respuesta y sus vecinas; lo demás, marcado con …
+        assert_eq!(
+            out,
+            concat!(
+                "… It was created in 2016. The scheduler steals work between threads. ",
+                "That keeps all cores busy. …"
+            )
+        );
+        // sin oraciones con la pregunta, el párrafo queda entero
+        assert_eq!(focus(text, &question_terms("python")), text);
+        assert_eq!(
+            sentences("Use e.g. this one. Then 2 more."),
+            ["Use e.g. this one.", "Then 2 more."]
+        );
+    }
+
+    #[test]
+    fn cookie_notices_and_link_lists_are_noise() {
+        let page = concat!(
+            "# Docs\n\nWe use cookies to improve your experience. Accept all?\n\n",
+            "- Home\n- Blog\n- About us\n- Pricing\n- Careers\n- Contact\n\n",
+            "The draft model proposes tokens and the target model verifies them in one pass.\n"
+        );
+        let text = |p: Picked| p.text.join("\n");
+        let all = text(pick(page, &question_terms("draft model verifies"), 200));
+        assert!(all.contains("verifies them"), "{all}");
+        assert!(
+            !all.contains("cookies") && !all.contains("Careers"),
+            "{all}"
+        );
+        // una lista de enlaces que nombra la pregunta se queda
+        assert!(text(pick(page, &question_terms("pricing"), 200)).contains("Pricing"));
+        // sin pregunta, tampoco aparece el ruido
+        assert!(!text(pick(page, &[], 200)).contains("cookies"));
+    }
+
+    #[test]
+    fn without_a_question_each_section_starts_before_any_section_goes_deep() {
+        let long =
+            "First point of the section. Second point here. Third point that is extra. Fourth one.";
+        let page = format!(
+            "# Title\n\n## Install\n\n{long}\n\nMore install details nobody reads first.\n\n\
+             ## Usage\n\n{long}\n\n## Limits\n\n{long}\n"
+        );
+        let p = pick(&page, &[], 80);
+        let all = p.text.join("\n");
+        // las tres secciones con su comienzo (2 oraciones), antes que el detalle de la primera
+        for h in ["## Install", "## Usage", "## Limits"] {
+            assert!(all.contains(h), "{all}");
+        }
+        assert!(
+            all.contains("First point of the section. Second point here. …"),
+            "{all}"
+        );
+        assert!(!all.contains("Third point"), "{all}");
+        assert!(estimate_tokens(&all) <= 80 + 10, "{all}");
     }
 }

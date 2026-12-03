@@ -1,7 +1,6 @@
 //! Reordenamiento semántico perezoso: solo los mejores candidatos léxicos se
 //! vectorizan, en un lote, con caché por hash del texto y un tope de tiempo.
-//! Los motores (Qwen con llama.cpp hoy, potion más adelante) se enchufan por
-//! los rasgos `EmbedEngine` y `RerankEngine`.
+//! El motor (potion) se enchufa por el rasgo `EmbedEngine`.
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -15,8 +14,7 @@ use crate::Candidate;
 /// Nombre del archivo de la caché dentro de `.unicorn/`.
 pub const CACHE_FILE: &str = "semantic.db";
 /// Texto corto por candidato (ruta + símbolo + firma + primeras líneas no vacías,
-/// ~40–64 tokens): con Qwen en CPU (~95 tokens/s) 30 candidatos caben en el tope
-/// de 15 s en frío. El motor recorta además a 64 tokens.
+/// ~40–64 tokens). El motor recorta además a 256 tokens.
 const BODY_LINES: usize = 2;
 const BODY_CHARS: usize = 160;
 /// Tope del cuerpo cuando se toman las líneas alrededor de las coincidencias.
@@ -41,11 +39,6 @@ pub trait EmbedEngine {
     fn dim(&self) -> usize;
     fn embed_query(&self, query: &str) -> Result<Vec<f32>>;
     fn embed_documents(&self, texts: &[String], deadline: Instant) -> Result<Vec<Vec<f32>>>;
-}
-
-/// Motor de reranking por pares consulta-documento (prefijo si vence el tope).
-pub trait RerankEngine {
-    fn rerank(&self, query: &str, docs: &[String], deadline: Instant) -> Result<Vec<f32>>;
 }
 
 /// Texto que representa a un candidato: ruta, símbolo, firma y las primeras

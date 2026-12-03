@@ -13,6 +13,8 @@ const NAME: &str = "web";
 
 pub struct WebReader {
     client: SourceClient,
+    /// Para las API oficiales que reemplazan a una página (Stack Exchange): sin `robots.txt`.
+    api: SourceClient,
 }
 
 impl WebReader {
@@ -22,14 +24,24 @@ impl WebReader {
 
     /// Lector con un cliente ya armado (las pruebas le dan uno con el loopback permitido).
     pub fn with_client(client: Client, config: &WebConfig) -> Self {
+        let api = {
+            let mut policy = Policy::new(&config.limits);
+            policy.robots = false;
+            client.source(API_NAME, policy)
+        };
         let client = client.source(NAME, Policy::new(&config.limits));
-        Self { client }
+        Self { client, api }
     }
 
     /// La página de `url` (sin fragmento). Si no es HTML (texto plano, JSON, Markdown) se
     /// entrega tal cual; si es HTML, como Markdown y vacía cuando no tiene texto que extraer.
     pub fn read(&self, url: &str) -> Result<Document> {
         let url = url.split('#').next().unwrap_or_default();
+        // Stack Overflow y los sitios de Stack Exchange rechazan a los clientes que no son un
+        // navegador (403): la pregunta y sus mejores respuestas salen de la API oficial
+        if let Some((site, id)) = stack_exchange(url) {
+            return self.read_stack_exchange(url, site, id);
+        }
         // las páginas de GitHub (commits, releases, issues) se leen por su API pública: el
         // HTML se arma con JS y `robots.txt` bloquea parte de él
         let fetch = github_api(url);
@@ -75,6 +87,78 @@ impl WebReader {
             json: is_json,
         })
     }
+}
+
+impl WebReader {
+    /// Pregunta y hasta [`SE_ANSWERS`] respuestas (por votos) como una página HTML.
+    fn read_stack_exchange(&self, url: &str, site: &str, id: &str) -> Result<Document> {
+        let base = "https://api.stackexchange.com/2.3/questions";
+        let get = |api: String| -> Result<serde_json::Value> {
+            let page = self
+                .api
+                .get(&api)
+                .with_context(|| format!("no se pudo leer {url}"))?;
+            Ok(serde_json::from_slice(&page.body)?)
+        };
+        let question = get(format!("{base}/{id}?site={site}&filter=withbody"))?;
+        let q = question["items"]
+            .get(0)
+            .with_context(|| format!("no se pudo leer {url}: la pregunta no existe"))?;
+        let answers = get(format!(
+            "{base}/{id}/answers?site={site}&sort=votes&order=desc&pagesize={SE_ANSWERS}&filter=withbody"
+        ))?;
+        let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
+        let title = crate::sources::web::util::plain(&text(q, "title"));
+        let mut html = format!("<h1>{title}</h1>{}", text(q, "body"));
+        for a in answers["items"].as_array().into_iter().flatten() {
+            let accepted = if a["is_accepted"].as_bool() == Some(true) {
+                ", accepted"
+            } else {
+                ""
+            };
+            html.push_str(&format!(
+                "<h2>Answer ({} votes{accepted})</h2>{}",
+                a["score"].as_i64().unwrap_or(0),
+                text(a, "body")
+            ));
+        }
+        let extracted = convert(html, true);
+        Ok(Document {
+            url: url.to_owned(),
+            title: Some(title),
+            content: wrap_long_lines(&extracted.markdown),
+            warnings: vec![],
+            images: extracted.images,
+            links: vec![],
+            json: false,
+        })
+    }
+}
+
+/// Respuestas de Stack Exchange que se leen con la pregunta.
+const SE_ANSWERS: usize = 3;
+/// Nombre con el que se piden y se cachean las API que reemplazan a una página.
+const API_NAME: &str = "web-api";
+
+/// Sitio de la API y número de pregunta de una URL de Stack Overflow o de Stack Exchange
+/// (`https://stackoverflow.com/questions/123/titulo`).
+fn stack_exchange(url: &str) -> Option<(&str, &str)> {
+    let rest = url.split_once("://")?.1;
+    let (host, path) = rest.split_once('/')?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let site = match host {
+        "stackoverflow.com" => "stackoverflow",
+        "superuser.com" => "superuser",
+        "serverfault.com" => "serverfault",
+        "askubuntu.com" => "askubuntu",
+        h => h.strip_suffix(".stackexchange.com")?,
+    };
+    let mut parts = path.split('/');
+    let id = match (parts.next()?, parts.next()?) {
+        ("questions" | "q", id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => id,
+        _ => return None,
+    };
+    Some((site, id))
 }
 
 /// `href` como URL absoluta (sin fragmento) respecto de `base`; `None` si no es http(s).
@@ -260,6 +344,20 @@ fn wrap_long_lines(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_exchange_questions_map_to_the_api() {
+        assert_eq!(
+            stack_exchange("https://stackoverflow.com/questions/70552754/how-can-i"),
+            Some(("stackoverflow", "70552754"))
+        );
+        assert_eq!(
+            stack_exchange("https://unix.stackexchange.com/q/42"),
+            Some(("unix", "42"))
+        );
+        assert_eq!(stack_exchange("https://stackoverflow.com/tags/rust"), None);
+        assert_eq!(stack_exchange("https://example.com/questions/1"), None);
+    }
 
     #[test]
     fn github_pages_map_to_the_public_api() {

@@ -12,16 +12,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
 const (
 	huggingFaceURL = "https://huggingface.co"
 
-	modelPotion     = "potion-code-16m-v2"
-	modelQwenEmbed  = "qwen3-embedding-0.6b-q8_0"
-	modelQwenRerank = "qwen3-reranker-0.6b-q8_0"
+	// modelPotion es el único modelo: el motor semántico de unicorn (neural.rs POTION_DIR).
+	modelPotion = "potion-code-16m-v2"
 
 	bytesPerMB = 1 << 20
 )
@@ -84,29 +82,14 @@ func (f modelFile) remoteName() string {
 	return f.Name
 }
 
-// modelNames son las carpetas que el plan necesita.
-func modelNames(plan Plan) []string {
-	switch plan.Engine {
-	case enginePotion:
-		return []string{modelPotion}
-	case engineQwen:
-		if plan.Rerank {
-			return []string{modelQwenEmbed, modelQwenRerank}
-		}
-		return []string{modelQwenEmbed}
-	}
-	return nil
-}
-
-// installModels descarga y verifica los modelos del motor elegido en
-// <home>/models; no hace nada si plan.Engine es engineNone.
-func installModels(plan Plan, home string, ui UI) error {
+// installModels descarga y verifica potion en <home>/models (si ya está, no hace nada).
+func installModels(home string, ui UI) error {
 	catalog, err := loadCatalog()
 	if err != nil {
 		return err
 	}
 	downloader := modelDownloader{host: huggingFaceURL, client: http.DefaultClient}
-	return downloader.install(catalog, plan, home, ui)
+	return downloader.install(catalog, home, ui)
 }
 
 // modelDownloader descarga desde host; los tests lo apuntan a un httptest.Server.
@@ -115,33 +98,20 @@ type modelDownloader struct {
 	client *http.Client
 }
 
-func (d modelDownloader) install(catalog []model, plan Plan, home string, ui UI) error {
-	wanted, unused := splitCatalog(catalog, modelNames(plan))
-	pending, err := pendingFiles(wanted, home)
+func (d modelDownloader) install(catalog []model, home string, ui UI) error {
+	pending, err := pendingFiles(catalog, home)
 	if err != nil {
 		return err
 	}
 	if err := d.confirmDownload(pending, ui); err != nil {
 		return err
 	}
-	for _, m := range wanted {
+	for _, m := range catalog {
 		if err := d.fetchModel(m, home, ui); err != nil {
 			return err
 		}
 	}
-	return offerRemoval(unused, home, ui)
-}
-
-// splitCatalog separa los modelos pedidos de los demás.
-func splitCatalog(catalog []model, names []string) (wanted, unused []model) {
-	for _, m := range catalog {
-		if slices.Contains(names, m.Name) {
-			wanted = append(wanted, m)
-		} else {
-			unused = append(unused, m)
-		}
-	}
-	return wanted, unused
+	return nil
 }
 
 // pendingFiles devuelve los archivos que faltan o no coinciden con el catálogo.
@@ -318,49 +288,4 @@ func writeManifest(m model, host, dir string) error {
 		_, err := file.Write(append(data, '\n'))
 		return err
 	})
-}
-
-// offerRemoval ofrece borrar los modelos del catálogo que están en disco y el
-// plan ya no usa (por ejemplo, tras cambiar de motor). Con --yes se conservan.
-func offerRemoval(unused []model, home string, ui UI) error {
-	text := ui.Lang().text
-	for _, m := range unused {
-		dir := m.dir(home)
-		size, err := dirSize(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		question := fmt.Sprintf(text("¿Borrar el modelo %s (%d MB) que ya no se usa?", "Delete the model %s (%d MB) that is no longer used?"), m.Name, size/bytesPerMB)
-		remove, err := ui.Confirm(question, false)
-		if err != nil {
-			return err
-		}
-		if !remove {
-			continue
-		}
-		if err := os.RemoveAll(dir); err != nil {
-			return err
-		}
-		ui.Info(fmt.Sprintf(text("Modelo %s borrado.", "Model %s deleted."), m.Name))
-	}
-	return nil
-}
-
-func dirSize(dir string) (int64, error) {
-	var total int64
-	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		total += info.Size()
-		return nil
-	})
-	return total, err
 }

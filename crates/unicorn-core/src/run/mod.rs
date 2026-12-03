@@ -11,7 +11,6 @@ mod args;
 mod builtin;
 mod exec;
 // extracción de párrafos: solo la usa el lector web
-#[cfg(feature = "web")]
 mod extract;
 mod found;
 mod glob;
@@ -24,6 +23,7 @@ mod tests_tools;
 mod tool;
 pub mod web;
 mod words;
+mod wrap;
 
 use std::path::Path;
 
@@ -39,12 +39,13 @@ use crate::model::{Mode, Query};
 pub use split::split_command;
 pub use tool::reserved;
 pub(crate) use words::fold;
+pub use wrap::{Shell, wraps};
 
-/// Cómo se usa Unicorn: lo mismo en la skill, la descripción del MCP y el bloque de `AGENTS.md`.
-/// La skill del repositorio (`skills/unicorn/SKILL.md`): la misma que instala el instalador.
+/// Cómo se usa Unicorn: lo mismo en la skill, el hook de inicio de sesión y el bloque de
+/// `AGENTS.md`. La skill del repositorio (`skills/unicorn/SKILL.md`): la que instala el instalador.
 const SKILL: &str = include_str!("../../../../skills/unicorn/SKILL.md");
 
-/// Texto para la IA (descripción del MCP y ayuda): la skill sin su frontmatter.
+/// Texto para la IA (lo inyecta `unicorn hook session-start`): la skill sin su frontmatter.
 pub fn guide() -> &'static str {
     SKILL
         .strip_prefix("---")
@@ -580,6 +581,9 @@ mod tests {
     fn every_command_in_the_skill_is_whitelisted() {
         let text = guide();
         assert!(!text.starts_with("---") && text.starts_with("Put `unicorn` in front"));
+        // breve: la inyecta el hook al iniciar cada sesión y puede convivir con la skill
+        let tokens = crate::tokens::tokens_for(text.chars().count());
+        assert!(tokens < 450, "la guía ocupa {tokens} tokens");
         let re = regex::Regex::new(r"(?:unicorn |· )(?:unicorn )?([A-Za-z][A-Za-z-]*)").unwrap();
         let named: Vec<&str> = re
             .captures_iter(text)

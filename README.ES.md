@@ -4,56 +4,54 @@
 
 🦄 **Menos tokens. Más contexto. Un poco de magia.**
 
-**Unicorn** (Unified Navigation, Indexing, Context Optimization & Retrieval Network) es una herramienta de línea de comandos escrita en Rust y un servidor MCP local. Ayuda a los agentes de programación con IA a aprovechar su presupuesto de tokens: el agente sigue usando las herramientas que ya conoce (`rg`, `grep`, `find`, `cat`, `sed`, `Select-String`, `curl`…) con `unicorn` delante, y recibe los resultados **ordenados por relevancia**, con el código alrededor de los mejores y un tope fijo de cuánto texto vuelve.
+**Unicorn** (Unified Navigation, Indexing, Context Optimization & Retrieval Network) es una herramienta de línea de comandos escrita en Rust. Ayuda a los agentes de programación con IA a aprovechar su presupuesto de tokens: el agente sigue usando las herramientas que ya conoce (`rg`, `grep`, `find`, `cat`, `sed`, `Select-String`, `curl`…) con `unicorn` delante, y recibe los resultados **ordenados por relevancia**, con el código alrededor de los mejores y un tope fijo de cuánto texto vuelve.
 
-Unicorn funciona con cualquier modelo de agente y puede usarse sin un LLM generativo. La búsqueda local funciona sin conexión y no requiere servicios en la nube.
+Unicorn funciona con cualquier modelo de agente y no corre ningún LLM propio: ordena, quita ruido y resume (de forma extractiva) lo que el agente busca, en el proyecto y en la web. La búsqueda local funciona sin conexión y no requiere servicios en la nube; las API inteligentes para la web son opcionales y solo se usan si ponés sus claves.
 
 - **Las herramientas de siempre, ordenadas:** Unicorn ejecuta la herramienta real con tus argumentos (sin shell) y ordena su salida con BM25F, símbolos (tree-sitter para Rust, C# y Dart), un bono a las definiciones y la proximidad de los términos. Si la herramienta no está instalada, responde un motor interno de la misma forma.
 - **Etapas con tope:** `-- high relevance` con los mejores resultados y su código (~800 tokens), `-- low relevance` con el resto en el formato de la herramienta (~1 100 tokens en total), y `-- omitted N files` con lo que no comparte nada con `--words`.
 - **`--words` y `--weight`:** lo único que se agrega. Dicen qué se busca, para que Unicorn pueda ordenar; con `--words` solo, Unicorn arma la búsqueda.
-- **Web:** `unicorn web` busca y resume páginas; `unicorn curl`/`Invoke-WebRequest` devuelven solo las partes de una página que responden; las descargas y los envíos ejecutan la herramienta real tal cual.
-- **Motor semántico local opcional** (CPU): **potion** es rápido y liviano (~32 MB); **Qwen3-Embedding 0.6B** da mejores resultados pero necesita una PC más potente (639 MB). Solo se vectorizan los mejores candidatos léxicos, los vectores quedan en caché y el paso se corta a los 15 s.
-- **Integración con agentes:** MCP (`unicorn mcp`, una sola herramienta `unicorn`) y/o una skill para 14 clientes, entre ellos Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Gemini CLI, Qwen Code y Antigravity.
-- **Seguro por defecto:** los comandos que escriben o ejecutan (`find -delete`, `sed -i`, `rg --pre`…) se rechazan, los argumentos nunca pasan por un shell, y los archivos `.env*`, las claves y los certificados nunca aparecen en los resultados.
+- **Web:** `unicorn web "pregunta"` usa su propio buscador (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, y Brave Search o Perplexity Search con clave) y, si configuraste una, consulta a la vez una API inteligente (Brave Answers, Gemini, Perplexity, OpenAI o Grok): recibís una respuesta corta con fuentes y las mejores páginas. `unicorn web URL`, `unicorn curl` e `Invoke-WebRequest` devuelven solo las partes de una página que responden; las descargas y los envíos ejecutan la herramienta real tal cual.
+- **Motor semántico local** (CPU, siempre activo): **potion** (~32 MB). Solo se vectorizan los mejores candidatos léxicos, los vectores quedan en caché y el paso se corta a los 15 s.
+- **Integración con agentes:** todos los clientes (14 en total) reciben una skill breve, y los que lo permiten también un **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… pasan por Unicorn solos, la búsqueda web propia del agente (WebSearch, WebFetch) va a `unicorn web` y cada sesión empieza con la guía corta de uso.
+- **Seguro por defecto:** los argumentos nunca pasan por un shell, lo que no es lectura (`find -delete`, `sed -i`, `rg --pre`…) ejecuta la herramienta real tal cual para que valgan los permisos del propio agente, las claves de API viven solo en el almacén seguro del sistema, y los archivos `.env*`, las claves y los certificados nunca aparecen en los resultados.
 
-> **Experimental (v0.2.2).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
+> **Experimental (v0.3.1).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
 
 ## Instalación
 
 1. Descargá el paquete de tu sistema desde [GitHub Releases](https://github.com/quiro90/unicorn/releases): `unicorn-<versión>-<os>-<arch>.zip` (Windows) o `.tar.gz` (Linux, macOS). `darwin` es macOS, `amd64` es x64 y `arm64` es ARM64, incluido Apple Silicon. Verificá la descarga con `SHA256SUMS.txt`.
-2. Cerrá los agentes que quieras configurar y ejecutá `unicorn-installer`. El asistente pregunta:
+2. Cerrá los agentes que quieras configurar y ejecutá `unicorn-installer`. Todo se instala solo para tu usuario, sin permisos de administrador. El asistente pregunta:
    1. idioma;
-   2. alcance: este proyecto o todos;
-   3. clientes;
-   4. skill, MCP o ambos;
-   5. motor: Qwen, potion (propuesto, también con `--yes`) o ninguno.
+   2. clientes y, si tenés más de uno, qué perfiles de Claude Code y de Codex (`~/.claude*`, `~/.codex*`);
+   3. API inteligentes (opcional): Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, que se prueban de a una en ese orden. Cada una muestra dónde sacar la clave;
+   4. motores de búsqueda de pago (opcional): Brave Search, Perplexity Search. Con la misma cuenta, Enter reutiliza la clave del paso anterior.
 3. Abrí una terminal nueva y comprobá la instalación con `unicorn admin status`.
 
 El instalador escribe:
 
-- `~/.unicorn/bin/unicorn`, agregado al PATH del usuario;
-- `~/.unicorn/config.toml` (el motor semántico);
-- el modelo elegido en `~/.unicorn/models/`, descargado de una revisión fija de Hugging Face y verificado con sha256;
-- la skill y la entrada MCP de cada cliente. En el archivo MCP de cada cliente escribe solo la entrada `unicorn` y deja una copia `.bak-unicorn`.
+- `~/.unicorn/bin/unicorn`, agregado al PATH del usuario, y al lado una copia del instalador (`unicorn-installer`) para modificar o desinstalar después;
+- `~/.unicorn/unicorn.toml` con el idioma;
+- el modelo potion en `~/.unicorn/models/`, descargado de una revisión fija de Hugging Face y verificado con sha256;
+- cada clave de API en el almacén seguro del sistema (Administrador de credenciales, Keychain, Secret Service), nunca en un archivo;
+- por cliente, la skill y, si lo soporta, el hook. En el archivo de ajustes de cada cliente escribe solo las entradas `unicorn hook` y deja una copia `.bak-unicorn`. Codex pide aprobar el hook una vez con `/hooks`.
 
-Encuentra los perfiles de Claude (`CLAUDE_CONFIG_DIR`, `~/.claude*`) y las carpetas de configuración de `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME` y `GEMINI_CLI_HOME`. Volver a ejecutarlo actualiza la instalación. Si encuentra instalaciones, también ofrece **Desinstalar todo**.
+Volver a ejecutarlo (o la copia de `~/.unicorn/bin`) ofrece **Modificar** (clientes, perfiles y API; lo que no toques queda igual, Enter conserva una clave guardada) o **Desinstalar todo**.
 
-Para instalar sin preguntas:
+Para instalar sin preguntas (las claves salen de las variables de entorno `UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…):
 
 ```
-unicorn-installer --yes --lang es --scope user --clients "Claude Code,Codex" --components skill,mcp --engine potion
+unicorn-installer --yes --lang es --clients "Claude Code,Codex" --answers gemini --search brave
 ```
 
 | Flag | Significado |
 |---|---|
-| `--scope project\|user`, `--project <ruta>` | Dónde van la skill y el MCP |
-| `--clients <a,b>`, `--components skill,mcp` | Qué agentes y qué instalar |
-| `--engine qwen\|potion\|none`, `--rerank` | Motor semántico; `--rerank` baja además el reranker de Qwen |
-| `--brave` | Experimental: activa Brave Search (pide la API key, que queda solo en el almacén seguro del sistema; con `--yes` se lee de `UNICORN_KEY_BRAVE`). Las fuentes web gratuitas están siempre activas |
-| `--agents-md` | Agrega también el texto de la skill al `AGENTS.md` del proyecto |
+| `--clients <a,b>` | Qué agentes (todos reciben la skill; los que lo soportan, también el hook) |
+| `--answers <a,b>` | API inteligentes: `brave-answers`, `gemini`, `perplexity`, `openai`, `grok` (`""` para ninguna) |
+| `--search <a,b>` | Motores de búsqueda de pago: `brave`, `perplexity-search` (`""` para ninguno) |
 | `--no-path` | No toca el PATH |
 | `--uninstall` | Quita todo lo que instaló Unicorn |
-| `--yes` | Acepta los valores por defecto sin preguntar |
+| `--yes` | Acepta los valores por defecto sin preguntar (todos los perfiles detectados) |
 | `--plain` | Preguntas simples en lugar de la interfaz de terminal |
 | `--version` | Muestra la versión del instalador |
 
@@ -68,7 +66,7 @@ unicorn <comando que el agente ya conoce> ... [--words "..."] [--weight "..."]
 | Búsqueda | `unicorn rg ...` · `unicorn grep ...` · PowerShell `unicorn Select-String ...` |
 | Archivos | `unicorn find ...` · `unicorn ls ...` · PowerShell `unicorn Get-ChildItem ...` |
 | Lectura | `unicorn cat ...` · `head` · `tail` · `sed ...` · PowerShell `unicorn Get-Content ...`; también `ARCHIVO:A-B` (un rango) y `ARCHIVO#nombre` (una definición entera por nombre) |
-| Web | `unicorn web "consulta"` · `unicorn web FUENTE "consulta"` · `unicorn web URL ["pregunta"]` · `unicorn curl ...` · `unicorn Invoke-WebRequest ...` (`iwr`) |
+| Web | `unicorn web "pregunta"` · `unicorn web URL ["pregunta"]` · `unicorn curl ...` · `unicorn Invoke-WebRequest ...` (`iwr`) |
 
 ```
 unicorn rg -n -i "k1|bm25" crates/ --words "bm25 k1 b parameters"   # la herramienta encuentra las líneas, las palabras las ordenan
@@ -77,10 +75,10 @@ unicorn grep -rn decode src/ --weight "src/llama decode"           # más peso a
 unicorn find . -name "*.rs" --words "config loader"                # archivos ordenados por las palabras
 unicorn cat src/layer.rs --words "opacity"                         # solo las partes del archivo que responden
 unicorn cat src/layer.rs#set_opacity                               # una definición por nombre
+unicorn web "serde rename field on derive"                         # una respuesta con fuentes (si hay una API) y las mejores páginas
 unicorn web https://docs.rs/serde "derive rename field"            # solo las partes de la página que responden
 unicorn admin index                                                # índice opcional (admin status, admin eval)
-unicorn admin stats                                                # estadísticas locales de uso (--all, --reset)
-unicorn mcp                                                        # servidor MCP por stdio
+unicorn stats                                                      # estadísticas locales de uso, todos los proyectos (o uno: unicorn stats RUTA)
 ```
 
 Ejemplo de salida:
@@ -103,15 +101,18 @@ Ejemplo de salida:
 - **`--weight "..."`:** más peso sin excluir nada. Un término con `/` o un comodín (`src/`, `*.rs`) es una zona; lo demás es una palabra. Si no estás seguro, no lo uses.
 - **Código antes que docs:** si el patrón es un regex o un identificador, los archivos de código van primero. Con palabras sueltas no cambia nada.
 - **Etapas:** un mensaje corto abre cada una. `-- high relevance (K of N matches in F files):` con `[n] ruta:a-b símbolo` y sus líneas (`N:` coincidencia, `N-` contexto); `-- low relevance:` con `ruta:línea:texto`; después `-- omitted N files with no relation to --words` (desde 2; un solo archivo sin relación va al final) y `-- N more matches in F files (narrow with -g, a path or --words)`. Los conteos (`-c`) abren con el total sumado. Sin tuberías ni redirecciones: las cabeceras ya traen los totales.
-- **Relación y omisión:** un archivo tiene relación si comparte una palabra de `--words`, un sinónimo o su raíz (`decoding` = `decode`), una zona o palabra de `--weight`, o (con motor semántico) una similitud alta. Lo que tiene relación va primero; si 2 o más no la tienen, se omiten y se cuentan. Si nada tiene relación, no se omite nada.
+- **Relación y omisión:** un archivo tiene relación si comparte una palabra de `--words`, un sinónimo o su raíz (`decoding` = `decode`), una zona o palabra de `--weight`, o una similitud semántica alta. Lo que tiene relación va primero; si 2 o más no la tienen, se omiten y se cuentan. Si nada tiene relación, no se omite nada.
 - **Strikes:** después de 2 resultados vacíos o 3 débiles seguidos, la salida termina con `STOP: no useful results in N searches; answer with what you have or change the approach`; una búsqueda débil también trae `TRY:` con nombres reales de los resultados. La cuenta vive en un archivo temporal y vuelve a cero con un resultado bueno o tras 10 minutos sin llamadas; es lo único que Unicorn recuerda entre llamadas.
 - **No se bloquea nada:** Unicorn es una herramienta de búsqueda y no maneja permisos; el agente le pregunta al usuario cuando corresponde. Lo que no es lectura (`sed -i`, `find -delete/-exec`, `rg --pre`, `curl -d/--json`) ejecuta la herramienta real tal cual y vuelve sin ordenar bajo `-- <tool> ran as-is:`. Solo se rechaza `tail -f`, porque nunca termina.
 - **Linux, macOS y Windows:** Unicorn solo agrega flags que comparten las herramientas GNU y BSD (`grep --null`, no `-Z`).
 
 ### Web
 
-- `unicorn web "consulta"` elige las fuentes por la forma de la consulta (un mensaje de error → stackoverflow, `dueño/repo` → github, un crate → crates…), lee las dos mejores páginas y las resume; el resto viene como lista.
-- Fuentes sin keys: wikipedia, stackoverflow, github (repos, issues y releases por su API), hackernews, arxiv, crates, npm, pypi (nombre exacto) y ddg (mejor esfuerzo). **Brave Search** (experimental) necesita tu API key.
+- `unicorn web "pregunta"` corre en paralelo el buscador propio de Unicorn y, si pusiste una clave, la cadena de API inteligentes (Brave Answers → Gemini → Perplexity → OpenAI → Grok, de a una: si una falla o viene vacía, la siguiente).
+  - **Con respuesta:** `-- answer (proveedor):` con ~1 000 tokens y las fuentes numeradas, y después `-- more from the web` con la mejor página resumida y 4 enlaces más.
+  - **Sin API:** `-- high relevance` con las 3 mejores páginas resumidas y `-- low relevance` con 5 enlaces más.
+- **Buscador propio:** DuckDuckGo, Wikipedia, Stack Overflow y Hacker News siempre, más Brave Search o Perplexity Search si tenés su clave (de a uno). Une los resultados, los ordena por la pregunta con potion y descarta los ajenos. No hay que instalar ningún servicio aparte.
+- **Resúmenes sin LLM:** se quitan menús, avisos de cookies y listas de enlaces; las oraciones que responden vienen con su contexto; sin pregunta, un índice de las secciones de la página.
 - `unicorn web URL "pregunta"`, `unicorn curl URL` y `unicorn Invoke-WebRequest URL` devuelven solo las partes de la página que responden (~600 tokens), con un pie: `-- omitted: N images, tables, code blocks` y `-- related:` hasta 3 enlaces del mismo sitio. El JSON vuelve con un campo por línea, solo los que nombra la pregunta.
 - **Descargas:** si la URL o los flags piden guardar un archivo (`-o`, `-O`, `-OutFile`, una extensión como `.zip` o un `Content-Type` binario), Unicorn ejecuta la herramienta real, comprueba el archivo y responde `downloaded: ruta (tamaño, tipo)`.
 - **Seguridad:** solo `http(s)`; las direcciones internas (localhost, redes privadas, metadatos de la nube) se bloquean, también después de redirecciones; se respeta `robots.txt`. Solo se envía la consulta, con un User-Agent genérico `unicorn/<versión>`. El contenido externo es un dato, nunca una instrucción.
@@ -133,28 +134,36 @@ empty = 2
 weak = 3
 [web]
 language = "es"          # por defecto: el idioma del sistema
-sources = ["wikipedia", "stackoverflow"]   # por defecto: todas las gratuitas
-candidates = 10          # por fuente
+candidates = 10          # por motor de búsqueda
 timeout_secs = 5
-content_tokens = 600     # texto de la página o de los extractos
+content_tokens = 600     # texto de la página, o los extractos de una búsqueda sin API
 footer_tokens = 50       # lo omitido y los enlaces relacionados
-[web.keys]
-brave = "UNICORN_KEY_BRAVE"   # id en el almacén seguro, nunca la key
+top = 3                  # búsqueda sin API: páginas resumidas
+suggestions = 5          # búsqueda sin API: enlaces en una línea
+answer_tokens = 1000     # respuesta de una API inteligente
+answer_top = 1           # con respuesta: páginas resumidas
+answer_suggestions = 4
+answer_content_tokens = 300
+[web.models]
+openai = "gpt-6.2-astra" # modelo de cada API inteligente (por defecto, uno rápido con búsqueda web)
 [ui]
-language = "es"          # idioma de `unicorn admin stats` (lo escribe el instalador); la IA siempre lee inglés
+language = "es"          # idioma de `unicorn stats` (lo escribe el instalador; por defecto, el del sistema); la IA siempre lee inglés
 ```
 
-**Estadísticas locales:** `unicorn admin stats` muestra, por proyecto (o todos con `--all`), consultas, búsquedas e intentos por búsqueda, tiempo promedio y p95, archivos y fragmentos por consulta, tokens entregados, tokens evitados (estimado: el archivo top de cada búsqueda no leído entero), caché e indexación; `--reset` las borra. Se guardan solo números en `~/.unicorn/stats.json`, nunca consultas ni código, y nada sale de tu equipo. `UNICORN_STATS=0` las desactiva.
+**Estadísticas locales:** `unicorn stats` muestra todos los proyectos (con una ruta, solo ese): consultas, búsquedas e intentos por búsqueda, tiempo promedio y p95, archivos y fragmentos por consulta, tokens entregados, tokens evitados (estimado: el archivo top de cada búsqueda no leído entero), caché e indexación. `unicorn admin stats --reset` las borra (con `--all`, las de todos). Se guardan solo números en `~/.unicorn/stats.json`, nunca consultas ni código, y nada sale de tu equipo. `UNICORN_STATS=0` las desactiva.
 
-Las keys viven en el almacén seguro del sistema (Administrador de credenciales, Keychain, Secret Service) con ese id; una variable de entorno con el mismo nombre tiene prioridad.
+Las claves viven en el almacén seguro del sistema (Administrador de credenciales, Keychain, Secret Service) con el id de cada proveedor (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); una variable de entorno con el mismo nombre tiene prioridad, y `[web.keys] gemini = "MI_ID"` cambia el id.
 
-**MCP a mano** (sin el instalador):
+**Hook a mano** (sin el instalador), Claude Code en `~/.claude/settings.json`:
 
-- Claude Code: `claude mcp add unicorn -- unicorn mcp`.
-- Codex: agregá `[mcp_servers.unicorn]` con `command = "unicorn"` y `args = ["mcp"]` a `~/.codex/config.toml`.
-- VS Code / Copilot: agregá `"servers": {"unicorn": {"type": "stdio", "command": "unicorn", "args": ["mcp"]}}` a `.vscode/mcp.json`.
+```json
+{"hooks": {
+  "PreToolUse": [{"matcher": "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch", "hooks": [{"type": "command", "command": "unicorn hook pre-tool --agent claude"}]}],
+  "SessionStart": [{"hooks": [{"type": "command", "command": "unicorn hook session-start --agent claude"}]}]
+}}
+```
 
-El servidor MCP tiene una sola herramienta, `unicorn`, con un parámetro `command` (`rg -i decode src/ --words "batch"`); su descripción es el texto de la skill.
+`--agent` es `claude`, `codex`, `qwen`, `qoder`, `devin` o `gemini`. Solo se reescribe una lectura simple (sin pipes, `&&` ni redirecciones, sin escrituras); el hook nunca bloquea un comando y en Claude Code tus reglas de permisos siguen valiendo. En Claude Code, `Grep` y `Glob` se rechazan con el comando `unicorn rg` que los reemplaza, y `WebSearch`/`WebFetch` con el comando `unicorn web` equivalente (en Gemini CLI, `google_web_search` y `web_fetch`).
 
 **Skill a mano:** copiá `skills/unicorn/SKILL.md` a `.claude/skills/unicorn/` o a la carpeta de skills de tu cliente.
 
@@ -165,18 +174,16 @@ El servidor MCP tiene una sola herramienta, `unicorn`, con un parámetro `comman
 | Rust (stable, edition 2024) | 1.85+ | `unicorn` |
 | Go | 1.25+ | `unicorn-installer` |
 | PowerShell | 7.3+ | `installer/scripts/build.ps1` |
-| Compilador C/C++, CMake, libclang | — | Solo los motores semánticos (llama.cpp). En Windows: MSVC, y `LIBCLANG_PATH` apuntando a la carpeta que contiene `libclang.dll` |
 
 ```
-cargo build --release                         # binario léxico, sin dependencias nativas
-cargo build --release --features embeddings   # con potion y Qwen
+cargo build --release                         # Rust puro: sin compilador C/C++ ni CMake
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
 cd installer && go test ./... && go vet ./...
 
-# Instalador completo para este sistema (unicorn con motores + skill embebida)
-pwsh -File installer/scripts/build.ps1 [-Version v0.2.2] [-Package] [-TargetDir target] [-CMakeDir <dir>] [-LibClangPath <dir>]
+# Instalador completo para este sistema (unicorn + skill embebida)
+pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir target]
 ```
 
 `build.ps1` escribe `installer/dist/unicorn-installer[.exe]`. Con `-Package` crea además `unicorn-<versión>-<os>-<arch>.zip|tar.gz` y su `.sha256`. `installer/payload/` e `installer/dist/` no se versionan.
@@ -187,21 +194,21 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.2.2] [-Package] [-TargetDir 
 - **Publicar:** subí la versión en `Cargo.toml`, hacé commit y después el tag y el push:
 
   ```
-  git tag v0.2.2
-  git push origin v0.2.2
+  git tag v0.3.1
+  git push origin v0.3.1
   ```
 - **CI** (`.github/workflows/release.yml`):
   - **Cada push y PR:** `cargo fmt`, `clippy -D warnings`, `cargo test`, `go vet` y `go test`, en Windows, Linux y macOS.
-  - **Un tag `v*`:** compilaciones nativas para windows, linux y darwin, cada una en amd64 y arm64 (llama.cpp no se compila de forma cruzada). Después publica un GitHub Release con los paquetes y `SHA256SUMS.txt`. Los tags que contienen `-` se publican como pre-release.
+  - **Un tag `v*`:** compilaciones nativas para windows, linux y darwin, cada una en amd64 y arm64. Después publica un GitHub Release con los paquetes y `SHA256SUMS.txt`. Los tags que contienen `-` se publican como pre-release.
 
 ## Estructura
 
 | Ruta | Contenido |
 |---|---|
-| `crates/unicorn-core` | Biblioteca: ejecución de las herramientas (`run/`), ranking, índice, motores semánticos, fuentes web |
-| `crates/unicorn-cli` | Binario `unicorn` (CLI, `admin` y MCP) |
+| `crates/unicorn-core` | Biblioteca: ejecución de las herramientas (`run/`), ranking, índice, potion, búsqueda web y API inteligentes |
+| `crates/unicorn-cli` | Binario `unicorn` (CLI, `stats`, `admin` y `hook`) |
 | `installer/` | Instalador en Go |
-| `skills/unicorn/SKILL.md` | Skill para agentes; el mismo texto es la descripción de la herramienta MCP y el bloque opcional de `AGENTS.md` |
+| `skills/unicorn/SKILL.md` | Skill para agentes; el mismo texto es la guía que da el hook al iniciar sesión |
 | `bench/` | Kit portable de benchmark con agentes ([README](bench/README.md)) |
 | `.litespec/` | Specs y documentación viva ([índice](.litespec/docs/index.md)) |
 

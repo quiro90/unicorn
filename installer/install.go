@@ -2,73 +2,84 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
+	"slices"
 )
 
-// install ejecuta la instalación del plan. Los pasos 02 a 04 se enganchan en
-// env.models (installModels), installSkills e installMCP; cada una decide con el plan si
-// tiene algo que hacer.
+// install ejecuta el plan: binario, copia del instalador, unicorn.toml, PATH, potion, claves y,
+// por cliente, la skill (installSkills) y el hook (installHooks). En una modificación quita
+// después la skill y los hooks de lo que se desmarcó.
 func install(plan Plan, env environment, ui UI) error {
 	text := ui.Lang().text
 	if err := ensureLayout(env.home); err != nil {
 		return err
 	}
-	announceUpdate(plan, env.home, ui)
+	if plan.Modify {
+		ui.Info(text("Actualizando la instalación existente.", "Updating the existing installation."))
+	}
 
 	binPath, err := installBinary(env.home, env.payload)
 	if err != nil {
 		return err
 	}
 	ui.Info(fmt.Sprintf(text("Binario instalado en %s", "Binary installed at %s"), binPath))
-
-	if err := writeConfig(env.home, plan); err != nil {
+	if _, err := copySelf(env.home, env.self); err != nil {
 		return err
 	}
-	ui.Info(fmt.Sprintf(text("Configuración escrita en %s", "Configuration written to %s"), configPath(env.home)))
 
-	configFile, err := writeUnicornConfig(env.home, plan)
+	configFile, err := writeUnicornConfig(env.home, plan.Lang)
 	if err != nil {
 		return err
 	}
-	// unicorn.toml vive en <home> y se va con él; en el registro figura solo si guarda la key de Brave
-	if plan.Brave {
-		ui.Info(fmt.Sprintf(text("Key de Brave anotada en %s", "Brave key id written to %s"), configFile))
-		if err := recordInstallation(env, plan, "", kindConfig, configFile); err != nil {
-			return err
-		}
-	}
+	ui.Info(fmt.Sprintf(text("Configuración escrita en %s", "Configuration written to %s"), configFile))
 
 	if plan.NoPath {
 		ui.Info(fmt.Sprintf(text("PATH sin cambios (--no-path); agrega %s a mano si lo necesitas.", "PATH unchanged (--no-path); add %s yourself if needed."), binDir(env.home)))
 	} else if err := addToUserPath(env, ui); err != nil {
 		return err
 	}
-	if err := env.models(plan, env.home, ui); err != nil {
+	if err := env.models(env.home, ui); err != nil {
 		return err
 	}
 	if err := installKeys(plan, env, ui); err != nil {
 		return err
 	}
-	if err := installSkills(plan, env, ui); err != nil {
+	skills, err := installSkills(plan, env, ui)
+	if err != nil {
 		return err
 	}
-	if err := installAgents(plan, env, ui); err != nil {
+	hooked, err := installHooks(plan, binPath, env, ui)
+	if err != nil {
 		return err
 	}
-	return installMCP(plan, binPath, env, ui)
+	return pruneDeselected(append(skills, hooked...), env, ui)
 }
 
-// announceUpdate avisa si ya había una instalación y muestra el cambio de motor.
-func announceUpdate(plan Plan, home string, ui UI) {
-	if !fileExists(filepath.Join(binDir(home), binaryName())) {
-		return
-	}
+// pruneDeselected quita la skill y los hooks registrados que esta instalación no volvió a
+// escribir: los de los clientes o perfiles que se desmarcaron.
+func pruneDeselected(kept []string, env environment, ui UI) error {
 	text := ui.Lang().text
-	current := installedEngine(home)
-	if current == "" {
-		current = engineNone
+	entries, err := readRegistry(env.home)
+	if err != nil {
+		return err
 	}
-	ui.Info(fmt.Sprintf(text("Actualizando la instalación existente. Motor actual: %s, nuevo: %s.", "Updating the existing installation. Current engine: %s, new: %s."), current, plan.Engine))
+	for _, entry := range entries {
+		if slices.Contains(kept, entry.File) {
+			continue
+		}
+		switch entry.Kind {
+		case kindSkill:
+			err = removeSkill(entry.File)
+		case kindHook:
+			err = removeHookEntries(entry)
+		default:
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		ui.Info(fmt.Sprintf(text("%s: quitado de %s", "%s: removed from %s"), entry.Client, entry.File))
+	}
+	return nil
 }
 
 // addToUserPath agrega <home>/bin al PATH del usuario y lo avisa.

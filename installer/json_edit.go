@@ -8,12 +8,189 @@ import (
 	"slices"
 )
 
+// Edición mínima de JSON: cambia solo los bytes de lo que agrega o quita y conserva el
+// formato del resto (sangría, orden, saltos de línea). La usan los hooks de los clientes.
+
 // errUnmergeable indica que el archivo existe pero no se puede editar sin
-// riesgo (JSONC, estructura inesperada, TOML inválido); la persona recibe la
-// entrada para agregarla a mano.
+// riesgo (JSONC, estructura inesperada); la persona recibe la entrada para
+// agregarla a mano.
 var errUnmergeable = errors.New("no se puede fusionar de forma segura")
 
-const mcpServerName = "unicorn"
+// span es un elemento de un arreglo, con sus posiciones.
+type span struct{ start, end int }
+
+// topObject valida data y devuelve dónde abre su objeto raíz. Un archivo vacío
+// se trata como `{}`.
+func topObject(data []byte) ([]byte, int, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		data = []byte("{}\n")
+	}
+	if !json.Valid(data) {
+		return nil, 0, fmt.Errorf("%w: el archivo no es JSON válido (¿tiene comentarios?)", errUnmergeable)
+	}
+	open := skipSpace(data, 0)
+	if data[open] != '{' {
+		return nil, 0, fmt.Errorf("%w: la raíz del archivo no es un objeto", errUnmergeable)
+	}
+	return data, open, nil
+}
+
+// upsertElement deja value en el arreglo de la ruta keys: reemplaza el primer
+// elemento para el que mine es true o, si no hay, lo agrega al final. Crea los
+// objetos y el arreglo que falten.
+func upsertElement(data []byte, keys []string, value any, mine func([]byte) bool) ([]byte, error) {
+	data, open, err := topObject(data)
+	if err != nil {
+		return nil, err
+	}
+	for i, key := range keys {
+		members, closeIdx := scanMembers(data, open)
+		index := slices.IndexFunc(members, func(m member) bool { return m.key == key })
+		if index < 0 {
+			return insertMember(data, open, closeIdx, members, key, nest(keys[i+1:], []any{value}))
+		}
+		open = members[index].valueStart
+		want := byte('{')
+		if i == len(keys)-1 {
+			want = '['
+		}
+		if data[open] != want {
+			return nil, fmt.Errorf("%w: %q no tiene la forma esperada", errUnmergeable, key)
+		}
+	}
+	elements, closeIdx := scanElements(data, open)
+	for _, element := range elements {
+		if mine(data[element.start:element.end]) {
+			indent, multiline := layoutAt(data, element.start)
+			rendered, err := renderValue(data, value, indent, multiline)
+			if err != nil {
+				return nil, err
+			}
+			return splice(data, element.start, element.end, rendered), nil
+		}
+	}
+	if len(elements) == 0 {
+		base := lineIndent(data, open)
+		indent := base + indentUnit(data)
+		multiline := bytes.Contains(data, []byte("\n"))
+		rendered, err := renderValue(data, value, indent, multiline)
+		if err != nil {
+			return nil, err
+		}
+		if multiline {
+			eol := eolOf(data)
+			rendered = []byte(eol + indent + string(rendered) + eol + base)
+		}
+		return splice(data, open+1, closeIdx, rendered), nil
+	}
+	first, last := elements[0], elements[len(elements)-1]
+	indent, multiline := layoutAt(data, first.start)
+	rendered, err := renderValue(data, value, indent, multiline)
+	if err != nil {
+		return nil, err
+	}
+	separator := string(data[open+1 : first.start])
+	if multiline {
+		separator = eolOf(data) + indent
+	}
+	return splice(data, last.end, last.end, []byte(","+separator+string(rendered))), nil
+}
+
+// removeElements quita del arreglo de la ruta keys los elementos para los que
+// mine es true; si el arreglo queda vacío, quita también su clave. Lo demás
+// queda igual.
+func removeElements(data []byte, keys []string, mine func([]byte) bool) ([]byte, error) {
+	data, open, err := topObject(data)
+	if err != nil {
+		return nil, err
+	}
+	parent := open
+	for i, key := range keys {
+		members, _ := scanMembers(data, open)
+		index := slices.IndexFunc(members, func(m member) bool { return m.key == key })
+		want := byte('{')
+		if i == len(keys)-1 {
+			want = '['
+		}
+		if index < 0 || data[members[index].valueStart] != want {
+			return data, nil // no hay nada nuestro
+		}
+		parent, open = open, members[index].valueStart
+	}
+	for {
+		elements, _ := scanElements(data, open)
+		index := slices.IndexFunc(elements, func(e span) bool { return mine(data[e.start:e.end]) })
+		switch {
+		case index < 0:
+			return data, nil
+		case len(elements) == 1:
+			return removeMember(data, parent, keys[len(keys)-1]), nil
+		case index == 0:
+			data = splice(data, elements[0].start, elements[1].start, nil)
+		default:
+			data = splice(data, elements[index-1].end, elements[index].end, nil)
+		}
+	}
+}
+
+// removeMember quita la clave key del objeto que abre en data[open].
+func removeMember(data []byte, open int, key string) []byte {
+	members, closeIdx := scanMembers(data, open)
+	index := slices.IndexFunc(members, func(m member) bool { return m.key == key })
+	switch {
+	case index < 0:
+		return data
+	case len(members) == 1:
+		return splice(data, open+1, closeIdx, nil)
+	case index == 0:
+		return splice(data, members[0].keyStart, members[1].keyStart, nil)
+	}
+	return splice(data, members[index-1].valueEnd, members[index].valueEnd, nil)
+}
+
+// elementsAt devuelve los elementos del arreglo de la ruta keys (nil si no hay).
+func elementsAt(data []byte, keys []string) [][]byte {
+	data, open, err := topObject(data)
+	if err != nil {
+		return nil
+	}
+	for i, key := range keys {
+		members, _ := scanMembers(data, open)
+		index := slices.IndexFunc(members, func(m member) bool { return m.key == key })
+		want := byte('{')
+		if i == len(keys)-1 {
+			want = '['
+		}
+		if index < 0 || data[members[index].valueStart] != want {
+			return nil
+		}
+		open = members[index].valueStart
+	}
+	elements, _ := scanElements(data, open)
+	out := make([][]byte, len(elements))
+	for i, element := range elements {
+		out[i] = data[element.start:element.end]
+	}
+	return out
+}
+
+// scanElements recorre el arreglo que abre en data[open]; data es JSON válido.
+func scanElements(data []byte, open int) (elements []span, closeIdx int) {
+	i := open + 1
+	for {
+		i = skipSpace(data, i)
+		switch data[i] {
+		case ']':
+			return elements, i
+		case ',':
+			i++
+			continue
+		}
+		end := valueEndAt(data, i)
+		elements = append(elements, span{i, end})
+		i = end
+	}
+}
 
 type jsonField struct {
 	key   string
@@ -56,56 +233,6 @@ func encodeJSON(value any, prefix, indent string) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimRight(out.Bytes(), "\n"), nil
-}
-
-// mergeJSON devuelve data con la entrada `unicorn` agregada o reemplazada bajo
-// la ruta root. Solo cambian los bytes de esa entrada: el resto del archivo
-// queda igual. Si data está vacío se crea el documento mínimo.
-func mergeJSON(data []byte, root []string, entry jsonObject) ([]byte, error) {
-	keys := append(slices.Clone(root), mcpServerName)
-	if len(bytes.TrimSpace(data)) == 0 {
-		out, err := encodeJSON(nest(keys, entry), "", "  ")
-		return append(out, '\n'), err
-	}
-	if !json.Valid(data) {
-		return nil, fmt.Errorf("%w: el archivo no es JSON válido (¿tiene comentarios?)", errUnmergeable)
-	}
-	open := skipSpace(data, 0)
-	if data[open] != '{' {
-		return nil, fmt.Errorf("%w: la raíz del archivo no es un objeto", errUnmergeable)
-	}
-	return setPath(data, open, keys, entry)
-}
-
-// removeJSON devuelve data sin la entrada `unicorn` bajo la ruta root; solo
-// cambian los bytes de esa entrada y de la coma que la separa.
-func removeJSON(data []byte, root []string) ([]byte, error) {
-	if !json.Valid(data) {
-		return nil, fmt.Errorf("%w: el archivo no es JSON válido (¿tiene comentarios?)", errUnmergeable)
-	}
-	open := skipSpace(data, 0)
-	if data[open] != '{' {
-		return nil, fmt.Errorf("%w: la raíz del archivo no es un objeto", errUnmergeable)
-	}
-	for _, key := range root {
-		members, _ := scanMembers(data, open)
-		index := slices.IndexFunc(members, func(m member) bool { return m.key == key })
-		if index < 0 || data[members[index].valueStart] != '{' {
-			return data, nil // no hay servidores registrados
-		}
-		open = members[index].valueStart
-	}
-	members, closeIdx := scanMembers(data, open)
-	index := slices.IndexFunc(members, func(m member) bool { return m.key == mcpServerName })
-	switch {
-	case index < 0:
-		return data, nil
-	case len(members) == 1:
-		return splice(data, open+1, closeIdx, nil), nil
-	case index == 0:
-		return splice(data, members[0].keyStart, members[1].keyStart, nil), nil
-	}
-	return splice(data, members[index-1].valueEnd, members[index].valueEnd, nil), nil
 }
 
 // nest envuelve leaf en objetos anidados, uno por clave.

@@ -4,24 +4,18 @@
     Compila el instalador de Unicorn para el sistema actual.
 
 .DESCRIPTION
-    1. Compila unicorn completo (`--features embeddings`) en release.
+    1. Compila unicorn en release (Rust puro: sin compilador C/C++ ni CMake).
     2. Copia el binario y la plantilla de la skill a installer/payload/.
     3. Compila installer/dist/unicorn-installer[.exe] con la versión indicada.
     4. Con -Package, genera además el paquete de distribución
        unicorn-<versión>-<os>-<arch>.zip|tar.gz y su .sha256.
-
-    La compilación nativa de llama.cpp necesita un compilador C/C++, CMake y
-    libclang. Si `cmake` no está en el PATH o falta LIBCLANG_PATH, pásalos con
-    -CMakeDir y -LibClangPath.
 #>
 [CmdletBinding()]
 param(
     [ValidatePattern('^(dev|v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$')]
     [string]$Version = 'dev',
     [switch]$Package,
-    [string]$CMakeDir,
-    [string]$LibClangPath,
-    # Carpeta de compilación de cargo; reutilizar una existente evita recompilar llama.cpp.
+    # Carpeta de compilación de cargo.
     [string]$TargetDir,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../dist')
 )
@@ -48,17 +42,8 @@ if ($Version -ne 'dev') {
     }
 }
 
-if ($CMakeDir) { $env:PATH = "$CMakeDir$([IO.Path]::PathSeparator)$env:PATH" }
-if ($LibClangPath) { $env:LIBCLANG_PATH = $LibClangPath }
-if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-    throw 'No se encontró cmake. Agrégalo al PATH o usa -CMakeDir.'
-}
-if (-not $env:LIBCLANG_PATH -and $IsWindows) {
-    throw 'Falta LIBCLANG_PATH (carpeta de libclang.dll). Defínelo o usa -LibClangPath.'
-}
-
-Write-Host '==> unicorn (release, --features embeddings)'
-cargo build --release --locked -p unicorn-cli --features embeddings --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $target
+Write-Host '==> unicorn (release)'
+cargo build --release --locked -p unicorn-cli --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $target
 
 Write-Host '==> payload'
 Copy-Item -LiteralPath (Join-Path $target "release/unicorn$exe") -Destination $payload -Force

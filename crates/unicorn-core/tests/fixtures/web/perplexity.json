@@ -1,0 +1,4 @@
+{"id": "a1", "results": [
+  {"title": "Async in depth", "url": "https://tokio.rs/tokio/tutorial/async", "snippet": "How async works in Rust & Tokio.", "date": "2025-01-01"},
+  {"title": "No snippet", "url": "https://example.com/no-snippet"}
+]}

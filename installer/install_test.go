@@ -6,22 +6,25 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 func TestInstallLeavesBinaryConfigAndPath(t *testing.T) {
 	env, paths := testEnvironment(t)
-	plan := Plan{Lang: spanish, Scope: scopeUser, Skill: true, MCP: true, Engine: enginePotion}
-	if err := install(plan, env, &recordingUI{}); err != nil {
+	if err := install(Plan{Lang: english}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
-
 	binary, err := os.ReadFile(filepath.Join(env.home, "bin", binaryName()))
 	if err != nil || string(binary) != "binario falso" {
 		t.Fatalf("binario inesperado: %q (%v)", binary, err)
 	}
-	got, err := readConfig(env.home)
-	if err != nil || got["semantic"] != "potion" || got["embed_model"] != "models/potion-code-16m-v2" {
-		t.Fatalf("config.toml inesperado: %v (%v)", got, err)
+	var cfg map[string]any
+	if err := toml.Unmarshal([]byte(readText(t, unicornConfigPath(env.home))), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if ui, _ := cfg["ui"].(map[string]any); ui["language"] != "en" || len(cfg) != 1 {
+		t.Errorf("unicorn.toml debe tener solo [ui] language: %v", cfg)
 	}
 	for _, folder := range []string{"models", "tmp"} {
 		if info, err := os.Stat(filepath.Join(env.home, folder)); err != nil || !info.IsDir() {
@@ -33,17 +36,41 @@ func TestInstallLeavesBinaryConfigAndPath(t *testing.T) {
 	}
 }
 
-func TestInstallTwiceUpdatesAndKeepsPathSingle(t *testing.T) {
+func TestInstallKeepsTheRestOfUnicornToml(t *testing.T) {
+	env, _ := testEnvironment(t)
+	writeText(t, unicornConfigPath(env.home), "[output]\ntotal_tokens = 900\n")
+	if err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readText(t, unicornConfigPath(env.home))
+	if !strings.Contains(got, "total_tokens = 900") || !strings.Contains(got, "language = 'es'") {
+		t.Errorf("unicorn.toml:\n%s", got)
+	}
+}
+
+func TestInstallCopiesTheInstaller(t *testing.T) {
+	env, _ := testEnvironment(t)
+	env.self = filepath.Join(t.TempDir(), "setup.exe")
+	writeText(t, env.self, "instalador")
+	if err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, filepath.Join(binDir(env.home), installerName())); got != "instalador" {
+		t.Errorf("copia del instalador: %q", got)
+	}
+	// ejecutando la copia, no se copia sobre sí misma
+	env.self = filepath.Join(binDir(env.home), installerName())
+	if err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallTwiceKeepsPathSingle(t *testing.T) {
 	env, paths := testEnvironment(t)
-	if err := install(Plan{Lang: spanish, Engine: engineNone}, env, &recordingUI{}); err != nil {
-		t.Fatal(err)
-	}
-	ui := &recordingUI{}
-	if err := install(Plan{Lang: spanish, Engine: enginePotion}, env, ui); err != nil {
-		t.Fatal(err)
-	}
-	if !ui.contains("Actualizando") || !ui.contains("none") || !ui.contains("potion") {
-		t.Fatalf("falta el aviso de actualización: %v", ui.messages)
+	for _, modify := range []bool{false, true} {
+		if err := install(Plan{Lang: spanish, Modify: modify}, env, &recordingUI{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if len(paths.dirs) != 1 {
 		t.Fatalf("el PATH se duplicó: %v", paths.dirs)
@@ -57,25 +84,22 @@ func TestInstallBinaryWithoutPayloadExplainsHowToBuild(t *testing.T) {
 	}
 }
 
-func TestRunYesEnginePotion(t *testing.T) {
+func TestRunYesInstalls(t *testing.T) {
 	env, _ := testEnvironment(t)
-	args := []string{"--yes", "--engine", "potion", "--project", t.TempDir()}
-	if err := run(args, strings.NewReader(""), &strings.Builder{}, env); err != nil {
+	if err := run([]string{"--yes", "--plain"}, strings.NewReader(""), &strings.Builder{}, env); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(env.home, "bin", binaryName())); err != nil {
-		t.Fatal(err)
+	if !fileExists(filepath.Join(env.home, "bin", binaryName())) {
+		t.Fatal("falta el binario")
 	}
-	got, err := readConfig(env.home)
-	if err != nil || got["semantic"] != "potion" || got["embed_model"] != "models/potion-code-16m-v2" {
-		t.Fatalf("config.toml inesperado: %v (%v)", got, err)
+	if !fileExists(filepath.Join(env.userHome, ".claude", "skills", "unicorn", "SKILL.md")) {
+		t.Error("sin clientes detectados se instala Claude Code")
 	}
 }
 
 func TestNoPathLeavesUserPathUntouched(t *testing.T) {
 	env, paths := testEnvironment(t)
-	args := []string{"--yes", "--no-path", "--project", t.TempDir()}
-	if err := run(args, strings.NewReader(""), &strings.Builder{}, env); err != nil {
+	if err := run([]string{"--yes", "--plain", "--no-path"}, strings.NewReader(""), &strings.Builder{}, env); err != nil {
 		t.Fatal(err)
 	}
 	if len(paths.dirs) != 0 {

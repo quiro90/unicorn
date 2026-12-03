@@ -159,7 +159,6 @@ pub fn parse_fetch(tool: Tool, parsed: &[Arg]) -> Fetch {
 }
 
 /// La IA pasa la pregunta como texto suelto o con `--words`.
-#[cfg(feature = "web")]
 fn question(rest: &[String], words: &[String]) -> String {
     rest.iter()
         .chain(words)
@@ -168,25 +167,8 @@ fn question(rest: &[String], words: &[String]) -> String {
         .join(" ")
 }
 
-#[cfg(not(feature = "web"))]
-pub fn execute(
-    tool: Tool,
-    _argv: &[String],
-    _words: &[String],
-    _weight: &[String],
-    _cwd: &Path,
-    _config: &Config,
-) -> Result<String> {
-    Ok(format!(
-        "-- error ({}): needs a build with the `web` feature\n",
-        tool.name()
-    ))
-}
-
-#[cfg(feature = "web")]
 pub use online::execute;
 
-#[cfg(feature = "web")]
 mod online;
 
 #[cfg(test)]
@@ -232,15 +214,5 @@ mod tests {
             &Tool::InvokeWebRequest.scan(&s(&["-Uri", "https://x.dev", "-Method", "Post"])),
         );
         assert!(iwr.sends);
-    }
-
-    #[cfg(feature = "web")]
-    #[test]
-    fn sources_are_chosen_by_the_shape_of_the_query() {
-        let a = |q: &str| online::auto_sources(q)[0].clone();
-        assert_eq!(a("error[E0499]: cannot borrow"), "stackoverflow");
-        assert_eq!(a("ggml-org/llama.cpp latest release"), "github");
-        assert_eq!(a("how does speculative decoding work"), "ddg");
-        assert_eq!(a("crate for toml parsing"), "crates");
     }
 }

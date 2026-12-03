@@ -15,6 +15,8 @@ pub(super) static SPEC: Spec = Spec {
     parallel: 3,
     missing_ok: false,
     auth: None,
+    api: true,
+    paid: false,
     requests,
 };
 

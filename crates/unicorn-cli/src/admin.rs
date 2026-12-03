@@ -88,18 +88,9 @@ struct EvalArgs {
     /// Expansión con los mejores fragmentos de la primera pasada.
     #[arg(long)]
     prf: bool,
-    /// Modelo de embeddings: archivo GGUF (qwen) o carpeta potion.
+    /// Carpeta de un modelo potion (por defecto, el instalado).
     #[arg(long)]
     embed_model: Option<PathBuf>,
-    /// GGUF del reranker (qwen).
-    #[arg(long)]
-    rerank_model: Option<PathBuf>,
-    /// Reevalúa los mejores candidatos con el reranker.
-    #[arg(long, conflicts_with = "no_rerank")]
-    rerank: bool,
-    /// Sin reranker aunque esté configurado.
-    #[arg(long)]
-    no_rerank: bool,
 }
 
 pub fn run(a: AdminArgs) -> Result<String> {
@@ -162,14 +153,9 @@ fn eval(a: EvalArgs, index_dir: Option<&Path>) -> Result<String> {
     };
     let options = NeuralOptions {
         semantic_only: matches!(a.mode, Some(ModeArg::Semantic)),
-        hybrid: matches!(a.mode, Some(ModeArg::Hybrid)),
+        // `text` es la línea de base léxica; `hybrid`, texto con potion
+        lexical_only: matches!(a.mode, Some(ModeArg::Text)),
         embed_model: a.embed_model.clone(),
-        rerank_model: a.rerank_model.clone(),
-        rerank: if a.no_rerank {
-            Some(false)
-        } else {
-            a.rerank.then_some(true)
-        },
         ..Default::default()
     };
     let mut reports = Vec::new();

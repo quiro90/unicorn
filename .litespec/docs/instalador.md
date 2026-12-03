@@ -2,11 +2,13 @@
 
 `installer/` es un módulo Go (`github.com/quiro90/unicorn/installer`, Go 1.25). Usa `charmbracelet/huh` para el asistente y sigue el patrón del instalador de liteSpec.
 
+Todo queda **a nivel usuario** (`unicorn-web`, v0.3.1): sin permisos de administrador, sin instalación de sistema ni por proyecto.
+
 ## Compilación
 
-`pwsh -File installer/scripts/build.ps1 [-CMakeDir …] [-LibClangPath …] [-TargetDir target/emb]`. El script:
+`pwsh -File installer/scripts/build.ps1 [-Version vX.Y.Z] [-TargetDir …]`. El script:
 
-1. compila unicorn release con `--features embeddings`;
+1. compila unicorn release (sin features: potion y la web siempre van; no hace falta CMake ni libclang);
 2. copia `unicorn[.exe]` y `skills/unicorn/SKILL.md` a `installer/payload/`;
 3. genera `installer/dist/unicorn-installer[.exe]`.
 
@@ -14,72 +16,89 @@
 
 ## Flujo
 
-Los pasos del asistente, o los flags equivalentes, arman un `Plan` que ejecuta `install()`:
+El asistente, o los flags equivalentes, arman un `Plan` (`plan.go`, `wizard.go`) que ejecuta `install()`:
+
+1. **Idioma.**
+2. **Detección:** si ya está el binario en `~/.unicorn/bin`, ofrece **modificar** (lo que no se toca queda igual) o **desinstalar todo**.
+3. **Clientes:** precargados del registro en una modificación; si no, los que tienen su carpeta en el home (o Claude Code).
+4. **Perfiles:** si hay más de una carpeta de Claude Code o de Codex, se eligen en cuáles va (todas marcadas).
+5. **API inteligentes** (opcional): casillas en orden Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, con el aviso de que el uso gratuito y la disponibilidad dependen de cada proveedor.
+6. **Motores de búsqueda de pago** (opcional): Brave Search y Perplexity Search. El WSM gratuito (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News) no se pregunta: siempre está.
+7. Por cada proveedor marcado: la indicación y la URL oficial (`providers.go`) y la clave con entrada oculta. Enter **conserva** la clave guardada o **reutiliza** la de la otra etapa de la misma cuenta (Brave, Perplexity); sin ninguna, confirma omitirlo.
+8. **Resumen y confirmación:** clientes con `hook + skill` o `skill`, perfiles, motor (potion) y la web (`WSM (…) · respuesta: … · búsqueda: …`). Nunca muestra claves.
+
+`install()` (`install.go`):
 
 1. layout `~/.unicorn/{bin,models,tmp}`;
-2. binario;
-3. `config.toml`: la clave `semantic` y las rutas relativas de los modelos; se conservan las claves que el instalador no maneja. El motor propuesto es potion: viene preseleccionado en el asistente y es el que instala `--yes` sin `--engine`; Qwen y ninguno se eligen a mano;
+2. binario y **copia del instalador** en `~/.unicorn/bin/unicorn-installer[.exe]` (`binary.go::copySelf`; no se copia sobre sí misma);
+3. `~/.unicorn/unicorn.toml`: solo `[ui] language` (el idioma elegido, para `unicorn stats`), conservando el resto del archivo;
 4. PATH de usuario: `HKCU\Environment` en Windows, una línea `# unicorn` en el rc del shell en Unix. `--no-path` lo omite;
-5. modelos;
-6. skill;
-7. MCP;
-8. registro.
+5. **potion siempre** (`models.go`);
+6. claves (ver abajo);
+7. skill en **todos** los clientes y hook en los que lo soportan, por perfil;
+8. registro; en una modificación, `pruneDeselected` quita la skill y los hooks registrados que esta vez no se escribieron (clientes o perfiles desmarcados).
 
-**Flags:** `--lang`, `--scope project|user`, `--project`, `--clients`, `--components`, `--engine`, `--rerank`, `--brave`, `--agents-md`, `--no-path`, `--uninstall`, `--yes` y `--plain`.
+**Flags** (`options.go`): `--lang es|en`, `--clients <a,b>`, `--answers <brave-answers,gemini,perplexity,openai,grok>`, `--search <brave,perplexity-search>`, `--no-path`, `--yes`, `--plain`, `--uninstall` y `--version`. Sin `--answers`/`--search` se mantiene lo configurado; `--answers ""` es ninguna. Con `--yes`, la clave de cada proveedor sale de su variable de entorno (`UNICORN_KEY_GEMINI`…) o se conserva la guardada; si no hay ninguna, error de uso que nombra la variable. Con `--yes` van todos los perfiles detectados.
 
-**Fuentes** (`unicorn_toml.go`, `keys.go`): las web gratuitas siempre están activas. El asistente hace una sola pregunta:
-- **Brave** (marcado «experimental»): pide la key con entrada oculta (con `--yes`, se toma de `UNICORN_KEY_BRAVE`). La guarda con `go-keyring` (`Set("unicorn", "UNICORN_KEY_BRAVE", key)`) y escribe `[web.keys] brave = "UNICORN_KEY_BRAVE"` en `~/.unicorn/unicorn.toml`, conservando el resto del archivo. Sin Brave, el instalador solo escribe `[ui] language` (el idioma elegido, para `unicorn admin stats`) en `unicorn.toml`, y ese archivo no va al registro (se borra con `<home>`). Si el almacén falla, avisa que se use la variable de entorno y no escribe la key en ningún lado. El registro anota `kind: key` con el id y `kind: config` con `unicorn.toml`; la desinstalación borra los dos.
-- Al final hay un resumen: `web (…) · Brave ✓`.
+`UNICORN_HOME` sirve solo para tests. En los tests, `environment` inyecta `home`, `userHome`, `getenv`, `payload`, `path`, `models` y `self`, así que no tocan el entorno real ni la red.
+
+## Claves (`keys.go`, `providers.go`)
+
+- Solo en el almacén seguro del usuario (`go-keyring Set("unicorn", id, clave)`), bajo el **id por defecto de cada proveedor** (`UNICORN_KEY_BRAVE_ANSWERS`, `UNICORN_KEY_GEMINI`, `UNICORN_KEY_PERPLEXITY`, `UNICORN_KEY_OPENAI`, `UNICORN_KEY_GROK`, `UNICORN_KEY_BRAVE`, `UNICORN_KEY_PERPLEXITY_SEARCH`). Reutilizar entre etapas copia la clave al id del segundo; así quitar un proveedor borra solo la suya.
+- El instalador no escribe `[web.keys]` (unicorn usa los ids por defecto). Archivos, registro, argumentos, logs y resumen contienen como máximo ids.
+- Los proveedores que ya no están elegidos pierden su clave del almacén.
+- Si el almacén falla: avisa que se use la variable de entorno y no guarda la clave en ningún lado.
 - Los tests usan `keyring.MockInit()`, nunca el almacén real.
-
-`UNICORN_HOME` sirve solo para tests. En los tests, `environment` inyecta `home`, `userHome`, `getenv`, `payload`, `path` y `models`, así que no tocan el entorno real ni la red.
 
 ## Modelos
 
-El catálogo está embebido en `installer/models.json`, con revisión fija de Hugging Face, size y sha256 por archivo.
+El catálogo embebido (`installer/models.json`) tiene solo potion (`potion-code-16m-v2`), con revisión fija de Hugging Face, size y sha256 por archivo.
 
 - La descarga va a `<archivo>.part` y se renombra solo si el sha256 coincide.
 - Los archivos ya presentes y correctos se reutilizan.
-- Si un modelo del catálogo ya no se usa, se ofrece borrarlo. Por defecto se conserva.
 
 ## Skill
 
-`skills/unicorn/SKILL.md` se instala tal cual (`skill.go`): es el mismo texto que la descripción de la herramienta MCP (Rust lo incluye con `include_str!`). No depende del motor ni de las fuentes. Con `--agents-md` (o la pregunta del asistente, solo con alcance de proyecto), su cuerpo sin frontmatter va al `AGENTS.md` del proyecto bajo `## Unicorn`, entre `<!-- unicorn:start -->` y `<!-- unicorn:end -->`.
+`skills/unicorn/SKILL.md` se instala tal cual (`skill.go`) en **todos** los clientes, tengan hook o no: su cuerpo es también la guía que da `unicorn hook session-start` (Rust lo incluye con `include_str!`). Una carpeta compartida por varios clientes (`~/.agents/skills`) se escribe una vez. Los clientes sin carpeta de skills de usuario documentada (Devin Local, ADE, Zed, MiniMax Code) se avisan y se omiten.
 
 ## Clientes
 
-Son los 14 de liteSpec (`clients.go`). Cada uno tiene una carpeta de skills de proyecto y, si está documentada, una de usuario.
+Son los 14 de liteSpec (`clients.go`), cada uno con su carpeta de skills de usuario si está documentada.
 
-**MCP:** 8 clientes lo soportan (`mcpSpecs` en `mcpconfig.go`): Claude Code, Codex, GitHub Copilot (`.vscode/mcp.json`), Cursor, OpenCode, Gemini CLI, Qwen Code y Antigravity.
+**Hooks** (`hooks.go`, `hookSpecs`): Claude Code (`<perfil>/settings.json`, matcher `Bash|PowerShell|Grep|Glob|WebSearch|WebFetch`), Codex (`<perfil>/hooks.json`), Qwen Code (`~/.qwen/settings.json`), Qoder CLI (`~/.qoder/settings.json`), Devin Local (`~/.config/devin/config.json` o `%APPDATA%\devin\config.json`) y Gemini CLI (`~/.gemini/settings.json`, evento `BeforeTool`, matcher `run_shell_command|google_web_search|web_fetch`). Formatos y fuentes en el paso 00 de [unicorn-hooks](../archived/2612031030-unicorn-hooks/00-formatos.md) y de [unicorn-web](../specs/2612031700-unicorn-web/00-formatos.md).
 
-- **Fusión mínima:** JSON por posición, sin reformatear; TOML como texto (Codex). Antes se crea `.bak-unicorn`.
+- **Entradas:** por evento (antes de la herramienta, con su `matcher`, y `SessionStart`) un grupo `{"matcher", "hooks": [{"type": "command", "command": "<bin> hook <evento> --agent <cliente>"}]}`. `<bin>` es la ruta del binario con `/`; si tiene espacios, `unicorn` del PATH (una ruta entre comillas no vale igual en bash y PowerShell; si falla, el cliente sigue con su comando). Con `--no-path` y espacios, avisa.
+- **Reinstalar** reemplaza el grupo de unicorn (`isUnicornGroup`: un comando con `unicorn` y ` hook `), no lo duplica.
+- **Avisos:** Codex pide aprobarlo con `/hooks`; Qoder necesita reiniciar el IDE.
+- **Fusión mínima** (`json_edit.go`): JSON por posición, sin reformatear lo demás. Antes se crea `.bak-unicorn`.
 - **JSONC:** no se toca; se muestra la entrada para agregar a mano.
 
-**Perfiles de usuario:**
+**Perfiles:**
 
-- Claude Code: `$CLAUDE_CONFIG_DIR` (o `~/.claude`) más todo `~/.claude*` que tenga `.claude.json`. Cada perfil tiene su skill en `<perfil>/skills` y su MCP en `<perfil>/.claude.json`, salvo `~/.claude`, cuyo MCP está en `~/.claude.json`.
-- Otros con variable documentada: `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME` y `GEMINI_CLI_HOME`.
+- Claude Code: `$CLAUDE_CONFIG_DIR` (o `~/.claude`) más todo `~/.claude*` que tenga `.claude.json`. Hooks en `<perfil>/settings.json` y skill en `<perfil>/skills`.
+- Codex: `$CODEX_HOME` (o `~/.codex`) más todo `~/.codex*` que tenga `config.toml`. Hooks en `<perfil>/hooks.json`; la skill va a `~/.agents/skills` (compartida).
+- Otros con variable documentada: `COPILOT_HOME`, `QWEN_HOME` y `GEMINI_CLI_HOME`.
 
 ## Registro y desinstalación
 
-Cada skill y MCP instalado queda en `~/.unicorn/installations.json`, con las claves `scope`, `root`, `client`, `kind`, `file` e `installed_at`.
+Cada skill, archivo de hooks y clave queda en `~/.unicorn/installations.json` (`client`, `kind`, `file` —el id en las claves— e `installed_at`). Las entradas cuyo archivo ya no tiene unicorn se descartan al leer.
 
-**Detección:** combina el registro con un escaneo de las ubicaciones de usuario. Si encuentra algo, el asistente ofrece "Desinstalar todo (N globales, M en proyectos)". Lo mismo hace `--uninstall`.
+**Detección:** el registro más un escaneo de las skills y los hooks de usuario en **todos** los perfiles y de las claves de todos los proveedores.
 
-**Desinstalar** muestra la lista y pide confirmación, con "no" por defecto. Después quita, en este orden:
+**Desinstalar** (desde el asistente, `--uninstall` o la copia en `~/.unicorn/bin`) muestra la lista y pide confirmación, con "no" por defecto. Después quita:
 
 1. las skills `unicorn/`;
-2. la entrada `unicorn` de cada archivo MCP;
-3. el `.unicorn/` de cada proyecto registrado (solo con rutas absolutas);
+2. los grupos de unicorn de cada archivo de hooks (si el arreglo del evento queda vacío, se quita la clave);
+3. las claves del almacén;
 4. la entrada del PATH;
-5. `~/.unicorn`.
+5. `~/.unicorn` (binario, potion, configuración, índices temporales y la copia del instalador). En Windows, si corre la copia, borra el resto y programa el borrado de la carpeta con un `cmd` desacoplado (`selfremove_windows.go`).
 
 ## Sin verificar
 
-- El asistente TUI.
-- El borrado real del PATH en el registro de Windows.
+- El asistente TUI y la prueba a mano en Windows: instalar, modificar desde la copia (cambiar solo un proveedor), desinstalar.
+- El borrado real del PATH en el registro de Windows y el autoborrado de la copia.
 - `unicorn.exe` bloqueado por un cliente abierto.
 - Linux y macOS en una máquina real.
-- La forma de la entrada en el formato nuevo de MCP de Copilot (`~/.copilot/mcp-config.json`).
+- Los hooks en cada cliente real (Claude Code y Codex en Windows, como mínimo), y si Codex y Gemini en Windows los corren con PowerShell.
 
-Historia: [unicorn-installer](../archived/2611290050-unicorn-installer/spec.md).
+Historia: [unicorn-installer](../archived/2611290050-unicorn-installer/spec.md); alcance por proyecto, `AGENTS.md`, elección de motor y Qwen quitados en [unicorn-web](../specs/2612031700-unicorn-web/spec.md).

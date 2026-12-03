@@ -19,8 +19,11 @@ pub(super) static SPEC: Spec = Spec {
     missing_ok: false,
     auth: Some(Auth {
         header: "X-Subscription-Token",
+        prefix: "",
         key_id: "UNICORN_KEY_BRAVE",
     }),
+    api: true,
+    paid: true,
     requests,
 };
 

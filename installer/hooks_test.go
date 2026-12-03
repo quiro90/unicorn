@@ -1,0 +1,243 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const testBin = "C:/Users/ana/.unicorn/bin/unicorn.exe"
+
+// hookPlan instala en el perfil por defecto de Claude Code y de Codex.
+func hookPlan(env environment, names ...string) Plan {
+	plan := Plan{
+		Lang:           spanish,
+		ClaudeProfiles: []string{filepath.Join(env.userHome, ".claude")},
+		CodexProfiles:  []string{filepath.Join(env.userHome, ".codex")},
+	}
+	for _, name := range names {
+		plan.Clients = append(plan.Clients, clientNamed(name))
+	}
+	return plan
+}
+
+func hookEnv(t *testing.T) environment {
+	t.Helper()
+	env, _ := testEnvironment(t)
+	return env
+}
+
+// installTestHooks instala los hooks de los clientes con hookPlan.
+func installTestHooks(t *testing.T, env environment, bin string, ui UI, names ...string) {
+	t.Helper()
+	if _, err := installHooks(hookPlan(env, names...), bin, env, ui); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHooksCreateMissingFile(t *testing.T) {
+	env := hookEnv(t)
+	installTestHooks(t, env, testBin, &recordingUI{}, "Claude Code")
+	want := `{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "` + testBin + ` hook pre-tool --agent claude"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "` + testBin + ` hook session-start --agent claude"
+          }
+        ]
+      }
+    ]
+  }
+}
+`
+	if got := readText(t, filepath.Join(env.userHome, ".claude", "settings.json")); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestHooksKeepOtherHooksAndSettingsByteForByte(t *testing.T) {
+	env := hookEnv(t)
+	path := filepath.Join(env.userHome, ".claude", "settings.json")
+	original := "{\n\t\"model\": \"opus\",\n\t\"hooks\": {\n\t\t\"PreToolUse\": [\n\t\t\t{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\":  \"x\"}]}\n\t\t]\n\t}\n}\n"
+	writeText(t, path, original)
+
+	installTestHooks(t, env, testBin, &recordingUI{}, "Claude Code")
+	got := readText(t, path)
+	for _, kept := range []string{"\t\"model\": \"opus\",\n", "\t\t\t{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\":  \"x\"}]},\n\t\t\t{"} {
+		if !strings.Contains(got, kept) {
+			t.Fatalf("se perdió %q en:\n%s", kept, got)
+		}
+	}
+	if strings.Count(got, " hook ") != 2 {
+		t.Fatalf("se esperaban los dos hooks de unicorn:\n%s", got)
+	}
+	if readText(t, path+".bak-unicorn") != original {
+		t.Fatal("el respaldo no es el archivo original")
+	}
+
+	removed, err := removeHooks([]byte(got), hooks, hookSpecs[claudeCodeName])
+	if err != nil || string(removed) != original {
+		t.Fatalf("quitar debía dejar el original (%v):\n%s", err, removed)
+	}
+}
+
+func TestHooksReinstallReplacesWithoutDuplicating(t *testing.T) {
+	env := hookEnv(t)
+	for _, bin := range []string{"/old/unicorn", testBin, testBin} {
+		installTestHooks(t, env, bin, &recordingUI{}, "Codex")
+	}
+	got := readText(t, filepath.Join(env.userHome, ".codex", "hooks.json"))
+	if strings.Count(got, " hook ") != 2 || strings.Contains(got, "/old/") || !strings.Contains(got, testBin+" hook pre-tool --agent codex") {
+		t.Fatalf("reinstalación incorrecta:\n%s", got)
+	}
+}
+
+func TestHooksCompactFile(t *testing.T) {
+	data := []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"command":"x"}]}]}}`)
+	merged, err := mergeHooks(data, hooks, testBin, hookSpecs["Qoder CLI"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"hooks":{"PreToolUse":[{"hooks":[{"command":"x"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"` +
+		testBin + ` hook pre-tool --agent qoder"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"` +
+		testBin + ` hook session-start --agent qoder"}]}]}}`
+	if string(merged) != want {
+		t.Fatalf("got  %s\nwant %s", merged, want)
+	}
+}
+
+func TestHooksJSONCIsNotTouched(t *testing.T) {
+	env := hookEnv(t)
+	path := filepath.Join(env.userHome, ".gemini", "settings.json")
+	original := "{\n  // mis ajustes\n  \"theme\": \"dark\"\n}\n"
+	writeText(t, path, original)
+	ui := &recordingUI{}
+	installTestHooks(t, env, testBin, ui, "Gemini CLI")
+	if readText(t, path) != original {
+		t.Fatal("se modificó un archivo con comentarios")
+	}
+	if _, err := os.Stat(path + ".bak-unicorn"); err == nil {
+		t.Fatal("no debería haber respaldo")
+	}
+	if !ui.contains("BeforeTool") || !ui.contains("a mano") {
+		t.Fatalf("falta la instrucción manual: %v", ui.messages)
+	}
+}
+
+func TestHooksRejectUnexpectedShapes(t *testing.T) {
+	for _, data := range []string{`{"hooks": []}`, `{"hooks": {"PreToolUse": {}}}`, `[1]`} {
+		if _, err := mergeHooks([]byte(data), hooks, testBin, hookSpecs[codexName]); !errors.Is(err, errUnmergeable) {
+			t.Errorf("%s: error = %v, se esperaba errUnmergeable", data, err)
+		}
+	}
+}
+
+func TestEachClientGetsItsFileMatcherAndAgent(t *testing.T) {
+	cases := []struct{ client, file, event, matcher, agent string }{
+		{"Claude Code", ".claude/settings.json", "PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch", "claude"},
+		{"Codex", ".codex/hooks.json", "PreToolUse", "Bash", "codex"},
+		{"Qwen Code", ".qwen/settings.json", "PreToolUse", "run_shell_command", "qwen"},
+		{"Qoder CLI", ".qoder/settings.json", "PreToolUse", "Bash", "qoder"},
+		{"Devin Local", "", "PreToolUse", "exec", "devin"},
+		{"Gemini CLI", ".gemini/settings.json", "BeforeTool", "run_shell_command|google_web_search|web_fetch", "gemini"},
+	}
+	for _, tc := range cases {
+		env := hookEnv(t)
+		installTestHooks(t, env, testBin, &recordingUI{}, tc.client)
+		file := filepath.Join(env.userHome, filepath.FromSlash(tc.file))
+		if tc.client == "Devin Local" {
+			file = env.devinConfig()
+		}
+		got := readText(t, file)
+		for _, part := range []string{`"` + tc.event + `"`, `"matcher": "` + tc.matcher + `"`, "--agent " + tc.agent + `"`, `"SessionStart"`} {
+			if !strings.Contains(got, part) {
+				t.Errorf("%s: falta %s en:\n%s", tc.client, part, got)
+			}
+		}
+	}
+}
+
+// TestHooksGoToEveryChosenProfile: Claude Code y Codex reciben el hook en cada perfil elegido.
+func TestHooksGoToEveryChosenProfile(t *testing.T) {
+	env := hookEnv(t)
+	codexHome, codexWork := t.TempDir(), filepath.Join(env.userHome, ".codex-work")
+	claudePersonal := filepath.Join(env.userHome, ".claude-personal")
+	plan := Plan{
+		Lang:           spanish,
+		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Qwen Code"), clientNamed("Devin Local")},
+		ClaudeProfiles: []string{claudePersonal},
+		CodexProfiles:  []string{codexHome, codexWork},
+	}
+	files, err := installHooks(plan, testBin, env, &recordingUI{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 5 {
+		t.Fatalf("archivos con hooks: %v", files)
+	}
+	if fileExists(filepath.Join(env.userHome, ".claude", "settings.json")) {
+		t.Error("el perfil no elegido no debe recibir el hook")
+	}
+	for _, file := range []string{
+		filepath.Join(claudePersonal, "settings.json"),
+		filepath.Join(codexHome, "hooks.json"),
+		filepath.Join(codexWork, "hooks.json"),
+		filepath.Join(env.userHome, ".qwen", "settings.json"),
+		env.devinConfig(),
+	} {
+		if !strings.Contains(readText(t, file), " hook pre-tool ") {
+			t.Errorf("faltan los hooks en %s", file)
+		}
+	}
+}
+
+func TestHookCommandWithSpacesUsesThePath(t *testing.T) {
+	spec := hookSpecs[codexName]
+	if got := hookCommand(`C:\Users\Juan Quiroga\.unicorn\bin\unicorn.exe`, spec, sessionStart); got != "unicorn hook session-start --agent codex" {
+		t.Errorf("con espacios: %s", got)
+	}
+	if got := hookCommand(`C:\Users\ana\.unicorn\bin\unicorn.exe`, spec, sessionStart); !strings.HasSuffix(got, "unicorn.exe hook session-start --agent codex") || strings.Contains(got, `\`) {
+		t.Errorf("sin espacios: %s", got)
+	}
+}
+
+func TestRemoveHooksPositions(t *testing.T) {
+	mine := `{"hooks": [{"command": "unicorn hook pre-tool --agent codex"}]}`
+	other := `{"hooks": [{"command": "x"}]}`
+	cases := []struct{ name, in, want string }{
+		{"único", `{"hooks": {"PreToolUse": [` + mine + `]}, "a": 1}`, `{"hooks": {}, "a": 1}`},
+		{"primero", `{"hooks": {"PreToolUse": [` + mine + `, ` + other + `]}}`, `{"hooks": {"PreToolUse": [` + other + `]}}`},
+		{"último", `{"hooks": {"PreToolUse": [` + other + `, ` + mine + `]}}`, `{"hooks": {"PreToolUse": [` + other + `]}}`},
+		{"ausente", `{"hooks": {"PreToolUse": [` + other + `]}}`, `{"hooks": {"PreToolUse": [` + other + `]}}`},
+		{"sin hooks", `{"x": 1}`, `{"x": 1}`},
+	}
+	for _, tc := range cases {
+		got, err := removeHooks([]byte(tc.in), hooks, hookSpecs[codexName])
+		if err != nil || string(got) != tc.want {
+			t.Errorf("%s: got %s (%v), want %s", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+func TestSummaryShowsHookOrSkillPerClient(t *testing.T) {
+	plan := hookPlan(hookEnv(t), "Claude Code", "Zed")
+	if got := plan.summary(); !strings.Contains(got, "Claude Code (hook + skill), Zed (skill)") {
+		t.Errorf("resumen:\n%s", got)
+	}
+}

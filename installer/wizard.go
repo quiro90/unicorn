@@ -2,8 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 )
 
@@ -11,7 +9,7 @@ import (
 // pregunta (asistente) o toma el valor por defecto (--yes).
 func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 	ask := !opts.yes
-	plan := Plan{Lang: opts.lang, Scope: opts.scope, Clients: opts.clients, Skill: opts.skill, MCP: opts.mcp, Engine: opts.engine}
+	plan := Plan{Lang: opts.lang, Clients: opts.clients, NoPath: opts.noPath}
 
 	if plan.Lang == "" {
 		plan.Lang = spanish
@@ -29,50 +27,30 @@ func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 		return Plan{Lang: plan.Lang, Uninstall: true}, nil
 	}
 
-	if plan.Scope == "" {
-		plan.Scope = scopeProject
-		if ask {
-			scopes := []string{
-				text("Solo este proyecto", "This project only"),
-				text("Para todos mis proyectos (usuario)", "For all my projects (user)"),
-			}
-			found, err := detect(env)
-			if err != nil {
-				return Plan{}, err
-			}
-			if found.any() {
-				global, project := found.counts()
-				scopes = append(scopes, fmt.Sprintf(text("Desinstalar todo (%d globales, %d en proyectos)", "Uninstall everything (%d global, %d in projects)"), global, project))
-			}
-			choice, err := menu.explain(text(
-				"Unicorn ayuda a tu agente de IA a gastar menos tokens: usa las herramientas de siempre\n"+
-					"(rg, grep, cat, curl…) con unicorn delante y recibe solo lo relevante, ordenado y con tope.\n"+
-					"Proyecto: solo esta carpeta. Usuario: todos tus proyectos.",
-				"Unicorn helps your AI agent spend fewer tokens: it runs the usual tools\n"+
-					"(rg, grep, cat, curl…) with unicorn in front and gets only what matters, ranked and capped.\n"+
-					"Project: this folder only. User: all your projects.",
-			)).choose(text("¿Dónde instalar?", "Where to install?"), scopes, 0)
-			if err != nil {
-				return Plan{}, err
-			}
-			if choice == 2 {
-				return Plan{Lang: plan.Lang, Uninstall: true}, nil
-			}
-			plan.Scope = []Scope{scopeProject, scopeUser}[choice]
-		}
-	}
-
-	base := env.userHome
-	if plan.Scope == scopeProject {
-		project, err := resolveProject(opts.project)
+	plan.Modify = installedBefore(env)
+	if plan.Modify && ask {
+		choice, err := menu.explain(text(
+			"Unicorn ya está instalado para este usuario. Podés cambiar los clientes, los perfiles\n"+
+				"y las API (lo que no toques queda igual), o quitar todo.",
+			"Unicorn is already installed for this user. You can change the clients, profiles\n"+
+				"and APIs (what you don't touch stays the same), or remove everything.",
+		)).choose(text("¿Qué hacemos?", "What now?"), []string{
+			text("Modificar", "Modify"),
+			text("Desinstalar todo", "Uninstall everything"),
+		}, 0)
 		if err != nil {
 			return Plan{}, err
 		}
-		plan.Project, base = project, project
+		if choice == 1 {
+			return Plan{Lang: plan.Lang, Uninstall: true}, nil
+		}
 	}
 
 	if plan.Clients == nil {
-		plan.Clients = defaultClients(base)
+		plan.Clients = registeredClients(env)
+		if len(plan.Clients) == 0 {
+			plan.Clients = defaultClients(env.userHome)
+		}
 		if ask {
 			var err error
 			if plan.Clients, err = askClients(menu, plan.Clients); err != nil {
@@ -80,128 +58,165 @@ func buildPlan(opts options, menu *terminal, env environment) (Plan, error) {
 			}
 		}
 	}
-
-	if plan.Scope == scopeUser && slices.ContainsFunc(plan.Clients, func(client Client) bool { return client.Name == claudeCodeName }) {
-		var err error
-		if plan.ClaudeProfiles, err = chooseProfiles(menu, env.claudeProfiles(), ask); err != nil {
+	has := func(name string) bool {
+		return slices.ContainsFunc(plan.Clients, func(client Client) bool { return client.Name == name })
+	}
+	var err error
+	if has(claudeCodeName) {
+		if plan.ClaudeProfiles, err = chooseProfiles(menu, "Claude Code", env.claudeProfiles(), ask); err != nil {
 			return Plan{}, err
 		}
 	}
-
-	if !opts.componentsSet {
-		plan.Skill, plan.MCP = true, true
-		if ask {
-			choice, err := menu.explain(text(
-				"Skill: le enseña al agente a poner unicorn delante de sus comandos de terminal.\n"+
-					"MCP: le da al agente una herramienta unicorn propia. Con ambos, el agente elige.",
-				"Skill: teaches the agent to put unicorn in front of its terminal commands.\n"+
-					"MCP: gives the agent its own unicorn tool. With both, the agent picks.",
-			)).choose(text("¿Qué instalar?", "What to install?"), []string{
-				text("Skill y MCP", "Skill and MCP"), "Skill", "MCP",
-			}, 0)
-			if err != nil {
-				return Plan{}, err
-			}
-			plan.Skill, plan.MCP = choice != 2, choice != 1
+	if has(codexName) {
+		if plan.CodexProfiles, err = chooseProfiles(menu, "Codex", env.codexProfiles(), ask); err != nil {
+			return Plan{}, err
 		}
 	}
-
-	if plan.Engine == "" {
-		// Propuesta: potion (liviano, solo corre con palabras conceptuales).
-		plan.Engine = enginePotion
-		if ask {
-			choice, err := menu.explain(text(
-				"Los embeddings encuentran código por su significado y no solo por palabras exactas\n"+
-					"(\"autenticación\" también encuentra login). Corren local, en la CPU, sin nube.\n"+
-					"potion ~32 MB · Qwen 639 MB · Ninguno: solo coincidencia de palabras.",
-				"Embeddings find code by meaning, not just exact words\n"+
-					"(\"authentication\" also finds login). They run locally on the CPU, no cloud.\n"+
-					"potion ~32 MB · Qwen 639 MB · None: word matching only.",
-			)).choose(text("Motor semántico", "Semantic engine"), []string{
-				text("Qwen: mejores resultados, requiere un PC más potente", "Qwen: best results, needs a more powerful PC"),
-				text("potion: rápido (recomendado)", "potion: fast (recommended)"),
-				text("Ninguno: solo búsqueda léxica", "None: lexical search only"),
-			}, 1)
-			if err != nil {
-				return Plan{}, err
-			}
-			plan.Engine = []Engine{engineQwen, enginePotion, engineNone}[choice]
-		}
-	}
-
-	if err := askSources(&plan, opts, menu, env, ask); err != nil {
+	if err := askProviders(&plan, opts, menu, env, ask); err != nil {
 		return Plan{}, err
-	}
-
-	plan.Rerank = opts.rerank
-	plan.NoPath = opts.noPath
-	plan.Agents = opts.agentsMD && plan.Scope == scopeProject
-	if ask && plan.Scope == scopeProject && !plan.Agents {
-		var err error
-		question := text("¿Agregar a AGENTS.md del proyecto 4 líneas sobre cuándo usar unicorn? (el agente las ve siempre)",
-			"Add 4 lines to the project's AGENTS.md on when to use unicorn? (the agent always sees them)")
-		if plan.Agents, err = menu.confirm(question, false); err != nil {
-			return Plan{}, err
-		}
-	}
-	if opts.rerank && plan.Engine != engineQwen {
-		return Plan{}, usageError{"--rerank solo se puede usar con --engine qwen"}
-	}
-	if ask && plan.Engine == engineQwen && !plan.Rerank {
-		var err error
-		if plan.Rerank, err = menu.explain(text(
-			"Un segundo modelo reordena los mejores resultados: más preciso, pero más lento.",
-			"A second model reorders the top results: more precise, but slower.",
-		)).confirm(text("¿Instalar también el reranker? (+639 MB)", "Also install the reranker? (+639 MB)"), false); err != nil {
-			return Plan{}, err
-		}
 	}
 	return plan, nil
 }
 
-// askSources decide si se activa Brave. Las fuentes web gratuitas no se preguntan: siempre
-// están activas.
-func askSources(plan *Plan, opts options, menu *terminal, env environment, ask bool) error {
+// askProviders elige las API de cada etapa y pide sus claves. En una modificación vienen
+// marcadas las que ya estaban y Enter conserva su clave.
+func askProviders(plan *Plan, opts options, menu *terminal, env environment, ask bool) error {
 	text := plan.Lang.text
-	var err error
-	plan.Brave = opts.brave
-	if !plan.Brave && ask {
-		plan.Brave, err = menu.explain(text(
-			"Las fuentes web gratuitas (Wikipedia, Stack Overflow, GitHub, npm…) ya están activas.\n"+
-				"Brave suma un buscador web general a unicorn web, para preguntas que esas fuentes no cubren.",
-			"The free web sources (Wikipedia, Stack Overflow, GitHub, npm…) are always on.\n"+
-				"Brave adds a general web search to unicorn web, for questions those sources don't cover.",
-		)).confirm(text(
-			"¿Activar Brave Search? (experimental) Requiere API key (tarjeta; USD 5/mes de crédito ≈ 1 000 búsquedas)",
-			"Enable Brave Search? (experimental) Requires an API key (card; USD 5/month credit ≈ 1,000 searches)"), false)
-		if err != nil {
-			return err
+	current := storedProviders()
+	notes := map[stage]string{
+		stageAnswer: text(
+			"API inteligentes: responden la pregunta con fuentes; se prueba una por vez, en orden.\n"+
+				"El uso gratuito depende de los términos de cada proveedor. Algunos ofrecen un cupo limitado\n"+
+				"que puede renovarse. Si te interesa, revisá las condiciones y activalo en tu cuenta.\n"+
+				"La disponibilidad y el funcionamiento dependen del proveedor.",
+			"Smart APIs: they answer the question with sources; one is tried at a time, in order.\n"+
+				"Free use depends on each provider's terms. Some offer a limited quota that may renew.\n"+
+				"If you are interested, check the conditions and enable it in your account.\n"+
+				"Availability and operation depend on the provider."),
+		stageSearch: text(
+			"El buscador propio de unicorn (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News) ya está\n"+
+				"activo y no necesita nada. Estos motores de pago se suman a él, uno por vez.",
+			"Unicorn's own search (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News) is always on and\n"+
+				"needs nothing. These paid engines are added to it, one at a time."),
+	}
+	titles := map[stage]string{
+		stageAnswer: text("API inteligentes (opcional)", "Smart APIs (optional)"),
+		stageSearch: text("Motores de búsqueda de pago (opcional)", "Paid search engines (optional)"),
+	}
+	for _, s := range []stage{stageAnswer, stageSearch} {
+		options := providersOf(s)
+		selected := opts.answers
+		if s == stageSearch {
+			selected = opts.search
+		}
+		if selected == nil {
+			// sin flag: lo que ya estaba configurado
+			selected = []provider{}
+			for _, p := range options {
+				if current[p.name] {
+					selected = append(selected, p)
+				}
+			}
+			if ask {
+				var labels []string
+				var marked []int
+				for i, p := range options {
+					labels = append(labels, p.label)
+					if slices.ContainsFunc(selected, func(q provider) bool { return q.name == p.name }) {
+						marked = append(marked, i)
+					}
+				}
+				choices, err := menu.explain(notes[s]).chooseMany(titles[s], labels, marked, false)
+				if err != nil {
+					return err
+				}
+				selected = selected[:0]
+				for _, i := range choices {
+					selected = append(selected, options[i])
+				}
+			}
+		}
+		for _, p := range selected {
+			c, ok, err := askKey(p, plan, current[p.name], menu, env, ask)
+			if err != nil {
+				return err
+			}
+			if ok {
+				plan.Providers = append(plan.Providers, c)
+			}
 		}
 	}
-	if !plan.Brave {
-		return nil
-	}
-	key := env.getenv(braveKeyID)
-	if ask {
-		if key, err = menu.explain(text(
-			"Se crea en api-dashboard.search.brave.com. Se guarda solo en el almacén seguro del sistema,\n"+
-				"nunca en archivos de configuración.",
-			"Create one at api-dashboard.search.brave.com. It is stored only in the system's secure store,\n"+
-				"never in config files.",
-		)).askSecret(text("API key de Brave", "Brave API key")); err != nil {
-			return err
-		}
-	}
-	if key == "" {
-		return usageError{fmt.Sprintf(text("Brave necesita una API key: define la variable de entorno %s", "Brave needs an API key: set the %s environment variable"), braveKeyID)}
-	}
-	plan.BraveKey = sensitive(key)
 	return nil
 }
 
-// chooseProfiles pregunta qué perfiles de Claude Code usar si hay más de uno,
-// todos marcados; con --yes se usan todos.
-func chooseProfiles(menu *terminal, profiles []string, ask bool) ([]string, error) {
+// askKey pide la clave de p. Enter conserva la que ya está guardada o reutiliza la de la otra
+// etapa de la misma cuenta (se copia bajo el id de p); sin ninguna, confirma omitirlo. Con --yes
+// la clave sale de la variable de entorno p.keyID (o se conserva la guardada).
+func askKey(p provider, plan *Plan, stored bool, menu *terminal, env environment, ask bool) (choice, bool, error) {
+	text := plan.Lang.text
+	var sibling *choice
+	for i := range plan.Providers {
+		if p.account != "" && plan.Providers[i].provider.account == p.account {
+			sibling = &plan.Providers[i]
+		}
+	}
+	fallback := func() (choice, bool) {
+		if stored {
+			return choice{provider: p}, true
+		}
+		if sibling != nil {
+			key := sibling.key
+			if key == "" {
+				key = sensitive(readKey(sibling.provider.keyID))
+			}
+			if key != "" {
+				return choice{provider: p, key: key}, true
+			}
+		}
+		return choice{}, false
+	}
+	if !ask {
+		if key := env.getenv(p.keyID); key != "" {
+			return choice{provider: p, key: sensitive(key)}, true, nil
+		}
+		if c, ok := fallback(); ok {
+			return c, true, nil
+		}
+		return choice{}, false, usageError{fmt.Sprintf(text(
+			"%s necesita su clave: define la variable de entorno %s",
+			"%s needs its key: set the %s environment variable"), p.label, p.keyID)}
+	}
+	label := fmt.Sprintf(text("Clave de %s", "%s key"), p.label)
+	switch {
+	case stored:
+		label += text(" (Enter conserva la actual)", " (Enter keeps the current one)")
+	case sibling != nil:
+		label += fmt.Sprintf(text(" (Enter reutiliza la de %s)", " (Enter reuses the %s one)"), sibling.provider.label)
+	}
+	for {
+		key, err := menu.explain(p.help(plan.Lang)).askSecret(label)
+		if err != nil {
+			return choice{}, false, err
+		}
+		if key != "" {
+			return choice{provider: p, key: sensitive(key)}, true, nil
+		}
+		if c, ok := fallback(); ok {
+			return c, true, nil
+		}
+		skip, err := menu.confirm(fmt.Sprintf(text("Sin clave no se activa %s. ¿Omitirlo?", "Without a key %s stays off. Skip it?"), p.label), true)
+		if err != nil {
+			return choice{}, false, err
+		}
+		if skip {
+			return choice{}, false, nil
+		}
+	}
+}
+
+// chooseProfiles pregunta qué perfiles usar si hay más de uno, todos marcados; con --yes se
+// usan todos.
+func chooseProfiles(menu *terminal, client string, profiles []string, ask bool) ([]string, error) {
 	if !ask || len(profiles) == 1 {
 		return profiles, nil
 	}
@@ -209,10 +224,10 @@ func chooseProfiles(menu *terminal, profiles []string, ask bool) ([]string, erro
 	for i := range profiles {
 		marked[i] = i
 	}
-	choices, err := menu.explain(menu.text(
-		"Hay varias carpetas de configuración de Claude Code; unicorn se instala en las marcadas.",
-		"There are several Claude Code config folders; unicorn is installed in the marked ones.",
-	)).chooseMany(menu.text("Perfiles de Claude Code", "Claude Code profiles"), profiles, marked, true)
+	choices, err := menu.explain(fmt.Sprintf(menu.text(
+		"Hay varias carpetas de configuración de %s; unicorn se instala en las marcadas.",
+		"There are several %s config folders; unicorn is installed in the marked ones.",
+	), client)).chooseMany(fmt.Sprintf(menu.text("Perfiles de %s", "%s profiles"), client), profiles, marked, true)
 	if err != nil {
 		return nil, err
 	}
@@ -229,8 +244,12 @@ func askClients(menu *terminal, defaults []Client) ([]Client, error) {
 		marked = append(marked, indexOfClient(client.Name))
 	}
 	choices, err := menu.explain(menu.text(
-		"Los agentes que van a usar unicorn. Vienen marcados los que se detectaron en esta carpeta.",
-		"The agents that will use unicorn. The ones found in this folder come marked.",
+		"Unicorn ayuda a tu agente de IA a gastar menos tokens: usa las herramientas de siempre\n"+
+			"(rg, grep, cat, curl, búsqueda web…) con unicorn delante y recibe solo lo relevante.\n"+
+			"Todos reciben la skill; los que lo permiten, también un hook (unicorn va delante solo).",
+		"Unicorn helps your AI agent spend fewer tokens: it runs the usual tools\n"+
+			"(rg, grep, cat, curl, web search…) with unicorn in front and gets only what matters.\n"+
+			"All get the skill; those that allow it also get a hook (unicorn goes in front on its own).",
 	)).chooseMany(menu.text("Elige los clientes", "Choose the clients"), clientNames(), marked, true)
 	if err != nil {
 		return nil, err
@@ -256,19 +275,4 @@ func confirmPlan(plan Plan, menu terminal, yes bool) error {
 		return installationCancelled(plan.Lang)
 	}
 	return nil
-}
-
-// resolveProject devuelve la ruta absoluta del proyecto (por defecto, el directorio actual).
-func resolveProject(project string) (string, error) {
-	if project == "" {
-		project = "."
-	}
-	abs, err := filepath.Abs(project)
-	if err != nil {
-		return "", err
-	}
-	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
-		return "", usageError{fmt.Sprintf("el proyecto %q no es una carpeta existente", abs)}
-	}
-	return abs, nil
 }

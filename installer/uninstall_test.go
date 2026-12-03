@@ -15,7 +15,7 @@ func withVars(env environment, vars map[string]string) environment {
 
 func touch(t *testing.T, path, content string) {
 	t.Helper()
-	mcpWrite(t, path, content)
+	writeText(t, path, content)
 }
 
 func TestClaudeProfilesUseConfigDirAndDetectedFolders(t *testing.T) {
@@ -46,9 +46,6 @@ func TestUserPathFollowsDocumentedVariables(t *testing.T) {
 	env = withVars(env, map[string]string{"CODEX_HOME": base, "GEMINI_CLI_HOME": base})
 
 	codex, gemini := clientNamed("Codex"), clientNamed("Gemini CLI")
-	if got := env.userPath(codex, ".codex/config.toml"); got != filepath.Join(base, "config.toml") {
-		t.Errorf("config de Codex: %s", got)
-	}
 	if got := env.userPath(codex, codex.UserSkills); got != filepath.Join(env.userHome, ".agents", "skills") {
 		t.Errorf("la skill de Codex no se mueve con CODEX_HOME: %s", got)
 	}
@@ -60,8 +57,11 @@ func TestUserPathFollowsDocumentedVariables(t *testing.T) {
 	}
 }
 
-// installedEnvironment instala la skill y el MCP de usuario de Claude Code (dos
-// perfiles) y de Codex (con CODEX_HOME), con entradas ajenas en los archivos.
+// otherHook es un hook ajeno que la instalación y la desinstalación deben conservar.
+const otherHook = `{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]}]}}` + "\n"
+
+// installedEnvironment instala Claude Code (dos perfiles), Codex (con CODEX_HOME) y Cursor,
+// con hooks ajenos en los archivos: 4 skills y 3 archivos de hooks.
 func installedEnvironment(t *testing.T) (environment, *fakePath, string) {
 	t.Helper()
 	env, paths := testEnvironment(t)
@@ -69,14 +69,16 @@ func installedEnvironment(t *testing.T) (environment, *fakePath, string) {
 	env = withVars(env, map[string]string{"CODEX_HOME": codexHome})
 
 	personal := filepath.Join(env.userHome, ".claude-personal")
-	touch(t, filepath.Join(personal, ".claude.json"), "{\"mcpServers\": {\"otro\": {\"command\": \"x\"}}}\n")
-	touch(t, filepath.Join(codexHome, "config.toml"), "[mcp_servers.otro]\ncommand = \"x\"\n")
-	touch(t, filepath.Join(personal, "skills", "otra", "SKILL.md"), "otra skill")
+	touch(t, filepath.Join(personal, ".claude.json"), "{}\n")
+	touch(t, filepath.Join(personal, "settings.json"), otherHook)
+	touch(t, filepath.Join(codexHome, "hooks.json"), otherHook)
+	touch(t, filepath.Join(env.userHome, ".cursor", "skills", "otra", "SKILL.md"), "otra skill")
 
 	plan := Plan{
-		Lang: spanish, Scope: scopeUser, Skill: true, MCP: true, Engine: engineNone, NoPath: true,
-		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex")},
+		Lang: spanish, NoPath: true,
+		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor")},
 		ClaudeProfiles: env.claudeProfiles(),
+		CodexProfiles:  env.codexProfiles(),
 	}
 	if err := install(plan, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
@@ -91,43 +93,45 @@ func TestInstallWritesEveryProfileAndRegistry(t *testing.T) {
 	env, _, codexHome := installedEnvironment(t)
 	personal := filepath.Join(env.userHome, ".claude-personal")
 
-	for _, file := range []string{
-		filepath.Join(env.userHome, ".claude", "skills", "unicorn", "SKILL.md"),
-		filepath.Join(personal, "skills", "unicorn", "SKILL.md"),
-		filepath.Join(env.userHome, ".agents", "skills", "unicorn", "SKILL.md"),
+	for _, root := range []string{
+		filepath.Join(env.userHome, ".cursor", "skills"),
+		filepath.Join(env.userHome, ".claude", "skills"),
+		filepath.Join(personal, "skills"),
+		filepath.Join(env.userHome, ".agents", "skills"),
 	} {
-		if !fileExists(file) {
-			t.Errorf("falta %s", file)
+		if !fileExists(filepath.Join(root, "unicorn", "SKILL.md")) {
+			t.Errorf("falta la skill en %s", root)
 		}
 	}
-	if !strings.Contains(mcpRead(t, filepath.Join(env.userHome, ".claude.json")), `"unicorn"`) {
-		t.Error("falta la entrada en ~/.claude.json")
+	for _, file := range []string{
+		filepath.Join(env.userHome, ".claude", "settings.json"),
+		filepath.Join(personal, "settings.json"),
+		filepath.Join(codexHome, "hooks.json"),
+	} {
+		got := readText(t, file)
+		if !strings.Contains(got, " hook pre-tool --agent ") || !strings.Contains(got, " hook session-start --agent ") {
+			t.Errorf("faltan los hooks en %s:\n%s", file, got)
+		}
 	}
-	if !strings.Contains(mcpRead(t, filepath.Join(personal, ".claude.json")), `"unicorn"`) {
-		t.Error("falta la entrada en el perfil personal")
-	}
-	if !strings.Contains(mcpRead(t, filepath.Join(codexHome, "config.toml")), "[mcp_servers.unicorn]") {
-		t.Error("falta la entrada en CODEX_HOME")
+	if got := readText(t, filepath.Join(personal, "settings.json")); !strings.Contains(got, `"command": "x"`) {
+		t.Errorf("se perdió el hook ajeno:\n%s", got)
 	}
 	entries, err := readRegistry(env.home)
-	if err != nil || len(entries) != 6 { // sin Brave, unicorn.toml (solo el idioma) no va al registro
+	if err != nil || len(entries) != 7 {
 		t.Fatalf("registro: %d entradas (%v)", len(entries), err)
 	}
 }
-
 func TestRegistryUpdatesWithoutDuplicatingAndDropsOrphans(t *testing.T) {
 	env, _ := testEnvironment(t)
 	file := filepath.Join(t.TempDir(), "skills", "unicorn", "SKILL.md")
 	touch(t, file, "skill")
-	plan := Plan{Scope: scopeUser}
-
 	for range 2 {
-		if err := recordInstallation(env, plan, "Claude Code", kindSkill, file); err != nil {
+		if err := recordInstallation(env, "Claude Code", kindSkill, file); err != nil {
 			t.Fatal(err)
 		}
 	}
 	entries, err := readRegistry(env.home)
-	if err != nil || len(entries) != 1 || entries[0].File != file || entries[0].Root != env.userHome {
+	if err != nil || len(entries) != 1 || entries[0].File != file {
 		t.Fatalf("registro inesperado: %+v (%v)", entries, err)
 	}
 
@@ -139,20 +143,22 @@ func TestRegistryUpdatesWithoutDuplicatingAndDropsOrphans(t *testing.T) {
 	}
 }
 
-func TestRegistryDropsMCPFileWithoutUnicorn(t *testing.T) {
+func TestRegistryDropsHookFileWithoutUnicorn(t *testing.T) {
 	env, _ := testEnvironment(t)
-	file := filepath.Join(t.TempDir(), ".mcp.json")
-	touch(t, file, `{"mcpServers": {"unicorn": {}}}`)
-	if err := recordInstallation(env, Plan{Scope: scopeProject, Project: "p"}, "Claude Code", kindMCP, file); err != nil {
+	file := filepath.Join(t.TempDir(), ".claude", "settings.json")
+	touch(t, file, `{"hooks": {"PreToolUse": [{"hooks": [{"command": "unicorn hook pre-tool --agent claude"}]}]}}`)
+	if err := recordInstallation(env, "Claude Code", kindHook, file); err != nil {
 		t.Fatal(err)
 	}
-	touch(t, file, `{"mcpServers": {"otro": {}}}`)
+	if entries, err := readRegistry(env.home); err != nil || len(entries) != 1 {
+		t.Fatalf("se esperaba la entrada: %+v (%v)", entries, err)
+	}
+	touch(t, file, otherHook)
 	if entries, err := readRegistry(env.home); err != nil || len(entries) != 0 {
 		t.Fatalf("se esperaba un registro vacío: %+v (%v)", entries, err)
 	}
 }
-
-func TestDetectFindsGlobalSkillAndMCPWithoutRegistry(t *testing.T) {
+func TestDetectFindsGlobalSkillAndHooksWithoutRegistry(t *testing.T) {
 	env, _, _ := installedEnvironment(t)
 	if err := os.Remove(registryPath(env.home)); err != nil {
 		t.Fatal(err)
@@ -161,9 +167,8 @@ func TestDetectFindsGlobalSkillAndMCPWithoutRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	global, project := found.counts()
-	if global != 6 || project != 0 || found.bin == "" {
-		t.Fatalf("detección inesperada: %d globales, %d en proyectos, bin=%q", global, project, found.bin)
+	if len(found.items) != 7 || found.bin == "" {
+		t.Fatalf("detección inesperada: %+v, bin=%q", found.items, found.bin)
 	}
 }
 
@@ -171,46 +176,43 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 	env, paths, codexHome := installedEnvironment(t)
 	personal := filepath.Join(env.userHome, ".claude-personal")
 
-	project := t.TempDir()
-	touch(t, filepath.Join(project, ".mcp.json"), "{\"mcpServers\": {\"otro\": {\"command\": \"x\"}}}\n")
-	touch(t, filepath.Join(project, ".unicorn", "index.db"), "índice")
-	plan := Plan{Lang: spanish, Scope: scopeProject, Project: project, MCP: true, Clients: []Client{clientNamed("Claude Code")}}
-	if err := install(plan, env, &recordingUI{}); err != nil {
+	if err := storeKey("UNICORN_KEY_GEMINI", "clave"); err != nil {
 		t.Fatal(err)
 	}
-
 	found, err := detect(env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if global, inProjects := found.counts(); global != 6 || inProjects != 1 {
-		t.Fatalf("detección inesperada: %d globales, %d en proyectos", global, inProjects)
+	if len(found.items) != 8 { // 4 skills, 3 hooks y la clave
+		t.Fatalf("detección inesperada: %+v", found.items)
 	}
 
 	if err := uninstall(env, &recordingUI{}, true); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, file := range []string{filepath.Join(project, ".mcp.json"), filepath.Join(personal, ".claude.json")} {
-		got := mcpRead(t, file)
-		if strings.Contains(got, "unicorn") || !strings.Contains(got, `"otro": {"command": "x"}`) {
+	for _, file := range []string{
+		filepath.Join(personal, "settings.json"),
+		filepath.Join(codexHome, "hooks.json"),
+	} {
+		got := readText(t, file)
+		if strings.Contains(got, "unicorn") || !strings.Contains(got, `"command": "x"`) || strings.Contains(got, "SessionStart") {
 			t.Errorf("%s quedó mal:\n%s", file, got)
 		}
 	}
-	if got := mcpRead(t, filepath.Join(codexHome, "config.toml")); strings.Contains(got, "unicorn") || !strings.Contains(got, "[mcp_servers.otro]\ncommand = \"x\"\n") {
-		t.Errorf("config.toml de Codex quedó mal:\n%s", got)
+	if got := readText(t, filepath.Join(env.userHome, ".claude", "settings.json")); strings.Contains(got, "unicorn") {
+		t.Errorf("~/.claude/settings.json conserva unicorn:\n%s", got)
 	}
-	if got := mcpRead(t, filepath.Join(env.userHome, ".claude.json")); strings.Contains(got, "unicorn") {
-		t.Errorf("~/.claude.json conserva unicorn:\n%s", got)
-	}
-	if !fileExists(filepath.Join(personal, "skills", "otra", "SKILL.md")) {
+	if !fileExists(filepath.Join(env.userHome, ".cursor", "skills", "otra", "SKILL.md")) {
 		t.Error("se borró otra skill")
 	}
+	if keyStored("UNICORN_KEY_GEMINI") {
+		t.Error("la clave debía borrarse del almacén")
+	}
 	for _, gone := range []string{
-		filepath.Join(personal, "skills", "unicorn"),
-		filepath.Join(env.userHome, ".claude", "skills", "unicorn"),
+		filepath.Join(env.userHome, ".cursor", "skills", "unicorn"),
 		filepath.Join(env.userHome, ".agents", "skills", "unicorn"),
-		filepath.Join(project, ".unicorn"),
+		filepath.Join(personal, "skills", "unicorn"),
 		env.home,
 	} {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
@@ -221,14 +223,13 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 		t.Errorf("el PATH conserva la entrada: %v", paths.dirs)
 	}
 }
-
 func TestUninstallAskedWithoutYesDefaultsToNo(t *testing.T) {
 	env, _, _ := installedEnvironment(t)
 	ui := &denyingUI{}
 	if err := uninstall(env, ui, false); err == nil {
 		t.Fatal("se esperaba que cancelara")
 	}
-	if !fileExists(filepath.Join(env.userHome, ".claude", "skills", "unicorn", "SKILL.md")) {
+	if !fileExists(filepath.Join(env.userHome, ".cursor", "skills", "unicorn", "SKILL.md")) {
 		t.Error("no debía borrar nada sin confirmación")
 	}
 	if ui.def {
@@ -244,24 +245,80 @@ type denyingUI struct {
 
 func (ui *denyingUI) Confirm(_ string, def bool) (bool, error) { ui.def = def; return false, nil }
 
-func TestScopeStepOffersUninstallOnlyWithDetections(t *testing.T) {
-	ask := func(env environment) string {
+// TestWizardOffersModifyOrUninstallOnlyWhenInstalled: con una instalación previa, el asistente
+// ofrece modificar o desinstalar y precarga los clientes del registro.
+func TestWizardOffersModifyOrUninstallOnlyWhenInstalled(t *testing.T) {
+	ask := func(env environment) (Plan, string) {
 		var out strings.Builder
-		menu, _ := newTerminal(strings.NewReader("1\n\n\n"), &out, spanish, true) // alcance y, con Enter, "no" a Brave y a AGENTS.md
-		opts := options{lang: spanish, project: t.TempDir(), skill: true, componentsSet: true, engine: engineNone, clients: []Client{clientNamed("Zed")}}
-		if _, err := buildPlan(opts, &menu, env); err != nil {
+		// modificar (si se pregunta), Enter en clientes y perfiles, y ninguna API
+		menu, _ := newTerminal(strings.NewReader("1\n\n\n\n\n\n"), &out, spanish, true)
+		plan, err := buildPlan(options{lang: spanish, answers: []provider{}, search: []provider{}}, &menu, env)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return out.String()
+		return plan, out.String()
 	}
 
 	empty, _ := testEnvironment(t)
-	if got := ask(empty); strings.Contains(got, "Desinstalar todo") {
-		t.Errorf("sin detecciones no debe ofrecerse:\n%s", got)
+	if plan, got := ask(empty); strings.Contains(got, "Desinstalar todo") || plan.Modify {
+		t.Errorf("sin instalación no debe ofrecerse:\n%s", got)
 	}
 	installed, _, _ := installedEnvironment(t)
-	if got := ask(installed); !strings.Contains(got, "Desinstalar todo (6 globales, 0 en proyectos)") {
+	plan, got := ask(installed)
+	if !strings.Contains(got, "Desinstalar todo") || !plan.Modify {
 		t.Errorf("falta la opción:\n%s", got)
+	}
+	if names := strings.Join(clientNamesOf(plan.Clients), ","); names != "Codex,Claude Code,Cursor" {
+		t.Errorf("clientes precargados: %s", names)
+	}
+}
+
+func clientNamesOf(list []Client) []string {
+	names := make([]string, len(list))
+	for i, client := range list {
+		names[i] = client.Name
+	}
+	return names
+}
+
+// TestModifyRemovesDeselectedClients: al reinstalar sin Cursor ni un perfil de Claude, se
+// quitan su skill y su hook y se conserva lo demás.
+func TestModifyRemovesDeselectedClients(t *testing.T) {
+	env, _, codexHome := installedEnvironment(t)
+	personal := filepath.Join(env.userHome, ".claude-personal")
+	plan := Plan{
+		Lang: spanish, NoPath: true, Modify: true,
+		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex")},
+		ClaudeProfiles: []string{filepath.Join(env.userHome, ".claude")},
+		CodexProfiles:  []string{codexHome},
+	}
+	if err := install(plan, env, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(filepath.Join(env.userHome, ".cursor", "skills", "unicorn", "SKILL.md")) ||
+		fileExists(filepath.Join(personal, "skills", "unicorn", "SKILL.md")) {
+		t.Error("debían quitarse las skills desmarcadas")
+	}
+	if got := readText(t, filepath.Join(personal, "settings.json")); strings.Contains(got, "unicorn") || !strings.Contains(got, `"command": "x"`) {
+		t.Errorf("el perfil desmarcado conserva unicorn o perdió lo ajeno:\n%s", got)
+	}
+	if !strings.Contains(readText(t, filepath.Join(codexHome, "hooks.json")), " hook pre-tool ") {
+		t.Error("Codex debía conservar el hook")
+	}
+}
+
+func TestCodexProfilesUseCodexHomeAndDetectedFolders(t *testing.T) {
+	env, _ := testEnvironment(t)
+	work := filepath.Join(env.userHome, ".codex-work")
+	touch(t, filepath.Join(work, "config.toml"), "")
+	touch(t, filepath.Join(env.userHome, ".codex-old", "notes.txt"), "") // sin config.toml: no es un perfil
+	got := env.codexProfiles()
+	if want := []string{filepath.Join(env.userHome, ".codex"), work}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("sin variable: %v", got)
+	}
+	home := t.TempDir()
+	if got := withVars(env, map[string]string{"CODEX_HOME": home}).codexProfiles(); got[0] != home || len(got) != 2 {
+		t.Errorf("con CODEX_HOME: %v", got)
 	}
 }
 
@@ -273,24 +330,6 @@ func TestUninstallFlagSkipsTheWizard(t *testing.T) {
 	}
 	if _, err := os.Stat(env.home); !os.IsNotExist(err) || len(paths.dirs) != 0 {
 		t.Errorf("no se desinstaló: %v, %v", err, paths.dirs)
-	}
-}
-
-func TestRemoveJSONPositions(t *testing.T) {
-	root := []string{"mcpServers"}
-	cases := []struct{ name, in, want string }{
-		{"único", "{\n  \"mcpServers\": {\n    \"unicorn\": {\"a\": 1}\n  }\n}\n", "{\n  \"mcpServers\": {}\n}\n"},
-		{"primero", "{\"mcpServers\": {\"unicorn\": {}, \"otro\": {}}}", "{\"mcpServers\": {\"otro\": {}}}"},
-		{"último", "{\"mcpServers\": {\"otro\": {},  \"unicorn\": {}}, \"x\": 1}", "{\"mcpServers\": {\"otro\": {}}, \"x\": 1}"},
-		{"medio", "{\n\t\"mcpServers\": {\n\t\t\"a\": 1,\n\t\t\"unicorn\": {},\n\t\t\"b\": 2\n\t}\n}", "{\n\t\"mcpServers\": {\n\t\t\"a\": 1,\n\t\t\"b\": 2\n\t}\n}"},
-		{"ausente", "{\"mcpServers\": {\"otro\": {}}}", "{\"mcpServers\": {\"otro\": {}}}"},
-		{"sin servidores", "{\"x\": 1}", "{\"x\": 1}"},
-	}
-	for _, tc := range cases {
-		got, err := removeJSON([]byte(tc.in), root)
-		if err != nil || string(got) != tc.want {
-			t.Errorf("%s: got %q (%v), want %q", tc.name, got, err, tc.want)
-		}
 	}
 }
 
@@ -314,7 +353,7 @@ func TestRCPathManagerRemove(t *testing.T) {
 	if _, changed, err := manager.Remove("/h/.unicorn/bin"); err != nil || !changed {
 		t.Fatalf("changed=%v, err=%v", changed, err)
 	}
-	if got := mcpRead(t, manager.rc); got != "alias a=b\n" {
+	if got := readText(t, manager.rc); got != "alias a=b\n" {
 		t.Errorf("el rc quedó %q", got)
 	}
 }

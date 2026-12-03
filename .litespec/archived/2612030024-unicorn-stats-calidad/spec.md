@@ -1,6 +1,6 @@
 # unicorn-stats-calidad
 
-**Estado:** implementado (2026-12-03). Sin cambio de versión (sigue **0.2.2**).
+**Estado:** done, archivado (2026-12-03). Sin cambio de versión (sigue **0.2.2**).
 
 Sigue a [unicorn-stats](../2612022130-unicorn-stats/spec.md) (implementado; paso 04 `unicorn admin stats`). Autorización: usuario, 2026-12-03 ("hagamos un lite spec para esto"). Implementación: usuario, 2026-12-03 ("Sí, implementá"). Commit: no (lo hace el usuario).
 

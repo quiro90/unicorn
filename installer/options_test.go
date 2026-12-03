@@ -10,15 +10,16 @@ import (
 
 func TestParseOptionsRejectsInvalidFlags(t *testing.T) {
 	cases := map[string][]string{
-		"idioma":       {"--lang", "fr"},
-		"alcance":      {"--scope", "global"},
-		"motor":        {"--engine", "gpt"},
-		"componente":   {"--components", "skill,otro"},
-		"cliente":      {"--clients", "Claude Code,Nadie"},
-		"proyecto":     {"--project", ""},
-		"rerank":       {"--engine", "potion", "--rerank"},
-		"flag":         {"--nope"},
-		"posicionales": {"sobra"},
+		"idioma":        {"--lang", "fr"},
+		"cliente":       {"--clients", "Claude Code,Nadie"},
+		"api":           {"--answers", "copilot"},
+		"etapa cruzada": {"--search", "gemini"},
+		"motor":         {"--engine", "potion"}, // ya no existe
+		"alcance":       {"--scope", "user"},    // ya no existe
+		"proyecto":      {"--project", "x"},     // ya no existe
+		"brave":         {"--brave"},            // ahora es --search brave
+		"flag":          {"--nope"},
+		"posicionales":  {"sobra"},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -33,16 +34,21 @@ func TestParseOptionsRejectsInvalidFlags(t *testing.T) {
 
 func TestParseOptionsAcceptsAllFlags(t *testing.T) {
 	opts, err := parseOptions([]string{
-		"--lang", "en", "--scope", "user", "--project", "x", "--clients", "claude code, Cursor",
-		"--components", "mcp", "--engine", "qwen", "--rerank", "--yes", "--plain",
+		"--lang", "en", "--clients", "claude code, Cursor", "--answers", "gemini, brave-answers",
+		"--search", "brave", "--no-path", "--yes", "--plain",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.lang != english || opts.scope != scopeUser || len(opts.clients) != 2 ||
-		opts.skill || !opts.mcp || !opts.componentsSet || opts.engine != engineQwen ||
-		!opts.rerank || !opts.yes || !opts.plain {
+	if opts.lang != english || len(opts.clients) != 2 || len(opts.search) != 1 ||
+		!opts.noPath || !opts.yes || !opts.plain {
 		t.Fatalf("opciones inesperadas: %+v", opts)
+	}
+	if opts.answers[0].name != "gemini" || opts.answers[1].name != "brave-answers" {
+		t.Errorf("las API respetan el orden dado: %+v", opts.answers)
+	}
+	if none, err := parseOptions([]string{"--answers", ""}); err != nil || none.answers == nil || len(none.answers) != 0 {
+		t.Errorf("--answers vacío es ninguna (no 'sin flag'): %+v (%v)", none.answers, err)
 	}
 }
 
@@ -54,8 +60,7 @@ func TestParseOptionsHelp(t *testing.T) {
 
 func TestYesUsesDefaults(t *testing.T) {
 	env, _ := testEnvironment(t)
-	project := t.TempDir()
-	opts, err := parseOptions([]string{"--yes", "--project", project})
+	opts, err := parseOptions([]string{"--yes"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,8 +69,7 @@ func TestYesUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Scope != scopeProject || plan.Project != project || !plan.Skill || !plan.MCP ||
-		plan.Engine != enginePotion || plan.Rerank {
+	if plan.Modify || len(plan.Providers) != 0 || len(plan.ClaudeProfiles) != 1 {
 		t.Fatalf("plan inesperado: %+v", plan)
 	}
 	if len(plan.Clients) != 1 || plan.Clients[0].Name != defaultClientName {
@@ -81,7 +85,8 @@ func TestDefaultClientsDetectsExistingFolders(t *testing.T) {
 		}
 	}
 	got := defaultClients(base)
-	if len(got) != 2 || got[0].Name != "Cursor" || got[1].Name != "Gemini CLI" {
-		t.Fatalf("clientes detectados inesperados: %+v", got)
+	// .gemini es la carpeta de Gemini CLI y de Antigravity (.gemini/config/skills)
+	if names := strings.Join(clientNamesOf(got), ","); names != "Cursor,Gemini CLI,Antigravity" {
+		t.Fatalf("clientes detectados inesperados: %s", names)
 	}
 }

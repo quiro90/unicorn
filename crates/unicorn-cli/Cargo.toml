@@ -4,23 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[features]
-default = ["web"]
-web = ["unicorn-core/web"]
-embeddings = ["unicorn-core/embeddings"]
-
 [[bin]]
 name = "unicorn"
 path = "src/main.rs"
 
 [dependencies]
-unicorn-core = { path = "../unicorn-core", default-features = false }
+unicorn-core = { path = "../unicorn-core" }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
-rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-io"] }
-tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
 # Ya están en el árbol (vía clap y otras): consola de Windows y tamaño de la terminal.
 anstyle-query = "1.1.5"
 
@@ -34,4 +27,4 @@ libc = "0.2"
 assert_cmd = "2.2.2"
 regex = "1.13.2"
 # Las pruebas de `web` hablan con servidores en 127.0.0.1.
-unicorn-core = { path = "../unicorn-core", default-features = false, features = ["test-loopback"] }
+unicorn-core = { path = "../unicorn-core", features = ["test-loopback"] }

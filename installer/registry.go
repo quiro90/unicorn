@@ -7,24 +7,19 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 )
 
 const (
 	kindSkill = "skill"
-	kindMCP   = "mcp"
-	// kindConfig es <home>/unicorn.toml; no es de ningún cliente.
-	kindConfig = "config"
-	// kindKey es una key del almacén seguro: File es su id (nunca su valor).
+	kindHook  = "hook"
+	// kindKey es una clave del almacén seguro: File es su id (nunca su valor).
 	kindKey = "key"
 )
 
-// installation es un archivo que el instalador escribió: la skill o la entrada
-// MCP de un cliente. File es la clave del registro.
+// installation es algo que el instalador dejó fuera de <home>: la skill o los hooks de un
+// cliente, o una clave del almacén. File es la clave del registro.
 type installation struct {
-	Scope       Scope     `json:"scope"`
-	Root        string    `json:"root"` // el proyecto, o el home del usuario
 	Client      string    `json:"client"`
 	Kind        string    `json:"kind"`
 	File        string    `json:"file"`
@@ -37,15 +32,12 @@ func registryPath(home string) string { return filepath.Join(home, "installation
 // key sigue en el almacén.
 func (entry installation) stillInstalled() bool {
 	switch entry.Kind {
-	case kindMCP:
-		spec, ok := mcpSpecs[entry.Client]
+	case kindHook:
+		spec, ok := hookSpecs[entry.Client]
 		data, err := os.ReadFile(entry.File)
-		return ok && err == nil && spec.contains(data)
+		return ok && err == nil && containsHooks(data, spec.root, spec)
 	case kindKey:
 		return keyStored(entry.File)
-	case kindAgents:
-		data, err := os.ReadFile(entry.File)
-		return err == nil && strings.Contains(string(data), agentsStart)
 	}
 	return fileExists(entry.File)
 }
@@ -69,11 +61,8 @@ func readRegistry(home string) ([]installation, error) {
 
 // recordInstallation agrega o actualiza (por File) la entrada del archivo que
 // el instalador acaba de escribir.
-func recordInstallation(env environment, plan Plan, client, kind, file string) error {
-	entry := installation{Scope: plan.Scope, Root: plan.Project, Client: client, Kind: kind, File: file, InstalledAt: time.Now().UTC()}
-	if plan.Scope == scopeUser || kind == kindConfig || kind == kindKey { // unicorn.toml y las keys son globales
-		entry.Scope, entry.Root = scopeUser, env.userHome
-	}
+func recordInstallation(env environment, client, kind, file string) error {
+	entry := installation{Client: client, Kind: kind, File: file, InstalledAt: time.Now().UTC()}
 	entries, err := readRegistry(env.home)
 	if err != nil {
 		return err
@@ -91,4 +80,24 @@ func recordInstallation(env environment, plan Plan, client, kind, file string) e
 		_, err := out.Write(append(data, '\n'))
 		return err
 	})
+}
+
+// installedBefore dice si ya hay una instalación de unicorn para este usuario.
+func installedBefore(env environment) bool {
+	return fileExists(filepath.Join(binDir(env.home), binaryName()))
+}
+
+// registeredClients son los clientes con algo instalado según el registro, en el orden de clients.
+func registeredClients(env environment) []Client {
+	entries, err := readRegistry(env.home)
+	if err != nil {
+		return nil
+	}
+	var out []Client
+	for _, client := range clients {
+		if slices.ContainsFunc(entries, func(entry installation) bool { return entry.Client == client.Name }) {
+			out = append(out, client)
+		}
+	}
+	return out
 }

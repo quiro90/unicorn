@@ -1,6 +1,6 @@
 # unicorn-stats
 
-**Estado:** implementado (2026-12-02), versión **0.2.2**; falta el benchmark comparativo del usuario (paso 05).
+**Estado:** done, archivado (2026-12-03). Versión **0.2.2**. Queda fuera el benchmark comparativo del usuario (pasos 00 y 05), que pasa al bench nuevo. Nota: lo que este spec dice del MCP (escritura después de responder, carpeta del servidor) quedó obsoleto en v0.3.0, cuando se quitó `unicorn mcp` ([unicorn-hooks](../2612031030-unicorn-hooks/spec.md)).
 
 Autorización: usuario, 2026-12-02 ("ahora sí apliquemos el spec"). El benchmark de referencia (paso 00) no se corrió antes; la línea de base es el commit `0968040`.
 

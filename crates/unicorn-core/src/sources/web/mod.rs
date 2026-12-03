@@ -4,14 +4,10 @@
 //! que arma las peticiones y otra que lee la respuesta como [`Hit`]. [`WebSource`] pone lo
 //! común: la URL base inyectable, el cliente con su [`Policy`], la salud en el [`Store`], la
 //! conversión a [`Candidate`] y el límite de candidatos.
-mod arxiv;
 mod brave;
-mod crates;
 mod ddg;
-mod github;
 mod hackernews;
-mod npm;
-mod pypi;
+mod perplexity;
 pub(crate) mod reader;
 mod stackoverflow;
 mod util;
@@ -32,23 +28,23 @@ use super::{
 use crate::config::WebConfig;
 use crate::{Candidate, Origin, Query};
 
-/// Todas las fuentes preseteadas, en el orden en que se registran.
-static SPECS: [&Spec; 10] = [
+/// Todas las fuentes preseteadas, en el orden en que se registran: las gratuitas (en
+/// paralelo) y las de pago, que se prueban de a una en este orden (ver [`PaidChain`]).
+static SPECS: [&Spec; 6] = [
     &wikipedia::SPEC,
     &stackoverflow::SPEC,
-    &github::SPEC,
     &hackernews::SPEC,
-    &arxiv::SPEC,
-    &crates::SPEC,
-    &npm::SPEC,
-    &pypi::SPEC,
     &ddg::SPEC,
     &brave::SPEC,
+    &perplexity::SPEC,
 ];
 
-/// Nombre y "para qué sirve" (en inglés, para la IA) de cada fuente preseteada.
-pub fn presets() -> impl Iterator<Item = (&'static str, &'static str)> {
-    SPECS.iter().map(|s| (s.name, s.purpose))
+/// Nombre de la cadena de motores de pago en el registro.
+pub const PAID: &str = "search-api";
+
+/// Nombres de las fuentes preseteadas.
+pub fn presets() -> impl Iterator<Item = &'static str> {
+    SPECS.iter().map(|s| s.name)
 }
 
 /// Datos de una consulta que necesitan los adaptadores.
@@ -119,15 +115,28 @@ impl Reply {
 /// Lee el cuerpo de una respuesta.
 pub(super) type Parser = fn(&str, &Ctx) -> Result<Reply>;
 
-/// Una petición y cómo leer su respuesta.
+/// Una petición (GET, o POST con un cuerpo JSON) y cómo leer su respuesta.
 pub(super) struct Request {
     pub url: String,
+    pub body: Option<String>,
     pub parse: Parser,
 }
 
 impl Request {
     pub fn new(url: String, parse: Parser) -> Self {
-        Self { url, parse }
+        Self {
+            url,
+            body: None,
+            parse,
+        }
+    }
+
+    pub fn post(url: String, body: String, parse: Parser) -> Self {
+        Self {
+            url,
+            body: Some(body),
+            parse,
+        }
     }
 }
 
@@ -135,6 +144,8 @@ impl Request {
 pub(super) struct Auth {
     /// Cabecera con la que viaja la key.
     pub header: &'static str,
+    /// Lo que va antes de la key en la cabecera (`Bearer `), o nada.
+    pub prefix: &'static str,
     /// Id de la key por defecto (`[web.keys]` de `unicorn.toml` lo cambia).
     pub key_id: &'static str,
 }
@@ -157,6 +168,10 @@ pub(super) struct Spec {
     pub missing_ok: bool,
     /// Key de API que pide la fuente; sin ella no se registra.
     pub auth: Option<Auth>,
+    /// API oficial: no se consulta `robots.txt` (es para rastreadores; la API tiene sus reglas).
+    pub api: bool,
+    /// De pago: entra en la cadena que se prueba de a una ([`PaidChain`]).
+    pub paid: bool,
     /// Peticiones de una consulta; ninguna si no hay nada que preguntar.
     pub requests: fn(&Ctx) -> Vec<Request>,
 }
@@ -189,6 +204,7 @@ impl WebSource {
         let mut policy = Policy::new(&config.limits);
         policy.min_interval = spec.interval;
         policy.max_parallel = spec.parallel;
+        policy.robots = !spec.api;
         Ok(Self {
             spec,
             base: spec.base.replace("{lang}", &language(&config.language)),
@@ -203,7 +219,8 @@ impl WebSource {
     /// solo en memoria: no entra en la URL, la caché, la salud ni los mensajes.
     pub fn with_key(mut self, key: &str) -> Self {
         if let Some(auth) = &self.spec.auth {
-            self.client = self.client.with_auth(auth.header, key);
+            let value = format!("{}{key}", auth.prefix);
+            self.client = self.client.with_auth(auth.header, &value);
         }
         self
     }
@@ -222,7 +239,11 @@ impl WebSource {
     fn hits(&self, ctx: &Ctx) -> Result<Vec<Hit>> {
         let mut hits = vec![];
         for request in (self.spec.requests)(ctx) {
-            let page = match self.client.get(&request.url) {
+            let page = match &request.body {
+                Some(body) => self.client.post_json(&request.url, body),
+                None => self.client.get(&request.url),
+            };
+            let page = match page {
                 Err(e) if self.spec.missing_ok && is_not_found(&e) => continue,
                 page => page?,
             };
@@ -284,9 +305,8 @@ impl Source for WebSource {
     }
 }
 
-/// Registra las fuentes web activas de `config` (o todas las preseteadas si no se
-/// configuró ninguna) salvo las que la salud del `store` dejó desactivadas. Una fuente que
-/// pide key solo se registra si `keys` (o el entorno) la tiene: sin ella ni aparece.
+/// Registra las fuentes web salvo las que la salud del `store` dejó desactivadas. Una fuente
+/// que pide key solo se registra si `keys` (o el entorno) la tiene: sin ella ni aparece.
 pub fn register(
     registry: &mut Registry,
     store: Arc<Store>,
@@ -294,11 +314,8 @@ pub fn register(
     keys: &dyn KeyStore,
 ) -> Result<()> {
     let client = Client::new(Arc::clone(&store));
-    let names: Vec<&str> = match &config.sources {
-        Some(names) => names.iter().map(String::as_str).collect(),
-        None => SPECS.iter().map(|s| s.name).collect(),
-    };
-    for name in names {
+    let mut paid = vec![];
+    for name in SPECS.iter().map(|s| s.name) {
         let mut source = WebSource::preset(name, &client, Arc::clone(&store), config)?;
         if let Some(auth) = &source.spec.auth {
             let id = config.keys.get(name).map_or(auth.key_id, String::as_str);
@@ -310,11 +327,53 @@ pub fn register(
         let health = store.health(name, &source.hash())?;
         if health.disabled {
             registry.disable(SourceKind::Web, name, &health.reason);
+        } else if source.spec.paid {
+            paid.push(source);
         } else {
             registry.register(source);
         }
     }
+    if !paid.is_empty() {
+        registry.register(PaidChain(paid));
+    }
     Ok(())
+}
+
+/// Los motores de pago configurados, de a uno y en orden: el primero que trae resultados
+/// corta la cadena; si falla o viene vacío, el siguiente. Así nunca se gastan dos a la vez.
+pub struct PaidChain(Vec<WebSource>);
+
+impl PaidChain {
+    /// Cadena con estos motores, en este orden.
+    pub fn new(sources: Vec<WebSource>) -> Self {
+        Self(sources)
+    }
+}
+
+impl Source for PaidChain {
+    fn name(&self) -> &str {
+        PAID
+    }
+
+    fn kind(&self) -> SourceKind {
+        SourceKind::Web
+    }
+
+    fn timeout(&self) -> Option<Duration> {
+        Some(self.0.iter().filter_map(|s| s.timeout()).sum())
+    }
+
+    fn search(&self, q: &Query) -> Result<Vec<Candidate>> {
+        let mut last = None;
+        for source in &self.0 {
+            match source.search(q) {
+                Ok(found) if !found.is_empty() => return Ok(found),
+                Ok(_) => {}
+                Err(e) => last = Some(e),
+            }
+        }
+        last.map_or(Ok(vec![]), Err)
+    }
 }
 
 /// Idioma primario de una etiqueta (`es-AR` → `es`); lo que no lo parece (`C`, `POSIX`)

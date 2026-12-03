@@ -58,72 +58,62 @@ func skillEnvironment(t *testing.T) environment {
 	return env
 }
 
-func clientNamed(name string) Client { return clients[indexOfClient(name)] }
-
-func TestInstallSkillsDeduplicatesSharedFolder(t *testing.T) {
+// TestInstallSkillsForEveryClient: todos los clientes reciben la skill, tengan hook o no; una
+// carpeta compartida se escribe una vez y Claude Code la recibe en cada perfil elegido.
+func TestInstallSkillsForEveryClient(t *testing.T) {
 	env := skillEnvironment(t)
-	project := t.TempDir()
+	personal := filepath.Join(env.userHome, ".claude-personal")
 	plan := Plan{
-		Scope: scopeProject, Project: project, Skill: true, Engine: engineNone,
-		Clients: []Client{clientNamed("Codex"), clientNamed("Antigravity"), clientNamed("Zed")},
+		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor"), clientNamed("Zed")},
+		ClaudeProfiles: []string{filepath.Join(env.userHome, ".claude"), personal},
 	}
 	ui := &recordingUI{}
-	if err := installSkills(plan, env, ui); err != nil {
+	files, err := installSkills(plan, env, ui)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ui.messages) != 1 {
-		t.Errorf("se esperaba una sola escritura en .agents/skills: %v", ui.messages)
+	want := []string{
+		filepath.Join(env.userHome, ".claude", "skills", "unicorn", "SKILL.md"),
+		filepath.Join(personal, "skills", "unicorn", "SKILL.md"),
+		filepath.Join(env.userHome, ".agents", "skills", "unicorn", "SKILL.md"),
+		filepath.Join(env.userHome, ".cursor", "skills", "unicorn", "SKILL.md"),
 	}
-	if !fileExists(filepath.Join(project, ".agents", "skills", "unicorn", "SKILL.md")) {
-		t.Error("falta .agents/skills/unicorn/SKILL.md")
+	if strings.Join(files, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("skills escritas:\n%s", strings.Join(files, "\n"))
+	}
+	for _, file := range want {
+		if readText(t, file) != testSkill {
+			t.Errorf("%s no es la skill", file)
+		}
+	}
+	if !ui.contains("Zed") {
+		t.Errorf("falta el aviso de Zed sin carpeta de usuario: %v", ui.messages)
 	}
 }
 
-func TestInstallSkillsPreservesOtherSkills(t *testing.T) {
+func TestInstallSkillsKeepsOtherSkills(t *testing.T) {
 	env := skillEnvironment(t)
-	project := t.TempDir()
-	other := filepath.Join(project, ".claude", "skills", "other", "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(other, []byte("otra skill"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	plan := Plan{Scope: scopeProject, Project: project, Skill: true, Engine: engineQwen, Clients: []Client{clientNamed("Claude Code")}}
-	for range 2 { // la reinstalación reemplaza SKILL.md
-		if err := installSkills(plan, env, &recordingUI{}); err != nil {
+	other := filepath.Join(env.userHome, ".cursor", "skills", "other", "SKILL.md")
+	writeText(t, other, "otra")
+	plan := Plan{Clients: []Client{clientNamed("Cursor")}}
+	for range 2 {
+		if _, err := installSkills(plan, env, &recordingUI{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if data, err := os.ReadFile(other); err != nil || string(data) != "otra skill" {
-		t.Errorf("la otra skill cambió: %q, %v", data, err)
+	if readText(t, other) != "otra" {
+		t.Error("se tocó otra skill")
 	}
 }
 
-func TestInstallSkillsUserScope(t *testing.T) {
-	env := skillEnvironment(t)
-	plan := Plan{Scope: scopeUser, Skill: true, Engine: engineNone, Clients: []Client{clientNamed("Claude Code"), clientNamed("Zed")}}
-	plan.ClaudeProfiles = env.claudeProfiles()
-	ui := &recordingUI{}
-	if err := installSkills(plan, env, ui); err != nil {
-		t.Fatal(err)
+// skillBody es la skill sin su frontmatter (`---` … `---`).
+func skillBody(skill string) string {
+	rest, ok := strings.CutPrefix(skill, "---")
+	if !ok {
+		return skill
 	}
-	if !fileExists(filepath.Join(env.userHome, ".claude", "skills", "unicorn", "SKILL.md")) {
-		t.Error("falta la skill de usuario de Claude Code")
+	if _, body, ok := strings.Cut(rest, "\n---"); ok {
+		return strings.TrimLeft(strings.TrimPrefix(body, "-"), "\r\n")
 	}
-	if !ui.contains("Zed") {
-		t.Errorf("se esperaba un aviso por Zed: %v", ui.messages)
-	}
-}
-
-func TestInstallSkillsDisabled(t *testing.T) {
-	env := skillEnvironment(t)
-	project := t.TempDir()
-	plan := Plan{Scope: scopeProject, Project: project, Engine: engineNone, Clients: []Client{clientNamed("Claude Code")}}
-	if err := installSkills(plan, env, &recordingUI{}); err != nil {
-		t.Fatal(err)
-	}
-	if fileExists(filepath.Join(project, ".claude", "skills", "unicorn", "SKILL.md")) {
-		t.Error("no debería instalar la skill con Skill desactivado")
-	}
+	return skill
 }

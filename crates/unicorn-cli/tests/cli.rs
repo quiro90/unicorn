@@ -1,6 +1,5 @@
-//! El binario de punta a punta: la superficie de herramientas por terminal y el servidor MCP
-//! por stdio, sobre el fixture.
-use std::io::{BufRead, BufReader, Write};
+//! El binario de punta a punta sobre el fixture: la superficie de herramientas, `stats` y `hook`.
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -52,83 +51,7 @@ fn help_shows_the_surface_and_admin() {
     let out = unicorn(&["--help"]);
     assert!(out.contains("unicorn <command> ... [--words"), "{out}");
     assert!(out.contains("admin"), "{out}");
-}
-
-/// Un mensaje JSON-RPC por línea, como en el transporte stdio de MCP.
-fn send(stdin: &mut impl Write, message: Value) {
-    writeln!(stdin, "{message}").unwrap();
-    stdin.flush().unwrap();
-}
-
-fn receive(stdout: &mut impl BufRead, id: u64) -> Value {
-    let mut line = String::new();
-    loop {
-        line.clear();
-        assert!(
-            stdout.read_line(&mut line).unwrap() > 0,
-            "el servidor cerró"
-        );
-        let message: Value = serde_json::from_str(&line).unwrap();
-        if message["id"] == json!(id) {
-            return message;
-        }
-    }
-}
-
-#[test]
-fn the_mcp_server_has_one_tool_described_by_the_skill() {
-    let mut child = Command::new(cargo_bin("unicorn"))
-        .arg("mcp")
-        .current_dir(fixture())
-        .env(
-            "UNICORN_HOME",
-            std::env::temp_dir().join("unicorn-cli-test-home"),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    send(
-        &mut stdin,
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": {"name": "test", "version": "0"}}}),
-    );
-    receive(&mut stdout, 1);
-    send(
-        &mut stdin,
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-    );
-
-    send(
-        &mut stdin,
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-    );
-    let tools = receive(&mut stdout, 2)["result"]["tools"].clone();
-    assert_eq!(tools.as_array().map(Vec::len), Some(1), "{tools}");
-    assert_eq!(tools[0]["name"], "unicorn");
-    let description = tools[0]["description"].as_str().unwrap();
-    assert!(
-        description.starts_with("Put `unicorn` in front of the usual tools"),
-        "{description}"
-    );
-
-    send(
-        &mut stdin,
-        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-            "name": "unicorn",
-            "arguments": {"command": "unicorn rg -n -i opacity --words \"set layer opacity\""}}}),
-    );
-    let result = receive(&mut stdout, 3)["result"].clone();
-    let text = result["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("Layer::set_opacity"), "{text}");
-
-    drop(stdin);
-    let _ = child.wait();
+    assert!(out.contains("stats"), "{out}");
 }
 
 /// Corre `unicorn` sobre el fixture con su propia carpeta de usuario, en español.
@@ -218,4 +141,74 @@ fn admin_stats_shows_resets_and_lists_projects() {
         home.run(&["admin", "stats"])
             .starts_with("Sin estadísticas todavía")
     );
+}
+
+#[test]
+fn stats_is_the_read_only_shortcut() {
+    let home = Home::new("stats-short");
+    home.two_queries();
+    // sin argumentos (o con --all): todos los proyectos, como `admin stats --all`
+    for args in [
+        &["stats"][..],
+        &["stats", "--all"],
+        &["stats", ".", "--all"],
+    ] {
+        let out = home.run(args);
+        assert!(out.contains("todos los proyectos (1)"), "{args:?}: {out}");
+    }
+    // con ruta: ese proyecto
+    let project = home.run(&["stats", "."]);
+    assert!(project.contains("Consultas\n2 en 1 búsquedas"), "{project}");
+    assert!(!project.contains("todos los proyectos"), "{project}");
+    // no borra: --reset es solo de `admin stats`
+    let reset = Command::new(cargo_bin("unicorn"))
+        .args(["stats", "--reset"])
+        .current_dir(fixture())
+        .env("UNICORN_HOME", &home.0)
+        .output()
+        .unwrap();
+    assert_eq!(reset.status.code(), Some(2));
+    assert!(home.run(&["stats"]).contains("todos los proyectos (1)"));
+}
+
+/// `unicorn hook` por stdin, como lo llama el agente: siempre sale con 0.
+fn hook(args: &[&str], input: &str) -> String {
+    let mut child = Command::new(cargo_bin("unicorn"))
+        .arg("hook")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn the_hook_rewrites_reads_and_never_fails() {
+    let input = json!({"tool_name": "Bash", "tool_input": {"command": "rg -n opacity src"}});
+    let out: Value = serde_json::from_str(&hook(
+        &["pre-tool", "--agent", "claude"],
+        &input.to_string(),
+    ))
+    .unwrap();
+    let command = out["hookSpecificOutput"]["updatedInput"]["command"]
+        .as_str()
+        .unwrap();
+    assert!(command.ends_with(" rg -n opacity src"), "{command}");
+    // nada que hacer, o algo raro: sin salida y código 0
+    let other = json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"}});
+    assert_eq!(
+        hook(&["pre-tool", "--agent", "claude"], &other.to_string()),
+        ""
+    );
+    assert_eq!(hook(&["pre-tool", "--agent", "claude"], "no json"), "");
+    assert_eq!(hook(&["--bad"], ""), "");
 }

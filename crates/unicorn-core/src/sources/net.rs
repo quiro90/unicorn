@@ -126,6 +126,9 @@ pub struct Policy {
     pub retries: u32,
     /// Vigencia de la caché; cero la desactiva.
     pub cache_ttl: Duration,
+    /// Consultar `robots.txt` antes de pedir. Las API oficiales (Wikipedia, Stack Exchange,
+    /// Brave…) tienen sus propias reglas de uso y no lo piden: `robots.txt` es para rastreadores.
+    pub robots: bool,
 }
 
 impl Policy {
@@ -141,6 +144,7 @@ impl Policy {
             max_wait: Duration::from_secs(30),
             retries: 2,
             cache_ttl: Duration::from_secs(3600),
+            robots: true,
         }
     }
 }
@@ -336,10 +340,25 @@ impl SourceClient {
     /// GET de `url`: caché, `robots.txt`, limitador y backoff. Los fallos de red son
     /// [`NetError`] (recuperables con `downcast_ref`).
     pub fn get(&self, url: &str) -> Result<Page> {
+        self.fetch(url, None)
+    }
+
+    /// POST de `url` con un cuerpo JSON: caché (por URL y cuerpo), limitador y backoff, sin
+    /// seguir redirects. El cuerpo no debe llevar secretos (va a la clave de la caché): la
+    /// autenticación viaja en la cabecera de [`with_auth`](Self::with_auth).
+    pub fn post_json(&self, url: &str, body: &str) -> Result<Page> {
+        self.fetch(url, Some(body))
+    }
+
+    fn fetch(&self, url: &str, body: Option<&str>) -> Result<Page> {
         let shared = &self.client.0;
         let caching = !self.policy.cache_ttl.is_zero();
+        let key = match body {
+            Some(b) => format!("{url}#{:032x}", xxhash_rust::xxh3::xxh3_128(b.as_bytes())),
+            None => url.to_owned(),
+        };
         // la caché es una ayuda: si no se puede leer o escribir (solo lectura, sandbox) se sigue sin ella
-        if caching && let Some(hit) = shared.store.cache_get(&self.name, url).ok().flatten() {
+        if caching && let Some(hit) = shared.store.cache_get(&self.name, &key).ok().flatten() {
             crate::stats::note_cache(1, 0);
             return Ok(Page {
                 body: hit.body,
@@ -348,9 +367,12 @@ impl SourceClient {
                 content_type: hit.content_type,
             });
         }
-        self.ensure_allowed(&parse_url(url)?)?;
+        let uri = parse_url(url)?;
+        if self.policy.robots {
+            self.ensure_allowed(&uri)?;
+        }
 
-        let page = self.request(url, self.policy.max_bytes)?;
+        let page = self.request(url, body, self.policy.max_bytes)?;
         if caching {
             crate::stats::note_cache(0, 1);
             let value = Cached {
@@ -360,7 +382,7 @@ impl SourceClient {
             };
             let _ = shared
                 .store
-                .cache_put(&self.name, url, &value, self.policy.cache_ttl);
+                .cache_put(&self.name, &key, &value, self.policy.cache_ttl);
         }
         Ok(page)
     }
@@ -408,7 +430,7 @@ impl SourceClient {
     /// comprobar (red o 5xx), la descarga se rechaza.
     fn fetch_robots(&self, origin: &str) -> Result<String> {
         let url = format!("{origin}/robots.txt");
-        match self.send(&url, ROBOTS_MAX_BYTES, false) {
+        match self.send(&url, None, ROBOTS_MAX_BYTES, false) {
             Ok(raw) if raw.status < 300 => Ok(raw.page.text()),
             Ok(raw) if raw.status < 500 => Ok(String::new()),
             Ok(raw) => Err(NetError::Other(format!(
@@ -423,10 +445,10 @@ impl SourceClient {
     }
 
     /// Una petición bajo el limitador, con reintentos y espera en 429/503.
-    fn request(&self, url: &str, max_bytes: usize) -> Result<Page> {
+    fn request(&self, url: &str, body: Option<&str>, max_bytes: usize) -> Result<Page> {
         let mut backoff = self.policy.backoff;
         for attempt in 0..=self.policy.retries {
-            let raw = self.send(url, max_bytes, true)?;
+            let raw = self.send(url, body, max_bytes, true)?;
             match raw.status {
                 code if RETRY_STATUS.contains(&code) => {
                     let wait = raw.retry_after.unwrap_or(backoff);
@@ -446,14 +468,24 @@ impl SourceClient {
     /// Una petición, siguiendo a mano los redirects (cada salto se verifica de nuevo) y sin
     /// interpretar el estado final. `page` es una página pedida: respeta `robots.txt` y lleva
     /// la autenticación solo en la primera petición; el propio `robots.txt` no es una página.
-    fn send(&self, url: &str, max_bytes: usize, page: bool) -> Result<Raw, NetError> {
+    fn send(
+        &self,
+        url: &str,
+        body: Option<&str>,
+        max_bytes: usize,
+        page: bool,
+    ) -> Result<Raw, NetError> {
         let mut uri = parse_url(url)?;
         for hop in 0..=MAX_REDIRECTS {
             let auth = self.auth.as_ref().filter(|_| page && hop == 0);
-            let response = self.call(&uri, auth)?;
+            let response = self.call(&uri, auth, body)?;
             let status = response.status().as_u16();
             if !REDIRECT_STATUS.contains(&status) {
                 return Ok(read_raw(response, max_bytes)?);
+            }
+            // un POST no se repite en otro destino
+            if body.is_some() {
+                return Err(NetError::Status(status));
             }
             let location = response
                 .headers()
@@ -463,7 +495,7 @@ impl SourceClient {
             uri = guard::join(&uri, location)?;
             // el destino puede ser de otro origen: se respeta su `robots.txt` (el de la
             // URL inicial ya se comprobó) salvo al bajar el propio `robots.txt`
-            if page {
+            if page && self.policy.robots {
                 self.ensure_allowed(&uri)
                     .map_err(|e| match e.downcast::<NetError>() {
                         Ok(net) => net,
@@ -476,25 +508,47 @@ impl SourceClient {
         )))
     }
 
-    /// Un GET bajo el limitador. El esquema y las credenciales se validan en cada salto; la
-    /// dirección, al resolver el host.
+    /// Un GET (o un POST con `body`) bajo el limitador. El esquema y las credenciales se
+    /// validan en cada salto; la dirección, al resolver el host.
     fn call(
         &self,
         uri: &Uri,
         auth: Option<&(&'static str, String)>,
+        body: Option<&str>,
     ) -> Result<ureq::http::Response<ureq::Body>, NetError> {
         guard::check_url(uri)?;
         let _permit = self.limiter.acquire();
-        let mut request = self.client.0.agent.get(uri);
-        if let Some((name, value)) = auth {
-            request = request.header(*name, value.as_str());
-        }
-        Ok(request
-            .config()
-            .timeout_connect(Some(self.policy.connect_timeout))
-            .timeout_global(Some(self.policy.read_timeout))
-            .build()
-            .call()?)
+        let agent = &self.client.0.agent;
+        let (connect, global) = (
+            Some(self.policy.connect_timeout),
+            Some(self.policy.read_timeout),
+        );
+        Ok(match body {
+            None => {
+                let mut request = agent.get(uri);
+                if let Some((name, value)) = auth {
+                    request = request.header(*name, value.as_str());
+                }
+                request
+                    .config()
+                    .timeout_connect(connect)
+                    .timeout_global(global)
+                    .build()
+                    .call()?
+            }
+            Some(body) => {
+                let mut request = agent.post(uri).header("content-type", "application/json");
+                if let Some((name, value)) = auth {
+                    request = request.header(*name, value.as_str());
+                }
+                request
+                    .config()
+                    .timeout_connect(connect)
+                    .timeout_global(global)
+                    .build()
+                    .send(body)?
+            }
+        })
     }
 }
 

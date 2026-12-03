@@ -10,8 +10,6 @@ pub mod expand;
 pub mod files;
 pub mod fuse;
 pub mod index;
-#[cfg(feature = "embeddings")]
-mod inference;
 pub mod mmr;
 pub mod model;
 pub mod neural;

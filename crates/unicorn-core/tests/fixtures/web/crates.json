@@ -1,1 +1,0 @@
-{"crates":[{"id":"serde","name":"serde","max_version":"1.0.219","description":"A generic serialization/deserialization framework","downloads":900000000},{"id":"serde_json","name":"serde_json","max_version":"1.0.140","description":null,"downloads":700000000}],"meta":{"total":2}}

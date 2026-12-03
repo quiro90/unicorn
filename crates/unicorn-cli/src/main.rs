@@ -1,5 +1,5 @@
 mod admin;
-mod mcp;
+mod hook;
 mod stats_view;
 
 use std::io::Write;
@@ -17,7 +17,7 @@ const USAGE: &str =
 Commands: rg, grep, find, ls, cat, head, tail, sed, Select-String, Get-ChildItem, Get-Content,
 web, curl, Invoke-WebRequest (see the skill for details).";
 
-// Mantenimiento y servidor MCP; los comandos conocidos no pasan por clap.
+// Estadísticas y mantenimiento; `hook` y los comandos conocidos no pasan por clap.
 #[derive(Parser)]
 #[command(name = "unicorn", version, before_help = USAGE)]
 struct Cli {
@@ -27,31 +27,36 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Mantenimiento: índice, estado y evaluación.
+    /// Estadísticas de uso: todos los proyectos, o el de la ruta dada.
+    Stats(stats_view::ViewArgs),
+    /// Mantenimiento: índice, estado, evaluación y estadísticas (con borrado).
     Admin(admin::AdminArgs),
-    /// Servidor MCP por stdio, con una sola herramienta `unicorn`.
-    Mcp,
 }
 
-/// `admin` y `mcp` (y la ayuda o la versión) los maneja clap; el resto es un comando conocido.
+/// `stats` y `admin` (y la ayuda o la versión) los maneja clap; el resto es un comando conocido.
 fn is_own(first: Option<&str>) -> bool {
     matches!(
         first,
-        None | Some("admin" | "mcp" | "help" | "-h" | "--help" | "-V" | "--version")
+        None | Some("stats" | "admin" | "help" | "-h" | "--help" | "-V" | "--version")
     )
 }
 
 fn run_own() -> Result<()> {
     let cli = Cli::parse(); // errores de uso: clap sale con código 2
     match cli.command {
+        Command::Stats(s) => print!("{}", stats_view::view(s)?),
         Command::Admin(a) => print!("{}", admin::run(a)?),
-        Command::Mcp => mcp::serve()?,
     }
     Ok(())
 }
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // lo llama el agente: sin clap (un error de uso saldría con 2, que bloquea la herramienta)
+    if argv.first().is_some_and(|a| a == "hook") {
+        hook::main(&argv[1..]);
+        return ExitCode::SUCCESS;
+    }
     let result = if is_own(argv.first().map(String::as_str)) {
         run_own()
     } else {

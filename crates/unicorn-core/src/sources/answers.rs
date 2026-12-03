@@ -1,0 +1,471 @@
+//! API inteligentes: una respuesta corta con citas para `unicorn web "pregunta"`.
+//!
+//! Solo las que el usuario configuró (con su key en el almacén seguro), de a una y en orden:
+//! Brave Answers → Gemini → Perplexity → OpenAI → Grok. La primera con texto corta la cadena;
+//! un error, un tiempo agotado o una respuesta vacía pasa a la siguiente. Formatos confirmados
+//! en la documentación oficial (paso 00 de `unicorn-web`). Unicorn no corre ningún LLM: son
+//! servicios de terceros que el usuario eligió.
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+
+use super::{Client, KeyStore, Policy, SourceClient, Store, resolve_key};
+use crate::config::WebConfig;
+use crate::tokens::chars_for;
+
+/// Tiempo máximo de una respuesta: buscan y redactan, tardan más que una búsqueda.
+const TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Una API inteligente.
+pub struct Provider {
+    /// Nombre en `[web.keys]` y `[web.models]`.
+    pub name: &'static str,
+    /// Id de la key por defecto en el almacén seguro.
+    pub key_id: &'static str,
+    base: &'static str,
+    /// Modelo por defecto; `None` = el que elija el servicio.
+    model: Option<&'static str>,
+    /// Cabecera y prefijo de la key.
+    header: &'static str,
+    prefix: &'static str,
+    /// Ruta y cuerpo del pedido.
+    request: fn(&str, Option<&str>, usize) -> (String, Value),
+    /// Texto y citas de la respuesta.
+    parse: fn(&str) -> Result<Answer>,
+}
+
+/// Las API inteligentes, en el orden en que se prueban.
+pub static PROVIDERS: [Provider; 5] = [
+    Provider {
+        name: "brave-answers",
+        key_id: "UNICORN_KEY_BRAVE_ANSWERS",
+        base: "https://api.search.brave.com",
+        model: Some("brave"),
+        header: "x-subscription-token",
+        prefix: "",
+        request: brave_request,
+        parse: brave_parse,
+    },
+    Provider {
+        name: "gemini",
+        key_id: "UNICORN_KEY_GEMINI",
+        base: "https://generativelanguage.googleapis.com",
+        model: Some("gemini-3.5-flash-lite"),
+        header: "x-goog-api-key",
+        prefix: "",
+        request: gemini_request,
+        parse: gemini_parse,
+    },
+    Provider {
+        name: "perplexity",
+        key_id: "UNICORN_KEY_PERPLEXITY",
+        base: "https://api.perplexity.ai",
+        model: None,
+        header: "Authorization",
+        prefix: "Bearer ",
+        request: perplexity_request,
+        parse: responses_parse,
+    },
+    Provider {
+        name: "openai",
+        key_id: "UNICORN_KEY_OPENAI",
+        base: "https://api.openai.com",
+        model: Some("gpt-6.2-astra"),
+        header: "Authorization",
+        prefix: "Bearer ",
+        request: openai_request,
+        parse: responses_parse,
+    },
+    Provider {
+        name: "grok",
+        key_id: "UNICORN_KEY_GROK",
+        base: "https://api.x.ai",
+        model: Some("grok-4.7"),
+        header: "Authorization",
+        prefix: "Bearer ",
+        request: grok_request,
+        parse: responses_parse,
+    },
+];
+
+/// Respuesta de una API: texto y citas `(título, URL)`, sin repetir URLs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// Quién respondió.
+    pub provider: String,
+    pub text: String,
+    pub citations: Vec<(String, String)>,
+}
+
+impl Answer {
+    fn cite(&mut self, title: &str, url: &str) {
+        if !url.is_empty() && !self.citations.iter().any(|(_, u)| u == url) {
+            self.citations
+                .push((title.trim().to_owned(), url.to_owned()));
+        }
+    }
+}
+
+/// Instrucción para la API: corta, concreta y en el idioma de la pregunta.
+fn prompt(question: &str, max_tokens: usize) -> String {
+    let words = max_tokens * 3 / 4;
+    format!(
+        "Answer briefly and concretely (at most {words} words), in the language of the \
+         question, with the key facts and their sources. Question: {question}"
+    )
+}
+
+fn brave_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
+    // un solo mensaje de usuario (con system o historia responde 422); las citas solo llegan
+    // en streaming
+    let body = json!({
+        "model": model.unwrap_or_default(),
+        "messages": [{"role": "user", "content": prompt(q, max)}],
+        "stream": true,
+        "enable_citations": true,
+    });
+    ("/res/v1/chat/completions".into(), body)
+}
+
+/// SSE: líneas `data: {json}` con `choices[0].delta.content`; las citas vienen como
+/// `<citation>{json}</citation>` dentro del texto y el uso como `<usage>…</usage>`.
+fn brave_parse(body: &str) -> Result<Answer> {
+    let mut raw = String::new();
+    for line in body.lines() {
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            continue;
+        };
+        if data == "[DONE]" {
+            break;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(data)
+            && let Some(piece) = v["choices"][0]["delta"]["content"].as_str()
+        {
+            raw.push_str(piece);
+        }
+    }
+    let mut answer = Answer::default();
+    let mut text = String::new();
+    let mut rest = raw.as_str();
+    while let Some(start) = rest.find('<') {
+        text.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let tag = ["citation", "usage", "progress", "enum_item", "entity"]
+            .into_iter()
+            .find(|t| tail.starts_with(&format!("<{t}>")));
+        let Some(tag) = tag else {
+            text.push('<');
+            rest = &tail[1..];
+            continue;
+        };
+        let close = format!("</{tag}>");
+        let Some(end) = tail.find(&close) else {
+            rest = "";
+            break;
+        };
+        let inner = &tail[tag.len() + 2..end];
+        if tag == "citation"
+            && let Ok(c) = serde_json::from_str::<Value>(inner)
+        {
+            let url = c["url"].as_str().unwrap_or_default();
+            answer.cite("", url);
+            if let Some(n) = answer.citations.iter().position(|(_, u)| u == url) {
+                text.push_str(&format!("[{}]", n + 1));
+            }
+        }
+        rest = &tail[end + close.len()..];
+    }
+    text.push_str(rest);
+    answer.text = text;
+    Ok(answer)
+}
+
+fn gemini_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
+    let model = model.unwrap_or_default();
+    let body = json!({
+        "contents": [{"parts": [{"text": prompt(q, max)}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"maxOutputTokens": max},
+    });
+    (format!("/v1beta/models/{model}:generateContent"), body)
+}
+
+fn gemini_parse(body: &str) -> Result<Answer> {
+    let v: Value = serde_json::from_str(body)?;
+    let candidate = &v["candidates"][0];
+    let mut answer = Answer::default();
+    for part in candidate["content"]["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        answer
+            .text
+            .push_str(part["text"].as_str().unwrap_or_default());
+    }
+    for chunk in candidate["groundingMetadata"]["groundingChunks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let web = &chunk["web"];
+        answer.cite(
+            web["title"].as_str().unwrap_or_default(),
+            web["uri"].as_str().unwrap_or_default(),
+        );
+    }
+    Ok(answer)
+}
+
+fn perplexity_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
+    let mut body = json!({"input": prompt(q, max), "effort": "low"});
+    if let Some(model) = model {
+        body["model"] = json!(model);
+    }
+    ("/v1/responses".into(), body)
+}
+
+fn openai_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
+    let body = json!({
+        "model": model.unwrap_or_default(),
+        "tools": [{"type": "web_search"}],
+        "input": prompt(q, max),
+        "max_output_tokens": max,
+    });
+    ("/v1/responses".into(), body)
+}
+
+fn grok_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
+    let body = json!({
+        "model": model.unwrap_or_default(),
+        "input": [{"role": "user", "content": prompt(q, max)}],
+        "tools": [{"type": "web_search"}],
+        "include": ["no_inline_citations"],
+    });
+    ("/v1/responses".into(), body)
+}
+
+/// Formato "Responses" (OpenAI, Grok, Perplexity): ítems `message` con `content[]` de tipo
+/// `output_text` y anotaciones `url_citation`; Perplexity agrega un ítem `search_results` y
+/// marca las citas como `[web:n]`; Grok, una lista `citations` de URLs.
+fn responses_parse(body: &str) -> Result<Answer> {
+    let v: Value = serde_json::from_str(body)?;
+    let mut answer = Answer::default();
+    for item in v["output"].as_array().into_iter().flatten() {
+        match item["type"].as_str() {
+            Some("message") => {
+                for c in item["content"].as_array().into_iter().flatten() {
+                    if c["type"] == "output_text" {
+                        answer.text.push_str(c["text"].as_str().unwrap_or_default());
+                        for a in c["annotations"].as_array().into_iter().flatten() {
+                            if a["type"] == "url_citation" {
+                                answer.cite(
+                                    a["title"].as_str().unwrap_or_default(),
+                                    a["url"].as_str().unwrap_or_default(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Some("search_results") => {
+                for r in item["results"].as_array().into_iter().flatten() {
+                    answer.cite(
+                        r["title"].as_str().unwrap_or_default(),
+                        r["url"].as_str().unwrap_or_default(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    for url in v["citations"].as_array().into_iter().flatten() {
+        answer.cite("", url.as_str().unwrap_or_default());
+    }
+    // `[web:3]` → `[3]`
+    static WEB_REF: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\[web:(\d+)\]").expect("regex fija"));
+    answer.text = WEB_REF.replace_all(&answer.text, "[$1]").into_owned();
+    Ok(answer)
+}
+
+/// Una API lista para preguntar: su key y su modelo.
+pub struct AnswerClient {
+    provider: &'static Provider,
+    base: String,
+    model: Option<String>,
+    client: SourceClient,
+}
+
+impl AnswerClient {
+    pub fn new(
+        provider: &'static Provider,
+        client: &Client,
+        key: &str,
+        model: Option<String>,
+    ) -> Self {
+        let mut policy = Policy::new(&Default::default());
+        policy.robots = false;
+        policy.read_timeout = TIMEOUT;
+        policy.retries = 0;
+        let value = format!("{}{key}", provider.prefix);
+        Self {
+            provider,
+            base: provider.base.to_owned(),
+            model: model.or(provider.model.map(str::to_owned)),
+            client: client
+                .source(provider.name, policy)
+                .with_auth(provider.header, &value),
+        }
+    }
+
+    /// Cambia la URL base (servidor local de los tests).
+    pub fn with_base(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into().trim_end_matches('/').to_owned();
+        self
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.provider.name
+    }
+
+    /// Pregunta y devuelve el texto recortado a `max_tokens`; vacío es un error.
+    pub fn ask(&self, question: &str, max_tokens: usize) -> Result<Answer> {
+        let (path, body) = (self.provider.request)(question, self.model.as_deref(), max_tokens);
+        let page = self
+            .client
+            .post_json(&format!("{}{path}", self.base), &body.to_string())?;
+        let mut answer = (self.provider.parse)(&page.text())?;
+        answer.text = tidy(&answer.text, max_tokens);
+        if answer.text.is_empty() {
+            bail!("respuesta vacía");
+        }
+        answer.provider = self.provider.name.to_owned();
+        Ok(answer)
+    }
+}
+
+/// Sin líneas vacías repetidas ni espacios al final, y dentro de `max_tokens` (cortado en el
+/// último fin de oración o de línea que entra).
+fn tidy(text: &str, max_tokens: usize) -> String {
+    let mut out = String::new();
+    let mut blank = false;
+    for line in text.trim().lines().map(str::trim_end) {
+        if line.is_empty() {
+            if !blank && !out.is_empty() {
+                out.push('\n');
+            }
+            blank = true;
+            continue;
+        }
+        blank = false;
+        out.push_str(line);
+        out.push('\n');
+    }
+    let max = chars_for(max_tokens);
+    if out.chars().count() <= max {
+        return out.trim_end().to_owned();
+    }
+    let cut: String = out.chars().take(max).collect();
+    let end = cut
+        .rfind(['.', '\n'])
+        .filter(|&i| i > max / 2)
+        .map_or(cut.len(), |i| i + 1);
+    format!("{}…", cut[..end].trim_end())
+}
+
+/// Las API configuradas (las que tienen key), en orden.
+pub fn configured(store: Arc<Store>, config: &WebConfig, keys: &dyn KeyStore) -> Vec<AnswerClient> {
+    let client = Client::new(store);
+    PROVIDERS
+        .iter()
+        .filter_map(|p| {
+            let id = config.keys.get(p.name).map_or(p.key_id, String::as_str);
+            let key = resolve_key(keys, id)?;
+            Some(AnswerClient::new(
+                p,
+                &client,
+                &key,
+                config.models.get(p.name).cloned(),
+            ))
+        })
+        .collect()
+}
+
+/// La primera respuesta útil de la cadena, de a una API por vez; `None` si no hay ninguna
+/// configurada o todas fallaron.
+pub fn first_answer(chain: &[AnswerClient], question: &str, max_tokens: usize) -> Option<Answer> {
+    chain.iter().find_map(|c| c.ask(question, max_tokens).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brave_streaming_turns_citation_tags_into_numbers() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Rust 1.90 shipped\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<citation>{\\\"number\\\":1,\\\"url\\\":\\\"https://blog.rust-lang.org/1.90\\\"}</citation>\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\" in September.\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<usage>{\\\"x\\\":1}</usage>\"}}]}\n\n",
+            "data: [DONE]\n"
+        );
+        let a = brave_parse(body).unwrap();
+        assert_eq!(a.text, "Rust 1.90 shipped[1] in September.");
+        assert_eq!(
+            a.citations,
+            [(String::new(), "https://blog.rust-lang.org/1.90".into())]
+        );
+    }
+
+    #[test]
+    fn gemini_reads_parts_and_grounding_chunks() {
+        let body = r#"{"candidates":[{"content":{"parts":[{"text":"Spain won "},{"text":"Euro 2024."}]},
+            "groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://a.dev/x","title":"a.dev"}},
+            {"web":{"uri":"https://a.dev/x","title":"a.dev"}}]}}]}"#;
+        let a = gemini_parse(body).unwrap();
+        assert_eq!(a.text, "Spain won Euro 2024.");
+        assert_eq!(a.citations, [("a.dev".into(), "https://a.dev/x".into())]);
+    }
+
+    #[test]
+    fn responses_format_reads_text_annotations_and_search_results() {
+        let openai = r#"{"output":[{"type":"web_search_call"},{"type":"message","content":[{"type":"output_text",
+            "text":"Tokio 1.45 is the latest.","annotations":[{"type":"url_citation","url":"https://tokio.rs","title":"Tokio"}]}]}]}"#;
+        let a = responses_parse(openai).unwrap();
+        assert_eq!(a.text, "Tokio 1.45 is the latest.");
+        assert_eq!(a.citations, [("Tokio".into(), "https://tokio.rs".into())]);
+
+        let perplexity = r#"{"output":[{"type":"search_results","results":[{"id":1,"title":"Doc","url":"https://d.dev"}]},
+            {"type":"message","content":[{"type":"output_text","text":"It is X [web:1]."}]}]}"#;
+        let a = responses_parse(perplexity).unwrap();
+        assert_eq!(a.text, "It is X [1].");
+        assert_eq!(a.citations, [("Doc".into(), "https://d.dev".into())]);
+
+        let grok = r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"Y."}]}],
+            "citations":["https://x.dev/a"]}"#;
+        assert_eq!(
+            responses_parse(grok).unwrap().citations[0].1,
+            "https://x.dev/a"
+        );
+    }
+
+    #[test]
+    fn tidy_collapses_blank_lines_and_cuts_at_a_sentence() {
+        assert_eq!(tidy("a\n\n\n\nb  \n", 100), "a\n\nb");
+        let long = "First sentence here. ".repeat(40);
+        let cut = tidy(&long, 20);
+        assert!(cut.ends_with(".…"), "{cut}");
+        assert!(cut.chars().count() <= chars_for(20) + 1);
+    }
+
+    #[test]
+    fn the_prompt_asks_for_a_short_answer_in_the_question_language() {
+        let p = prompt("¿qué es potion?", 1000);
+        assert!(p.contains("at most 750 words") && p.contains("language of the question"));
+        assert!(p.ends_with("¿qué es potion?"));
+    }
+}

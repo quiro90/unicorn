@@ -1,24 +1,20 @@
-//! Lo que sale a la red: búsquedas, lectura de páginas y descargas (solo con la feature `web`).
+//! Lo que sale a la red: búsquedas, lectura de páginas y descargas.
 use std::sync::Arc;
 
 use super::*;
-use crate::model::{Query, Ranked};
+use crate::model::{Query, normalize_url};
 use crate::neural::NeuralOptions;
 use crate::run::exec;
 use crate::run::extract::{Picked, json_fields, pick_with, question_terms};
 use crate::run::strikes::{self, Status};
 use crate::run::words::fold;
 use crate::sources::{
-    Document, LocalSource, NetError, Registry, Store, WebReader, default_store, register_web,
-    web_presets,
+    Document, LocalSource, NetError, Registry, Store, WebReader, answers, default_store,
+    register_web,
 };
 use crate::tokenize::tokenize;
 use crate::tokens::{chars_for, estimate_tokens};
 
-/// Páginas que una búsqueda baja y resume.
-const PAGES: usize = 2;
-/// Resultados del nivel 2 de una búsqueda.
-const MORE_RESULTS: usize = 8;
 /// Enlaces relacionados en el pie.
 const RELATED: usize = 3;
 
@@ -108,56 +104,7 @@ fn web(argv: &[String], words: &[String], cwd: &Path, config: &Config) -> Result
     if first.starts_with("http://") || first.starts_with("https://") {
         return read_url(first, &question(&argv[1..], words), cwd, config);
     }
-    let names: Vec<&str> = web_presets().map(|(n, _)| n).collect();
-    let (sources, query) = if names.contains(&first.to_lowercase().as_str()) && argv.len() > 1 {
-        (vec![first.to_lowercase()], question(&argv[1..], words))
-    } else {
-        let q = question(argv, words);
-        (auto_sources(&q), q)
-    };
-    search(&sources, &query, cwd, config)
-}
-
-/// Fuente automática por la forma de la consulta.
-pub(super) fn auto_sources(q: &str) -> Vec<String> {
-    let lower = q.to_lowercase();
-    let has = |w: &[&str]| w.iter().any(|x| lower.contains(x));
-    let words: Vec<&str> = lower.split_whitespace().collect();
-    let pick = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
-    if has(&[
-        "error",
-        "exception",
-        "panicked",
-        "traceback",
-        "failed to",
-        "cannot find",
-        "undefined reference",
-        "segmentation fault",
-    ]) || q.contains("E0")
-    {
-        return pick(&["stackoverflow", "ddg"]);
-    }
-    if has(&["crate ", "cargo ", "crates.io"]) || words.first() == Some(&"crate") {
-        return pick(&["crates", "ddg"]);
-    }
-    if has(&["npm ", "node ", "package.json"]) || q.starts_with('@') {
-        return pick(&["npm", "ddg"]);
-    }
-    if has(&["pip ", "pypi", "python package"]) {
-        return pick(&["pypi", "ddg"]);
-    }
-    if has(&["release", "issue", "github", "pull request", "changelog"])
-        || words.iter().any(|w| {
-            let parts: Vec<&str> = w.split('/').collect();
-            parts.len() == 2 && parts.iter().all(|p| !p.is_empty())
-        })
-    {
-        return pick(&["github", "ddg"]);
-    }
-    if has(&["paper", "arxiv"]) {
-        return pick(&["arxiv", "ddg"]);
-    }
-    pick(&["ddg", "github"])
+    search(&question(argv, words), cwd, config)
 }
 
 fn store() -> Arc<Store> {
@@ -344,7 +291,48 @@ fn page(
     out
 }
 
-fn search(sources: &[String], q: &str, cwd: &Path, config: &Config) -> Result<String> {
+/// Similitud con potion por debajo de la cual un resultado que no comparte ninguna palabra con
+/// la pregunta se descarta como ajeno.
+const UNRELATED_SIMILARITY: f32 = 0.2;
+/// Páginas de más que se intentan leer por si alguna no tiene texto.
+const SPARE_READS: usize = 2;
+
+/// Un resultado del WSM ya ordenado.
+struct Hit {
+    title: String,
+    url: String,
+    line: String,
+}
+
+/// Lo que devuelve el WSM: los mejores con extracto y las sugerencias, listos para mostrar.
+pub(super) struct Wsm {
+    /// `[n] título — URL` y sus extractos.
+    pub top: String,
+    /// `- título — URL — línea`.
+    pub more: String,
+    /// Resultados útiles (sin los ajenos ni los excluidos).
+    pub results: usize,
+    /// Páginas con extracto.
+    pub read: usize,
+    /// Alguna página respondió la pregunta.
+    pub answered: bool,
+    /// Motores consultados (con su error, si falló).
+    pub used: Vec<String>,
+    /// Pie de la primera página: lo omitido y los enlaces relacionados.
+    pub foot: Vec<String>,
+}
+
+/// Lo que juntó el WSM antes de armar la salida: resultados ordenados y páginas leídas.
+struct Gathered {
+    hits: Vec<Hit>,
+    read: Vec<(String, Document)>,
+    used: Vec<String>,
+}
+
+/// Motor web propio: busca en los motores registrados (gratuitos en paralelo; los de pago, de
+/// a uno), une por URL, ordena por relevancia con potion y léxico, descarta lo ajeno y lee las
+/// `reads` mejores páginas en paralelo.
+fn gather(q: &str, reads: usize, config: &Config) -> Result<Gathered> {
     let store = store();
     let mut registry = Registry::new();
     register_web(
@@ -355,10 +343,14 @@ fn search(sources: &[String], q: &str, cwd: &Path, config: &Config) -> Result<St
     )?;
     let mut query = Query::new(q);
     query.paths.clear();
-    query.web = sources.to_vec();
+    // todas las registradas (las que piden key, solo con key)
+    query.web = registry
+        .sources(crate::sources::SourceKind::Web)
+        .map(|s| s.name().to_owned())
+        .collect();
     let local = Arc::new(LocalSource::new(NeuralOptions::default()));
     let found = registry.retrieve(&query, local)?;
-    let used: Vec<String> = found
+    let used = found
         .sources
         .iter()
         .map(|s| match &s.error {
@@ -366,108 +358,290 @@ fn search(sources: &[String], q: &str, cwd: &Path, config: &Config) -> Result<St
             None => s.name.clone(),
         })
         .collect();
-    let ranked: Vec<&Ranked> = found.ranked.iter().collect();
-    if ranked.is_empty() {
-        let tally = strikes::record(cwd, Status::Empty, &config.strikes);
-        let mut out = format!("-- no results ({})\n", used.join(", "));
-        push_stop(&mut out, &tally);
-        return Ok(out);
-    }
-    // las mejores páginas se bajan y se resumen; el resto va como lista
+    let hits: Vec<Hit> = found
+        .ranked
+        .iter()
+        .map(|r| {
+            let c = &r.candidate;
+            Hit {
+                title: c.symbol.clone().unwrap_or_default(),
+                url: c.origin.path().to_owned(),
+                line: c.content.lines().next().unwrap_or_default().to_owned(),
+            }
+        })
+        .collect();
+    let sims = crate::neural::similarities(q, &hit_texts(&hits));
+    let hits = by_relevance(q, hits, sims);
+
     let reader = WebReader::new(Arc::clone(&store), &config.web);
-    let limits = &config.web.limits;
-    let mut body = String::new();
-    let mut read = 0;
-    let mut answered = false;
-    let mut foot = vec![];
-    let mut listed_from = 0;
-    for (i, r) in ranked.iter().enumerate() {
-        if read >= PAGES {
+    let urls: Vec<String> = hits
+        .iter()
+        .filter(|h| !looks_like_download(&h.url))
+        .take(reads)
+        .map(|h| h.url.clone())
+        .collect();
+    let docs: Vec<Option<Document>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = urls
+            .iter()
+            .map(|url| scope.spawn(|| reader.read(url).ok()))
+            .collect();
+        handles
+            .into_iter()
+            .map(|t| t.join().ok().flatten())
+            .collect()
+    });
+    let read = urls
+        .into_iter()
+        .zip(docs)
+        .filter_map(|(u, d)| Some((u, d?)))
+        .collect();
+    Ok(Gathered { hits, read, used })
+}
+
+/// El WSM armado: sin las URLs de `exclude` (las que ya citó una API), `top` con extracto
+/// (`tokens` entre todas) y `suggestions` en una línea.
+fn assemble(
+    q: &str,
+    gathered: Gathered,
+    exclude: &[String],
+    top: usize,
+    suggestions: usize,
+    tokens: usize,
+) -> Wsm {
+    let hits = without(gathered.hits, exclude);
+    // solo las páginas leídas que siguen entre los resultados (no las que ya citó la API)
+    let read: Vec<(String, Document)> = gathered
+        .read
+        .into_iter()
+        .filter(|(u, _)| hits.iter().any(|h| h.url == *u))
+        .collect();
+    let mut out = compose(q, &hits, &read, top, suggestions, tokens);
+    out.used = gathered.used;
+    out
+}
+
+/// Sin las URLs de `exclude` (comparadas normalizadas).
+fn without(hits: Vec<Hit>, exclude: &[String]) -> Vec<Hit> {
+    let excluded: Vec<String> = exclude.iter().map(|u| normalize_url(u)).collect();
+    hits.into_iter()
+        .filter(|h| !excluded.contains(&normalize_url(&h.url)))
+        .collect()
+}
+
+/// Texto de cada resultado para medir su relevancia: título, línea y URL.
+fn hit_texts(hits: &[Hit]) -> Vec<String> {
+    hits.iter()
+        .map(|h| format!("{} {} {}", h.title, h.line, h.url))
+        .collect()
+}
+
+/// Arma el top con extractos (las páginas de `read`, en el orden de `hits`, hasta `top`) y las
+/// sugerencias (los siguientes, sin repetir, hasta `suggestions`).
+fn compose(
+    q: &str,
+    hits: &[Hit],
+    read: &[(String, Document)],
+    top: usize,
+    suggestions: usize,
+    tokens: usize,
+) -> Wsm {
+    let mut out = Wsm {
+        top: String::new(),
+        more: String::new(),
+        results: hits.len(),
+        read: 0,
+        answered: false,
+        used: vec![],
+        foot: vec![],
+    };
+    let mut shown: Vec<&str> = vec![];
+    for hit in hits {
+        if out.read >= top {
             break;
         }
-        listed_from = i + 1;
-        let url = r.candidate.origin.path().to_owned();
-        if looks_like_download(&url) {
+        let Some((_, doc)) = read.iter().find(|(u, _)| *u == hit.url) else {
             continue;
-        }
-        let share = if read == 0 {
-            limits.content_tokens * 2 / 3
-        } else {
-            limits.content_tokens / 3
         };
-        let Ok(doc) = reader.read(&url) else { continue };
-        let (text, picked) = summarize(&doc, q, share);
+        // la primera página se lleva el doble que las demás
+        let share = if out.read == 0 {
+            tokens * 2 / (top + 1)
+        } else {
+            tokens / (top + 1)
+        };
+        let (text, picked) = summarize(doc, q, share.max(1));
         if text.is_empty() {
             continue;
         }
-        answered |= picked.answered;
-        let title = r
-            .candidate
-            .symbol
-            .clone()
+        out.answered |= picked.answered;
+        let title = Some(hit.title.clone())
+            .filter(|t| !t.is_empty())
             .or(doc.title.clone())
             .unwrap_or_default();
-        body.push_str(&format!("[{}] {title} — {url}\n", read + 1));
+        out.top
+            .push_str(&format!("[{}] {title} — {}\n", out.read + 1, hit.url));
         for t in &text {
-            body.push_str(t);
-            body.push_str("\n\n");
+            out.top.push_str(t);
+            out.top.push_str("\n\n");
         }
-        if read == 0 {
-            foot.extend(omitted(&doc, &picked));
-            let rel = related(&doc, q);
+        if out.read == 0 {
+            out.foot.extend(omitted(doc, &picked));
+            let rel = related(doc, q);
             if !rel.is_empty() {
-                foot.push(format!("-- related: {}", rel.join(" · ")));
+                out.foot.push(format!("-- related: {}", rel.join(" · ")));
             }
         }
-        read += 1;
+        shown.push(&hit.url);
+        out.read += 1;
     }
-    let rest: Vec<&&Ranked> = ranked.iter().skip(listed_from).take(MORE_RESULTS).collect();
-    if !rest.is_empty() {
-        if read > 0 {
-            body.push_str("-- low relevance:\n");
+    for h in hits
+        .iter()
+        .filter(|h| !shown.contains(&h.url.as_str()))
+        .take(suggestions)
+    {
+        let line: String = h.line.chars().take(110).collect();
+        out.more.push_str(&format!("- {} — {}", h.title, h.url));
+        if !line.is_empty() {
+            out.more.push_str(&format!(" — {line}"));
         }
-        for r in rest {
-            let c = &r.candidate;
-            let line: String = c
-                .content
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .take(110)
-                .collect();
-            body.push_str(&format!(
-                "- {} — {}{}\n",
-                c.symbol.as_deref().unwrap_or(""),
-                c.origin.path(),
-                if line.is_empty() {
-                    String::new()
-                } else {
-                    format!(" — {line}")
-                }
-            ));
+        out.more.push('\n');
+    }
+    out
+}
+
+/// Ordena por relevancia a la pregunta: el orden de los motores, las palabras de la pregunta
+/// que aparecen y, si está potion, la similitud. Sin ninguna palabra en común y con similitud
+/// baja, el resultado es ajeno y se descarta; una coincidencia exacta nunca se descarta.
+fn by_relevance(q: &str, hits: Vec<Hit>, sims: Option<Vec<Option<f32>>>) -> Vec<Hit> {
+    if hits.is_empty() {
+        return hits;
+    }
+    let terms = question_terms(q);
+    let texts = hit_texts(&hits);
+    let n = hits.len() as f32;
+    let mut scored: Vec<(f32, Hit)> = hits
+        .into_iter()
+        .zip(&texts)
+        .enumerate()
+        .filter_map(|(i, (hit, text))| {
+            let toks = tokenize(&fold(text));
+            let shared = terms.iter().filter(|t| toks.contains(t)).count();
+            let coverage = if terms.is_empty() {
+                0.0
+            } else {
+                shared as f32 / terms.len() as f32
+            };
+            let sim = sims.as_ref().and_then(|s| s.get(i).copied().flatten());
+            if shared == 0 && sim.is_some_and(|s| s < UNRELATED_SIMILARITY) {
+                return None;
+            }
+            let position = 1.0 - i as f32 / n;
+            let score = position * 0.4 + coverage * 0.3 + sim.unwrap_or(coverage) * 0.3;
+            Some((score, hit))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().map(|(_, h)| h).collect()
+}
+
+/// `unicorn web "consulta"`: la cadena de API inteligentes (si hay alguna configurada) y el
+/// WSM, en paralelo. Con respuesta: la respuesta y sus citas, y el anexo del WSM en modo API
+/// (sin repetir las citas); sin respuesta, el WSM completo.
+fn search(q: &str, cwd: &Path, config: &Config) -> Result<String> {
+    let limits = &config.web.limits;
+    let chain = answers::configured(store(), &config.web, default_store().as_ref());
+    let reads = limits.top.max(limits.answer_top) + SPARE_READS;
+    let (answer, gathered) = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| answers::first_answer(&chain, q, limits.answer_tokens));
+        let gathered = gather(q, reads, config);
+        (asked.join().ok().flatten(), gathered)
+    });
+    let Some(answer) = answer else {
+        let found = assemble(
+            q,
+            gathered?,
+            &[],
+            limits.top,
+            limits.suggestions,
+            limits.content_tokens,
+        );
+        return Ok(render_wsm(&found, cwd, config));
+    };
+    let cited: Vec<String> = answer.citations.iter().map(|(_, u)| u.clone()).collect();
+    // el WSM puede fallar entero: la respuesta sola alcanza
+    let found = gathered.ok().map(|g| {
+        assemble(
+            q,
+            g,
+            &cited,
+            limits.answer_top,
+            limits.answer_suggestions,
+            limits.answer_content_tokens,
+        )
+    });
+    let tally = strikes::record(cwd, Status::Ok, &config.strikes);
+    let mut out = render_answer(&answer);
+    if let Some(found) = found.filter(|f| f.results > 0) {
+        out.push_str(&header(&format!(
+            "more from the web ({} of {} results read, {})",
+            found.read,
+            found.results,
+            found.used.join(", ")
+        )));
+        out.push_str(&found.top);
+        out.push_str(&found.more);
+        out.push_str(&footer(found.foot, limits.footer_tokens));
+    }
+    push_stop(&mut out, &tally);
+    Ok(out)
+}
+
+/// La respuesta de una API con sus citas numeradas.
+fn render_answer(answer: &answers::Answer) -> String {
+    let mut out = header(&format!("answer ({})", answer.provider));
+    out.push_str(&answer.text);
+    out.push('\n');
+    for (i, (title, url)) in answer.citations.iter().enumerate() {
+        match title.is_empty() {
+            true => out.push_str(&format!("[{}] {url}\n", i + 1)),
+            false => out.push_str(&format!("[{}] {title} — {url}\n", i + 1)),
         }
     }
-    let status = if read == 0 || answered {
+    out
+}
+
+/// Cabecera, extractos, sugerencias, pie y strikes de una búsqueda sin respuesta de API.
+fn render_wsm(found: &Wsm, cwd: &Path, config: &Config) -> String {
+    let used = found.used.join(", ");
+    if found.results == 0 {
+        let tally = strikes::record(cwd, Status::Empty, &config.strikes);
+        let mut out = format!("-- no results ({used})\n");
+        push_stop(&mut out, &tally);
+        return out;
+    }
+    let status = if found.read == 0 || found.answered {
         Status::Ok
     } else {
         Status::Weak
     };
     let tally = strikes::record(cwd, status, &config.strikes);
-    // las páginas leídas son la etapa alta; sin ninguna, la lista es todo
-    let mut out = if read > 0 {
+    let mut out = if found.read > 0 {
         header(&format!(
-            "high relevance ({read} of {} results read, {})",
-            ranked.len(),
-            used.join(", ")
+            "high relevance ({} of {} results read, {used})",
+            found.read, found.results
         ))
     } else {
-        header(&format!("{} results ({})", ranked.len(), used.join(", ")))
+        header(&format!("{} results ({used})", found.results))
     };
-    out.push_str(&body);
-    out.push_str(&footer(foot, limits.footer_tokens));
+    out.push_str(&found.top);
+    if !found.more.is_empty() {
+        if found.read > 0 {
+            out.push_str("-- low relevance:\n");
+        }
+        out.push_str(&found.more);
+    }
+    out.push_str(&footer(found.foot.clone(), config.web.limits.footer_tokens));
     push_stop(&mut out, &tally);
-    Ok(out)
+    out
 }
 
 /// La descarga la hace la herramienta real (sin shell); Unicorn comprueba el archivo y lo
@@ -653,5 +827,115 @@ mod tests {
             out.starts_with("-- https://site.dev/spec (web):\n"),
             "{out}"
         );
+    }
+
+    fn hit(n: usize, title: &str) -> Hit {
+        Hit {
+            title: title.to_owned(),
+            url: format!("https://site{n}.dev/page"),
+            line: format!("about {title}"),
+        }
+    }
+
+    fn page_doc(url: &str) -> Document {
+        Document {
+            url: url.to_owned(),
+            title: None,
+            content: "Speculative decoding uses a draft model to propose tokens.".into(),
+            warnings: vec![],
+            images: 0,
+            links: vec![],
+            json: false,
+        }
+    }
+
+    /// 12 resultados útiles, todos legibles.
+    fn twelve() -> (Vec<Hit>, Vec<Document>) {
+        let hits: Vec<Hit> = (0..12).map(|n| hit(n, "speculative decoding")).collect();
+        let docs = hits.iter().map(|h| page_doc(&h.url)).collect();
+        (hits, docs)
+    }
+
+    #[test]
+    fn without_api_three_extracts_and_five_suggestions() {
+        let (hits, docs) = twelve();
+        let read: Vec<(String, Document)> = hits
+            .iter()
+            .zip(docs)
+            .map(|(h, d)| (h.url.clone(), d))
+            .collect();
+        let out = compose("speculative decoding", &hits, &read, 3, 5, 600);
+        assert_eq!(out.read, 3);
+        assert_eq!(
+            out.top
+                .matches(
+                    "
+["
+                )
+                .count()
+                + 1,
+            3,
+            "{}",
+            out.top
+        );
+        assert_eq!(out.more.lines().count(), 5);
+        // lo leído no se repite entre las sugerencias
+        assert!(!out.more.contains("site0.dev") && out.more.contains("site3.dev"));
+        let api = compose("speculative decoding", &hits, &read, 1, 4, 300);
+        assert_eq!((api.read, api.more.lines().count()), (1, 4));
+        assert!(api.more.contains("site1.dev"));
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_read_gives_its_place_to_the_next() {
+        let (hits, docs) = twelve();
+        // la 1.ª no se pudo leer
+        let read: Vec<(String, Document)> = hits
+            .iter()
+            .zip(docs)
+            .skip(1)
+            .map(|(h, d)| (h.url.clone(), d))
+            .collect();
+        let out = compose("speculative decoding", &hits, &read, 3, 5, 600);
+        assert!(
+            out.top
+                .starts_with("[1] speculative decoding — https://site1.dev/page")
+        );
+        // la que no se leyó queda como sugerencia
+        assert!(
+            out.more
+                .starts_with("- speculative decoding — https://site0.dev/page")
+        );
+        // con menos resultados, menos
+        let few = compose("speculative decoding", &hits[..2], &read, 3, 5, 600);
+        assert_eq!((few.read, few.more.lines().count()), (1, 1));
+    }
+
+    #[test]
+    fn urls_cited_by_the_api_are_not_repeated() {
+        let hits = vec![hit(1, "a"), hit(2, "b")];
+        let left = without(hits, &["HTTPS://SITE1.dev/page/".to_owned()]);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].url, "https://site2.dev/page");
+    }
+
+    #[test]
+    fn unrelated_results_are_dropped_and_exact_matches_kept() {
+        let hits = vec![
+            hit(1, "cooking pasta at home"),
+            hit(2, "llama.cpp b4521 release notes"),
+            hit(3, "gardening tips"),
+        ];
+        // potion: la receta y la jardinería no se parecen a la pregunta; la 2.ª, poco, pero
+        // nombra la versión exacta
+        let sims = Some(vec![Some(0.05), Some(0.1), Some(0.6)]);
+        let ranked = by_relevance("llama.cpp b4521", hits, sims);
+        let titles: Vec<&str> = ranked.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(titles, ["llama.cpp b4521 release notes", "gardening tips"]);
+        // sin potion no se descarta nada: solo se ordena
+        let hits = vec![hit(1, "cooking pasta"), hit(2, "llama.cpp b4521")];
+        let ranked = by_relevance("llama.cpp b4521", hits, None);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].title, "llama.cpp b4521");
     }
 }
