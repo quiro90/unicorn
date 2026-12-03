@@ -209,10 +209,13 @@ func TestHooksGoToEveryChosenProfile(t *testing.T) {
 
 func TestHookCommandWithSpacesUsesThePath(t *testing.T) {
 	spec := hookSpecs[codexName]
-	if got := hookCommand(`C:\Users\Juan Quiroga\.unicorn\bin\unicorn.exe`, spec, sessionStart); got != "unicorn hook session-start --agent codex" {
+	// rutas con el separador del sistema: en Linux y macOS `\` no es separador
+	spaced := filepath.Join(string(filepath.Separator)+"Users", "Juan Quiroga", ".unicorn", "bin", "unicorn.exe")
+	if got := hookCommand(spaced, spec, sessionStart); got != "unicorn hook session-start --agent codex" {
 		t.Errorf("con espacios: %s", got)
 	}
-	if got := hookCommand(`C:\Users\ana\.unicorn\bin\unicorn.exe`, spec, sessionStart); !strings.HasSuffix(got, "unicorn.exe hook session-start --agent codex") || strings.Contains(got, `\`) {
+	plain := filepath.Join(string(filepath.Separator)+"Users", "ana", ".unicorn", "bin", "unicorn.exe")
+	if got := hookCommand(plain, spec, sessionStart); got != "/Users/ana/.unicorn/bin/unicorn.exe hook session-start --agent codex" {
 		t.Errorf("sin espacios: %s", got)
 	}
 }
