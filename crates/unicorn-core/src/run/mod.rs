@@ -308,109 +308,161 @@ fn local(
         strikes::record(cwd, Status::Error, &config.strikes);
         return Ok(page::error(&out, &message));
     }
-    let limits = &config.output;
-    let max_lines = config.run.max_lines;
+    let paging = Paging {
+        out: &out,
+        intent: &intent,
+        cwd,
+        config,
+    };
     Ok(match &out.found {
-        Found::Lines(hits) => {
-            let ranked = analyze::rank_lines(hits, &intent, cwd);
-            let best = ranked
-                .units
-                .iter()
-                .take(3)
-                .map(|u| u.coverage)
-                .fold(0.0f32, f32::max);
-            let status = if out.found.is_empty() {
-                Status::Empty
-            } else if intent.has_ranking_words()
-                && (ranked.nothing_related || (!intent.words.is_empty() && best < 0.5))
-            {
-                Status::Weak
-            } else {
-                Status::Ok
-            };
-            let tally = strikes::record(cwd, status, &config.strikes);
-            let names = if status == Status::Weak {
-                crate::suggest::suggestions(&intent.words, &intent.pattern, &ranked.ranked)
-            } else {
-                vec![]
-            };
-            page::lines(
-                &out, hits, &ranked, &intent, limits, max_lines, &tally, &names,
-            )
+        Found::Lines(hits) => paging.lines(hits),
+        Found::Files(files) => paging.files(files),
+        Found::Counts(counts) => paging.counts(counts),
+        Found::Content(c) if intent.words.is_empty() => {
+            page::content_plain(&out, c, &config.output)
         }
-        Found::Files(files) => {
-            let (items, omitted, status) = rank_files(&out, files, &intent);
-            let tally = strikes::record(cwd, status, &config.strikes);
-            let head = format!(
-                "-- {} ({}):",
-                plural(files.len(), "file", "files"),
-                out.engine
-            );
-            let omitted = page::omitted_line(omitted, ("file", "files"), &intent);
-            page::paths(&out, &head, &items, omitted, limits, max_lines, &tally)
-        }
-        Found::Counts(counts) => {
-            let paths: Vec<String> = counts.iter().map(|(p, _)| p.clone()).collect();
-            let (order, omitted, status) = rank_files(&out, &paths, &intent);
-            let by_path: std::collections::HashMap<&str, u64> =
-                counts.iter().map(|(p, n)| (p.as_str(), *n)).collect();
-            let items: Vec<String> = order
-                .iter()
-                .map(|p| format!("{p}:{}", by_path.get(p.as_str()).copied().unwrap_or(0)))
-                .collect();
-            let tally = strikes::record(cwd, status, &config.strikes);
-            // el total sumado, aunque la lista se corte
-            let total: u64 = counts.iter().map(|(_, n)| n).sum();
-            let head = format!(
-                "-- {total} {} in {} ({}):",
-                if total == 1 { "match" } else { "matches" },
-                plural(counts.len(), "file", "files"),
-                out.engine
-            );
-            let omitted = page::omitted_line(omitted, ("file", "files"), &intent);
-            page::paths(&out, &head, &items, omitted, limits, max_lines, &tally)
-        }
-        Found::Content(c) if intent.words.is_empty() => page::content_plain(&out, c, limits),
-        Found::Content(c) => {
-            let parts = analyze::rank_content(c, &intent, cwd);
-            let unrelated = parts.iter().filter(|(_, r)| !r).count();
-            let nothing_related = !parts.is_empty() && unrelated == parts.len();
-            // misma regla que con archivos: desde 2 sin relación se omiten (si queda alguna)
-            let omit = !nothing_related && unrelated >= analyze::OMIT_FROM;
-            let kept: Vec<_> = parts
-                .into_iter()
-                .filter(|(_, r)| !omit || *r)
-                .map(|(p, _)| p)
-                .collect();
-            let best = kept
-                .iter()
-                .take(3)
-                .map(|r| intent.coverage(r.candidate.origin.path(), &r.candidate.content))
-                .fold(0.0f32, f32::max);
-            let status = if kept.is_empty() || nothing_related || best < 0.5 {
-                Status::Weak
-            } else {
-                Status::Ok
-            };
-            let tally = strikes::record(cwd, status, &config.strikes);
-            if kept.is_empty() || nothing_related {
-                // nada responde: el contenido tal cual, con la señal de que no respondió
-                let path = c.path.as_deref().unwrap_or("-");
-                let mut s = format!("-- no part of {path} answers --words; content as is:\n");
-                s.push_str(&page::content_plain(&out, c, limits));
-                let mut foot = vec![];
-                page::strikes_foot(&mut foot, &tally, &[]);
-                for f in foot {
-                    s.push_str(&f);
-                    s.push('\n');
-                }
-                s
-            } else {
-                let omitted = if omit { unrelated } else { 0 };
-                page::content_words(&out, c, &kept, omitted, &intent, limits, &tally)
-            }
-        }
+        Found::Content(c) => paging.content(c),
     })
+}
+
+/// Resultados que se miran para decidir si la búsqueda respondió.
+const TOP_RESULTS: usize = 3;
+/// Cobertura mínima del mejor de esos resultados para no marcar la búsqueda como floja.
+const WEAK_COVERAGE: f32 = 0.5;
+
+/// La mejor cobertura entre los primeros `TOP_RESULTS`.
+fn best_coverage(coverages: impl Iterator<Item = f32>) -> f32 {
+    coverages.take(TOP_RESULTS).fold(0.0f32, f32::max)
+}
+
+/// Lo que comparte la página de cada tipo de salida de una búsqueda local.
+struct Paging<'a> {
+    out: &'a Output,
+    intent: &'a analyze::Intent,
+    cwd: &'a Path,
+    config: &'a Config,
+}
+
+impl Paging<'_> {
+    fn record(&self, status: Status) -> strikes::Tally {
+        strikes::record(self.cwd, status, &self.config.strikes)
+    }
+
+    fn lines(&self, hits: &[found::Hit]) -> String {
+        let intent = self.intent;
+        let ranked = analyze::rank_lines(hits, intent, self.cwd);
+        let best = best_coverage(ranked.units.iter().map(|u| u.coverage));
+        let status = if self.out.found.is_empty() {
+            Status::Empty
+        } else if intent.has_ranking_words()
+            && (ranked.nothing_related || (!intent.words.is_empty() && best < WEAK_COVERAGE))
+        {
+            Status::Weak
+        } else {
+            Status::Ok
+        };
+        let tally = self.record(status);
+        let names = if status == Status::Weak {
+            crate::suggest::suggestions(&intent.words, &intent.pattern, &ranked.ranked)
+        } else {
+            vec![]
+        };
+        page::lines(
+            self.out,
+            hits,
+            &ranked,
+            intent,
+            &self.config.output,
+            self.config.run.max_lines,
+            &tally,
+            &names,
+        )
+    }
+
+    fn files(&self, files: &[String]) -> String {
+        let (items, omitted, status) = rank_files(self.out, files, self.intent);
+        let head = format!(
+            "-- {} ({}):",
+            plural(files.len(), "file", "files"),
+            self.out.engine
+        );
+        self.paths(status, &head, &items, omitted)
+    }
+
+    fn counts(&self, counts: &[(String, u64)]) -> String {
+        let paths: Vec<String> = counts.iter().map(|(p, _)| p.clone()).collect();
+        let (order, omitted, status) = rank_files(self.out, &paths, self.intent);
+        let by_path: std::collections::HashMap<&str, u64> =
+            counts.iter().map(|(p, n)| (p.as_str(), *n)).collect();
+        let items: Vec<String> = order
+            .iter()
+            .map(|p| format!("{p}:{}", by_path.get(p.as_str()).copied().unwrap_or(0)))
+            .collect();
+        // el total sumado, aunque la lista se corte
+        let total: u64 = counts.iter().map(|(_, n)| n).sum();
+        let head = format!(
+            "-- {total} {} in {} ({}):",
+            if total == 1 { "match" } else { "matches" },
+            plural(counts.len(), "file", "files"),
+            self.out.engine
+        );
+        self.paths(status, &head, &items, omitted)
+    }
+
+    /// Página de rutas (archivos o conteos) ya ordenadas.
+    fn paths(&self, status: Status, head: &str, items: &[String], omitted: usize) -> String {
+        let tally = self.record(status);
+        let omitted = page::omitted_line(omitted, ("file", "files"), self.intent);
+        page::paths(
+            self.out,
+            head,
+            items,
+            omitted,
+            &self.config.output,
+            self.config.run.max_lines,
+            &tally,
+        )
+    }
+
+    fn content(&self, c: &Content) -> String {
+        let (out, intent, limits) = (self.out, self.intent, &self.config.output);
+        let parts = analyze::rank_content(c, intent, self.cwd);
+        let unrelated = parts.iter().filter(|(_, r)| !r).count();
+        let nothing_related = !parts.is_empty() && unrelated == parts.len();
+        // misma regla que con archivos: desde 2 sin relación se omiten (si queda alguna)
+        let omit = !nothing_related && unrelated >= analyze::OMIT_FROM;
+        let kept: Vec<_> = parts
+            .into_iter()
+            .filter(|(_, r)| !omit || *r)
+            .map(|(p, _)| p)
+            .collect();
+        let best = best_coverage(
+            kept.iter()
+                .map(|r| intent.coverage(r.candidate.origin.path(), &r.candidate.content)),
+        );
+        let status = if kept.is_empty() || nothing_related || best < WEAK_COVERAGE {
+            Status::Weak
+        } else {
+            Status::Ok
+        };
+        let tally = self.record(status);
+        if kept.is_empty() || nothing_related {
+            // nada responde: el contenido tal cual, con la señal de que no respondió
+            let path = c.path.as_deref().unwrap_or("-");
+            let mut s = format!("-- no part of {path} answers --words; content as is:\n");
+            s.push_str(&page::content_plain(out, c, limits));
+            let mut foot = vec![];
+            page::strikes_foot(&mut foot, &tally, &[]);
+            for f in foot {
+                s.push_str(&f);
+                s.push('\n');
+            }
+            s
+        } else {
+            let omitted = if omit { unrelated } else { 0 };
+            page::content_words(out, c, &kept, omitted, intent, limits, &tally)
+        }
+    }
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {

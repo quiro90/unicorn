@@ -106,195 +106,20 @@ impl Tool {
 
     /// El flag consume el valor que le sigue.
     pub fn takes_value(self, flag: &str) -> bool {
-        match self {
-            Tool::Rg => matches!(
-                flag,
-                "-e" | "--regexp"
-                    | "-f"
-                    | "--file"
-                    | "-g"
-                    | "--glob"
-                    | "--iglob"
-                    | "-t"
-                    | "--type"
-                    | "-T"
-                    | "--type-not"
-                    | "-A"
-                    | "--after-context"
-                    | "-B"
-                    | "--before-context"
-                    | "-C"
-                    | "--context"
-                    | "-m"
-                    | "--max-count"
-                    | "-M"
-                    | "--max-columns"
-                    | "-j"
-                    | "--threads"
-                    | "-d"
-                    | "--max-depth"
-                    | "--maxdepth"
-                    | "-E"
-                    | "--encoding"
-                    | "-r"
-                    | "--replace"
-                    | "--sort"
-                    | "--sortr"
-                    | "--color"
-                    | "--colors"
-                    | "--context-separator"
-                    | "--field-context-separator"
-                    | "--field-match-separator"
-                    | "--path-separator"
-                    | "--max-filesize"
-                    | "--type-add"
-                    | "--type-clear"
-                    | "--engine"
-                    | "--ignore-file"
-                    | "--pre"
-                    | "--pre-glob"
-            ),
-            Tool::Grep => matches!(
-                flag,
-                "-e" | "--regexp"
-                    | "-f"
-                    | "--file"
-                    | "-A"
-                    | "--after-context"
-                    | "-B"
-                    | "--before-context"
-                    | "-C"
-                    | "--context"
-                    | "-m"
-                    | "--max-count"
-                    | "--include"
-                    | "--exclude"
-                    | "--exclude-dir"
-                    | "-d"
-                    | "--directories"
-                    | "-D"
-                    | "--devices"
-                    | "--label"
-            ),
-            Tool::SelectString => matches!(
-                flag,
-                "-pattern"
-                    | "-path"
-                    | "-literalpath"
-                    | "-include"
-                    | "-exclude"
-                    | "-context"
-                    | "-encoding"
-            ),
-            Tool::GetChildItem => matches!(
-                flag,
-                "-path"
-                    | "-literalpath"
-                    | "-filter"
-                    | "-include"
-                    | "-exclude"
-                    | "-depth"
-                    | "-attributes"
-            ),
-            Tool::GetContent => matches!(
-                flag,
-                "-path"
-                    | "-literalpath"
-                    | "-totalcount"
-                    | "-head"
-                    | "-first"
-                    | "-tail"
-                    | "-last"
-                    | "-encoding"
-                    | "-readcount"
-                    | "-delimiter"
-            ),
-            Tool::InvokeWebRequest => matches!(
-                flag,
-                "-uri"
-                    | "-outfile"
-                    | "-method"
-                    | "-body"
-                    | "-infile"
-                    | "-headers"
-                    | "-useragent"
-                    | "-timeoutsec"
-                    | "-maximumredirection"
-            ),
-            Tool::Find => matches!(
-                flag,
-                "-name"
-                    | "-iname"
-                    | "-path"
-                    | "-ipath"
-                    | "-wholename"
-                    | "-iwholename"
-                    | "-regex"
-                    | "-iregex"
-                    | "-type"
-                    | "-maxdepth"
-                    | "-mindepth"
-                    | "-newer"
-                    | "-mtime"
-                    | "-mmin"
-                    | "-size"
-                    | "-perm"
-                    | "-user"
-                    | "-group"
-                    | "-printf"
-                    | "-exec"
-                    | "-execdir"
-                    | "-ok"
-                    | "-okdir"
-                    | "-fprint"
-                    | "-fprintf"
-                    | "-fprint0"
-                    | "-fls"
-            ),
-            Tool::Head | Tool::Tail => matches!(flag, "-n" | "--lines" | "-c" | "--bytes"),
-            Tool::Sed => matches!(flag, "-e" | "--expression" | "-f" | "--file"),
-            Tool::Curl => matches!(
-                flag,
-                "-o" | "--output"
-                    | "-d"
-                    | "--data"
-                    | "--data-raw"
-                    | "--data-binary"
-                    | "--data-urlencode"
-                    | "-F"
-                    | "--form"
-                    | "-T"
-                    | "--upload-file"
-                    | "-X"
-                    | "--request"
-                    | "-H"
-                    | "--header"
-                    | "-A"
-                    | "--user-agent"
-                    | "-e"
-                    | "--referer"
-                    | "-u"
-                    | "--user"
-                    | "-K"
-                    | "--config"
-                    | "-m"
-                    | "--max-time"
-                    | "--connect-timeout"
-                    | "-w"
-                    | "--write-out"
-                    | "-b"
-                    | "--cookie"
-                    | "-c"
-                    | "--cookie-jar"
-                    | "-x"
-                    | "--proxy"
-                    | "--retry"
-                    | "-r"
-                    | "--range"
-                    | "--output-dir"
-            ),
-            Tool::Ls | Tool::Cat | Tool::Web => false,
-        }
+        let flags: &[&str] = match self {
+            Tool::Rg => RG_VALUE_FLAGS,
+            Tool::Grep => GREP_VALUE_FLAGS,
+            Tool::SelectString => SELECT_STRING_VALUE_FLAGS,
+            Tool::GetChildItem => GET_CHILD_ITEM_VALUE_FLAGS,
+            Tool::GetContent => GET_CONTENT_VALUE_FLAGS,
+            Tool::InvokeWebRequest => INVOKE_WEB_REQUEST_VALUE_FLAGS,
+            Tool::Find => FIND_VALUE_FLAGS,
+            Tool::Head | Tool::Tail => HEAD_TAIL_VALUE_FLAGS,
+            Tool::Sed => SED_VALUE_FLAGS,
+            Tool::Curl => CURL_VALUE_FLAGS,
+            Tool::Ls | Tool::Cat | Tool::Web => &[],
+        };
+        flags.contains(&flag)
     }
 
     /// Clasifica los argumentos con el estilo de la herramienta.
@@ -432,6 +257,189 @@ fn is_regex_address(addr: &str) -> bool {
     }
     false
 }
+
+// Flags que consumen el valor que les sigue, por herramienta (ver `Tool::takes_value`).
+const RG_VALUE_FLAGS: &[&str] = &[
+    "-e",
+    "--regexp",
+    "-f",
+    "--file",
+    "-g",
+    "--glob",
+    "--iglob",
+    "-t",
+    "--type",
+    "-T",
+    "--type-not",
+    "-A",
+    "--after-context",
+    "-B",
+    "--before-context",
+    "-C",
+    "--context",
+    "-m",
+    "--max-count",
+    "-M",
+    "--max-columns",
+    "-j",
+    "--threads",
+    "-d",
+    "--max-depth",
+    "--maxdepth",
+    "-E",
+    "--encoding",
+    "-r",
+    "--replace",
+    "--sort",
+    "--sortr",
+    "--color",
+    "--colors",
+    "--context-separator",
+    "--field-context-separator",
+    "--field-match-separator",
+    "--path-separator",
+    "--max-filesize",
+    "--type-add",
+    "--type-clear",
+    "--engine",
+    "--ignore-file",
+    "--pre",
+    "--pre-glob",
+];
+const GREP_VALUE_FLAGS: &[&str] = &[
+    "-e",
+    "--regexp",
+    "-f",
+    "--file",
+    "-A",
+    "--after-context",
+    "-B",
+    "--before-context",
+    "-C",
+    "--context",
+    "-m",
+    "--max-count",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "-d",
+    "--directories",
+    "-D",
+    "--devices",
+    "--label",
+];
+const SELECT_STRING_VALUE_FLAGS: &[&str] = &[
+    "-pattern",
+    "-path",
+    "-literalpath",
+    "-include",
+    "-exclude",
+    "-context",
+    "-encoding",
+];
+const GET_CHILD_ITEM_VALUE_FLAGS: &[&str] = &[
+    "-path",
+    "-literalpath",
+    "-filter",
+    "-include",
+    "-exclude",
+    "-depth",
+    "-attributes",
+];
+const GET_CONTENT_VALUE_FLAGS: &[&str] = &[
+    "-path",
+    "-literalpath",
+    "-totalcount",
+    "-head",
+    "-first",
+    "-tail",
+    "-last",
+    "-encoding",
+    "-readcount",
+    "-delimiter",
+];
+const INVOKE_WEB_REQUEST_VALUE_FLAGS: &[&str] = &[
+    "-uri",
+    "-outfile",
+    "-method",
+    "-body",
+    "-infile",
+    "-headers",
+    "-useragent",
+    "-timeoutsec",
+    "-maximumredirection",
+];
+const FIND_VALUE_FLAGS: &[&str] = &[
+    "-name",
+    "-iname",
+    "-path",
+    "-ipath",
+    "-wholename",
+    "-iwholename",
+    "-regex",
+    "-iregex",
+    "-type",
+    "-maxdepth",
+    "-mindepth",
+    "-newer",
+    "-mtime",
+    "-mmin",
+    "-size",
+    "-perm",
+    "-user",
+    "-group",
+    "-printf",
+    "-exec",
+    "-execdir",
+    "-ok",
+    "-okdir",
+    "-fprint",
+    "-fprintf",
+    "-fprint0",
+    "-fls",
+];
+const HEAD_TAIL_VALUE_FLAGS: &[&str] = &["-n", "--lines", "-c", "--bytes"];
+const SED_VALUE_FLAGS: &[&str] = &["-e", "--expression", "-f", "--file"];
+const CURL_VALUE_FLAGS: &[&str] = &[
+    "-o",
+    "--output",
+    "-d",
+    "--data",
+    "--data-raw",
+    "--data-binary",
+    "--data-urlencode",
+    "-F",
+    "--form",
+    "-T",
+    "--upload-file",
+    "-X",
+    "--request",
+    "-H",
+    "--header",
+    "-A",
+    "--user-agent",
+    "-e",
+    "--referer",
+    "-u",
+    "--user",
+    "-K",
+    "--config",
+    "-m",
+    "--max-time",
+    "--connect-timeout",
+    "-w",
+    "--write-out",
+    "-b",
+    "--cookie",
+    "-c",
+    "--cookie-jar",
+    "-x",
+    "--proxy",
+    "--retry",
+    "-r",
+    "--range",
+    "--output-dir",
+];
 
 #[cfg(test)]
 mod tests {

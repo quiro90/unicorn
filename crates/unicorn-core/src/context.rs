@@ -534,28 +534,178 @@ fn fit_excerpt(
     })
 }
 
+/// Lo que `assemble` lleva entregado mientras recorre el plan.
+#[derive(Default)]
+struct Delivery<'a> {
+    frags: Vec<Fragment>,
+    files: HashSet<&'a str>,
+    /// Caracteres usados por los fragmentos entregados.
+    used: usize,
+    /// Rangos entregados por archivo, para descartar fragmentos contenidos en otro.
+    delivered: Vec<(&'a str, u32, u32)>,
+    delivered_ranked: Vec<&'a Ranked>,
+}
+
+impl<'a> Delivery<'a> {
+    /// El candidato cae dentro de un fragmento ya entregado del mismo archivo (solo lo local
+    /// tiene rangos).
+    fn covers(&self, c: &Candidate) -> bool {
+        c.origin.lines().is_some()
+            && self.delivered.iter().any(|(p, a, b)| {
+                *p == c.origin.path() && *a <= c.start_line() && c.end_line() <= *b
+            })
+    }
+
+    fn add(&mut self, rk: &'a Ranked, f: Fragment, cost: usize) {
+        self.used += cost;
+        self.files.insert(rk.candidate.origin.path());
+        self.delivered_ranked.push(rk);
+        self.frags.push(f);
+    }
+}
+
+/// Umbral del corte adaptativo según el nivel de detalle.
+fn cut_ratio(detail: Detail) -> f32 {
+    match detail {
+        Detail::Locate => LOCATE_CUT_RATIO,
+        _ => CUT_RATIO,
+    }
+}
+
+/// Score de referencia del corte adaptativo: el mejor resultado de texto, no las definiciones
+/// que impone la vía.
+fn top_score(r: &Retrieved) -> f32 {
+    r.ranked
+        .get(r.content_cap.unwrap_or(0))
+        .or(r.ranked.first())
+        .map_or(0.0, |x| x.score - x.boost)
+}
+
+/// Ajusta el candidato número `number` al espacio que queda (`room` de `avail`): recorta líneas
+/// o da el esquema hasta caber. `None` si no entra.
+fn fit_candidate(
+    q: &Query,
+    r: &Retrieved,
+    rk: &Ranked,
+    number: usize,
+    room: usize,
+    avail: usize,
+) -> Option<(Fragment, usize)> {
+    let l = &q.limits;
+    let delivered = number - 1;
+    // refs sin contenido: detail=refs, tope de la vía o resto tras el top
+    let no_content = l.detail == Detail::Refs
+        || r.content_cap.is_some_and(|cap| delivered >= cap)
+        || (l.detail == Detail::Auto && delivered >= AUTO_CONTENT)
+        || (l.detail == Detail::Locate && (delivered > 0 || rk.relevance != Relevance::High));
+    // ubicar: el contenido del primero deja al menos la mitad para el resto de la lista
+    let remaining = if l.detail == Detail::Locate && !no_content {
+        room.min(avail / 2)
+    } else {
+        room
+    };
+    let slot = Slot {
+        number,
+        remaining,
+        max_lines: l.max_fragment_lines,
+        no_content,
+        regex: r.route == Route::Regex,
+        definition: r.route == Route::Symbol || r.content_cap.is_some_and(|cap| delivered < cap),
+        locate: l.detail == Detail::Locate,
+    };
+    // sin lugar para el contenido: el primero al ubicar va como ref
+    let as_ref = Slot {
+        no_content: true,
+        remaining: room,
+        ..slot
+    };
+    let fitted = fit_fragment(rk, &slot).or_else(|| {
+        (!no_content && slot.locate)
+            .then(|| fit_fragment(rk, &as_ref))
+            .flatten()
+    });
+    // ubicar: un resultado sin contenido lleva sus líneas coincidentes, como `rg -n`
+    fitted.map(|(f, cost)| {
+        if (slot.locate || l.detail == Detail::Refs) && f.content.is_none() && f.schema.is_none() {
+            with_hits(rk, f, cost, &as_ref)
+        } else {
+            (f, cost)
+        }
+    })
+}
+
+/// Todo quedó bajo el umbral: refs de respaldo que entren (nunca un vacío silencioso).
+/// Devuelve si entregó alguna.
+fn fallback_refs<'a>(
+    q: &Query,
+    r: &'a Retrieved,
+    plan: &Plan,
+    delivery: &mut Delivery<'a>,
+    avail: usize,
+) -> bool {
+    let mut any = false;
+    for rk in plan.below.iter().take(FALLBACK_REFS).map(|&i| &r.ranked[i]) {
+        let c = &rk.candidate;
+        let mut f = make_fragment(rk, c.end_line(), None, false, c.signature.is_some());
+        if q.limits.detail == Detail::Locate {
+            f.hits = hit_lines(rk, r.route == Route::Regex, 1);
+            f.show_sig &= f.hits.is_empty();
+        }
+        let cost = render_fragment(delivery.frags.len() + 1, &f)
+            .chars()
+            .count();
+        if delivery.used + cost > avail {
+            break;
+        }
+        delivery.add(rk, f, cost);
+        any = true;
+    }
+    any
+}
+
+/// Búsqueda léxica donde ningún candidato contiene ningún término (ni sus sinónimos o formas):
+/// lo que hay solo coincide por la ruta o el ranking; no es un hallazgo.
+fn nothing_matched(r: &Retrieved, coverage: &[TermCoverage]) -> bool {
+    matches!(r.route, Route::Text | Route::Symbol | Route::Mixed)
+        && !coverage.is_empty()
+        && r.expanded.is_empty()
+        && coverage.iter().all(|c| c.candidates == 0)
+        && r.ranked
+            .iter()
+            .all(|rk| rk.present.len() == r.terms.len() && rk.candidate.matches.is_empty())
+}
+
+/// Estado de la respuesta; nunca un `empty` si hubo candidatos con coincidencias.
+fn status_of(
+    r: &Retrieved,
+    nothing_matched: bool,
+    fallback: bool,
+    frags: &[Fragment],
+    limited: bool,
+) -> Status {
+    // un plazo vencido manda sobre el resto: la IA tiene que saber que falta algo
+    if r.partial {
+        Status::Partial
+    } else if r.ranked.is_empty() || nothing_matched {
+        Status::Empty
+    } else if r.low_confidence || fallback || frags.is_empty() {
+        Status::Weak
+    } else if limited || frags.iter().any(|f| f.truncated) {
+        Status::Truncated
+    } else {
+        Status::Ok
+    }
+}
+
 fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKind) -> Response {
     let l = &q.limits;
-    let mut frags: Vec<Fragment> = Vec::new();
-    let mut files: HashSet<&str> = HashSet::new();
-    let mut used = 0usize;
+    let mut delivery = Delivery::default();
     let mut limit: Option<LimitKind> = None;
     let mut skipped_files = false;
     let mut cut: Option<CutKind> = None;
     let mut cut_count = 0usize;
-    let cut_ratio = match l.detail {
-        Detail::Locate => LOCATE_CUT_RATIO,
-        _ => CUT_RATIO,
-    };
-    // el corte adaptativo mide contra el mejor resultado de texto, no contra las definiciones de la vía
-    let top = r
-        .ranked
-        .get(r.content_cap.unwrap_or(0))
-        .or(r.ranked.first())
-        .map_or(0.0, |x| x.score - x.boost);
-    // rangos entregados por archivo, para descartar fragmentos contenidos en otro
-    let mut delivered: Vec<(&str, u32, u32)> = Vec::new();
-    let mut delivered_ranked: Vec<&Ranked> = Vec::new();
+    let cut_ratio = cut_ratio(l.detail);
+    let top = top_score(r);
     // true = entregado, descartado o fusionado (no cuenta como omitido)
     let mut settled = vec![false; r.ranked.len()];
     for &i in &plan.below {
@@ -565,123 +715,56 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     for &i in &plan.order {
         let rk = &r.ranked[i];
         let c = &rk.candidate;
-        // 1. corte adaptativo: salto de score respecto al primero (sin diversidad MMR)
+        // corte adaptativo: salto de score respecto al primero (sin diversidad MMR)
         if !plan.diversified && top > 0.0 && rk.score < cut_ratio * top {
             settled[i] = true;
             cut = Some(CutKind::ScoreGap);
             cut_count += 1;
             continue;
         }
-        // 1b. contenido en otro fragmento ya entregado del mismo archivo (solo lo local tiene rangos)
-        if c.origin.lines().is_some()
-            && delivered.iter().any(|(p, a, b)| {
-                *p == c.origin.path() && *a <= c.start_line() && c.end_line() <= *b
-            })
-        {
+        if delivery.covers(c) {
             settled[i] = true;
             continue;
         }
-        // 2. límite de fragmentos
-        if frags.len() >= l.max_fragments {
+        if delivery.frags.len() >= l.max_fragments {
             limit = Some(LimitKind::Fragments);
             break;
         }
-        let is_new = !files.contains(c.origin.path());
-        // 6. full: el archivo se entrega una sola vez
+        let is_new = !delivery.files.contains(c.origin.path());
+        // full: el archivo se entrega una sola vez
         if !is_new && l.detail == Detail::Full {
             settled[i] = true;
             continue;
         }
-        // 3. archivo nuevo con el cupo lleno: omitir y seguir
-        if is_new && files.len() >= l.max_files {
+        // archivo nuevo con el cupo lleno: omitir y seguir
+        if is_new && delivery.files.len() >= l.max_files {
             skipped_files = true;
             continue;
         }
-
-        // 4. refs sin contenido: detail=refs, tope de la vía o resto tras el top
-        let no_content = l.detail == Detail::Refs
-            || r.content_cap.is_some_and(|cap| frags.len() >= cap)
-            || (l.detail == Detail::Auto && frags.len() >= AUTO_CONTENT)
-            || (l.detail == Detail::Locate
-                && (!frags.is_empty() || rk.relevance != Relevance::High));
-        // 5. coste de cabecera + contenido; recortar líneas o dar el esquema hasta caber
-        let mut remaining = avail.saturating_sub(used);
-        // ubicar: el contenido del primero deja al menos la mitad para el resto de la lista
-        if l.detail == Detail::Locate && !no_content {
-            remaining = remaining.min(avail / 2);
-        }
-        let slot = Slot {
-            number: frags.len() + 1,
-            remaining,
-            max_lines: l.max_fragment_lines,
-            no_content,
-            regex: r.route == Route::Regex,
-            definition: r.route == Route::Symbol
-                || r.content_cap.is_some_and(|cap| frags.len() < cap),
-            locate: l.detail == Detail::Locate,
+        let number = delivery.frags.len() + 1;
+        let room = avail.saturating_sub(delivery.used);
+        let Some((f, cost)) = fit_candidate(q, r, rk, number, room, avail) else {
+            limit = Some(label);
+            break;
         };
-        let full_room = avail.saturating_sub(used);
-        // sin lugar para el contenido: el primero al ubicar va como ref
-        let as_ref = Slot {
-            no_content: true,
-            remaining: full_room,
-            ..slot
-        };
-        let fitted = fit_fragment(rk, &slot).or_else(|| {
-            (!no_content && slot.locate)
-                .then(|| fit_fragment(rk, &as_ref))
-                .flatten()
-        });
-        // ubicar: un resultado sin contenido lleva sus líneas coincidentes, como `rg -n`
-        let fitted = fitted.map(|(f, cost)| {
-            if (slot.locate || l.detail == Detail::Refs)
-                && f.content.is_none()
-                && f.schema.is_none()
-            {
-                with_hits(rk, f, cost, &as_ref)
-            } else {
-                (f, cost)
-            }
-        });
-        match fitted {
-            Some((f, cost)) => {
-                used += cost;
-                files.insert(c.origin.path());
-                settled[i] = true;
-                delivered.push((c.origin.path(), f.lines()[0], f.lines()[1]));
-                delivered_ranked.push(rk);
-                frags.push(f);
-            }
-            None => {
-                limit = Some(label);
-                break;
-            }
-        }
+        settled[i] = true;
+        delivery
+            .delivered
+            .push((c.origin.path(), f.lines()[0], f.lines()[1]));
+        delivery.add(rk, f, cost);
     }
-    // todo quedó bajo el umbral: entregar refs de respaldo (nunca un vacío silencioso)
-    let mut fallback = false;
-    if frags.is_empty() && limit.is_none() {
-        for rk in plan.below.iter().take(FALLBACK_REFS).map(|&i| &r.ranked[i]) {
-            let c = &rk.candidate;
-            let mut f = make_fragment(rk, c.end_line(), None, false, c.signature.is_some());
-            if l.detail == Detail::Locate {
-                f.hits = hit_lines(rk, r.route == Route::Regex, 1);
-                f.show_sig &= f.hits.is_empty();
-            }
-            let cost = render_fragment(frags.len() + 1, &f).chars().count();
-            if used + cost > avail {
-                break;
-            }
-            used += cost;
-            files.insert(c.origin.path());
-            delivered_ranked.push(rk);
-            frags.push(f);
-            fallback = true;
-        }
-    }
+    let fallback = delivery.frags.is_empty()
+        && limit.is_none()
+        && fallback_refs(q, r, plan, &mut delivery, avail);
     if limit.is_none() && skipped_files {
         limit = Some(LimitKind::Files);
     }
+    let Delivery {
+        mut frags,
+        mut files,
+        delivered_ranked,
+        ..
+    } = delivery;
     // ubicar con regex: las líneas (`hits`) ya muestran el texto; repetirlo en `[…]` es ruido
     if r.route == Route::Regex && matches!(l.detail, Detail::Locate | Detail::Refs) {
         for f in &mut frags {
@@ -693,38 +776,16 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     let coverage = term_coverage(&r.terms, &r.ranked, &delivered_ranked, &frags);
 
     let omitted_all = omitted_refs(&r.ranked, &settled);
-    let omitted_count = omitted_all.len();
-
     let distinct: HashSet<&str> = r.ranked.iter().map(|x| x.candidate.origin.path()).collect();
-    let any_truncated = frags.iter().any(|f| f.truncated);
-    // nunca un `empty` si hubo candidatos
-    // búsqueda léxica donde ningún candidato contiene ningún término (ni sus sinónimos o
-    // formas): lo que hay solo coincide por la ruta o el ranking; no es un hallazgo
-    let nothing_matched = matches!(r.route, Route::Text | Route::Symbol | Route::Mixed)
-        && !coverage.is_empty()
-        && r.expanded.is_empty()
-        && coverage.iter().all(|c| c.candidates == 0)
-        && r.ranked
-            .iter()
-            .all(|rk| rk.present.len() == r.terms.len() && rk.candidate.matches.is_empty());
-    let status = if r.ranked.is_empty() || nothing_matched {
-        Status::Empty
-    } else if r.low_confidence || fallback || frags.is_empty() {
-        Status::Weak
-    } else if limit.is_some() || any_truncated {
-        Status::Truncated
-    } else {
-        Status::Ok
-    };
-    // un plazo vencido manda sobre el resto: la IA tiene que saber que falta algo
-    let status = if r.partial { Status::Partial } else { status };
+    let nothing_matched = nothing_matched(r, &coverage);
+    let status = status_of(r, nothing_matched, fallback, &frags, limit.is_some());
     // sin coincidencia real no se entrega nada: un resultado sin relación no es un hallazgo
     let omitted_count = if nothing_matched {
         frags.clear();
         files.clear();
         0
     } else {
-        omitted_count
+        omitted_all.len()
     };
     // búsqueda de texto floja (sin contenido o con algún término sin ver): nombres del código
     let weak =
@@ -737,7 +798,7 @@ fn assemble(q: &Query, r: &Retrieved, plan: &Plan, avail: usize, label: LimitKin
     };
 
     Response {
-        schema_version: 6,
+        schema_version: RESPONSE_SCHEMA,
         sources: r.sources.clone(),
         query: q.text.clone(),
         status,

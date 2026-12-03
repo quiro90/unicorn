@@ -353,6 +353,9 @@ pub fn render_names(n: &crate::files::Names, max_chars: usize) -> String {
     s
 }
 
+/// Versión del formato de `NamesResponse` (JSON).
+pub const NAMES_SCHEMA: u32 = 5;
+
 /// Salida de `unicorn files`.
 #[derive(serde::Serialize)]
 pub struct NamesResponse<'a> {
@@ -374,7 +377,7 @@ impl<'a> NamesResponse<'a> {
             "ok"
         };
         Self {
-            schema_version: 5,
+            schema_version: NAMES_SCHEMA,
             query: "",
             status,
             filters,

@@ -779,27 +779,26 @@ pub struct Slice {
     pub numbered: bool,
 }
 
+impl Slice {
+    /// El archivo entero.
+    fn whole(path: String) -> Self {
+        Slice {
+            path,
+            from: 1,
+            to: None,
+            last: None,
+            matching: None,
+            numbered: false,
+        }
+    }
+}
+
 /// Archivo y rango de un comando de lectura (sirve con la herramienta real y con el respaldo).
 pub fn read_slices(tool: Tool, parsed: &[Arg], notes: &mut Vec<String>) -> Result<Vec<Slice>> {
     let files: Vec<String> = args::positionals(parsed)
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let base = |path: String| Slice {
-        path,
-        from: 1,
-        to: None,
-        last: None,
-        matching: None,
-        numbered: false,
-    };
-    let count = |names: &[&str], default: usize| -> (usize, bool) {
-        let raw = args::value(parsed, names).unwrap_or("");
-        match raw.strip_prefix('+') {
-            Some(n) => (n.parse().unwrap_or(1), true),
-            None => (raw.parse().unwrap_or(default), false),
-        }
-    };
     Ok(match tool {
         Tool::Cat => {
             let numbered = args::has(parsed, &["-n", "--number"]);
@@ -807,127 +806,146 @@ pub fn read_slices(tool: Tool, parsed: &[Arg], notes: &mut Vec<String>) -> Resul
                 .into_iter()
                 .map(|p| Slice {
                     numbered,
-                    ..base(p)
+                    ..Slice::whole(p)
                 })
                 .collect()
         }
         Tool::Head => {
-            let (n, _) = count(&["-n", "--lines", "-NUM"], 10);
+            let (n, _) = line_count(parsed);
             files
                 .into_iter()
                 .map(|p| Slice {
                     to: Some(n),
-                    ..base(p)
+                    ..Slice::whole(p)
                 })
                 .collect()
         }
-        Tool::Tail => {
-            let (n, from_start) = count(&["-n", "--lines", "-NUM"], 10);
-            files
-                .into_iter()
-                .map(|p| {
-                    if from_start {
-                        Slice {
-                            from: n.max(1),
-                            ..base(p)
-                        }
-                    } else {
-                        Slice {
-                            last: Some(n),
-                            ..base(p)
-                        }
-                    }
-                })
-                .collect()
-        }
-        Tool::Sed => {
-            let mut scripts: Vec<String> = args::values(parsed, &["-e", "--expression"])
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            let mut files = files;
-            if scripts.is_empty() && !files.is_empty() {
-                scripts.push(files.remove(0));
-            }
-            let extended = args::has(parsed, &["-E", "-r", "--regexp-extended"]);
-            let mut out = vec![];
-            for f in files {
-                for script in scripts.iter().flat_map(|s| s.split(';')) {
-                    let addr = script.trim().trim_end_matches('p');
-                    if let Some(re) = addr.strip_prefix('/').and_then(|a| a.strip_suffix('/')) {
-                        out.push(Slice {
-                            matching: Some(if extended {
-                                re.to_owned()
-                            } else {
-                                basic_to_extended(re)
-                            }),
-                            ..base(f.clone())
-                        });
-                        continue;
-                    }
-                    let (a, b) = addr.split_once(',').unwrap_or((addr, addr));
-                    let from = a.parse().unwrap_or(1);
-                    let to = if b == "$" {
-                        None
-                    } else {
-                        Some(b.parse().unwrap_or(from))
-                    };
-                    out.push(Slice {
-                        from,
-                        to,
-                        ..base(f.clone())
-                    });
-                }
-            }
-            out
-        }
-        Tool::GetContent => {
-            let mut paths = args::values_ci(parsed, &["-path", "-literalpath"])
-                .into_iter()
-                .flat_map(split_ps_list)
-                .collect::<Vec<_>>();
-            paths.extend(files);
-            let head = parse_num(
-                args::values_ci(parsed, &["-totalcount", "-head", "-first"])
-                    .first()
-                    .copied(),
-            );
-            let tail = parse_num(
-                args::values_ci(parsed, &["-tail", "-last"])
-                    .first()
-                    .copied(),
-            );
-            for a in parsed {
-                if let Arg::Flag(n, _) = a
-                    && !matches!(
-                        n.to_lowercase().as_str(),
-                        "-path"
-                            | "-literalpath"
-                            | "-totalcount"
-                            | "-head"
-                            | "-first"
-                            | "-tail"
-                            | "-last"
-                            | "-encoding"
-                            | "-raw"
-                            | "-erroraction"
-                            | "-ea"
-                    )
-                {
-                    notes.push(ignored(n, tool));
-                }
-            }
-            paths
-                .into_iter()
-                .map(|p| Slice {
-                    to: head,
-                    last: tail,
-                    ..base(p)
-                })
-                .collect()
-        }
+        Tool::Tail => tail_slices(parsed, files),
+        Tool::Sed => sed_slices(parsed, files),
+        Tool::GetContent => get_content_slices(tool, parsed, files, notes),
         _ => unreachable!("lectura"),
     })
+}
+
+/// Cantidad de líneas de `head`/`tail` (por defecto 10) y si venía como `+N` (desde la línea N).
+fn line_count(parsed: &[Arg]) -> (usize, bool) {
+    let raw = args::value(parsed, &["-n", "--lines", "-NUM"]).unwrap_or("");
+    match raw.strip_prefix('+') {
+        Some(n) => (n.parse().unwrap_or(1), true),
+        None => (raw.parse().unwrap_or(10), false),
+    }
+}
+
+/// `tail -n N` (las últimas N) o `tail -n +N` (desde la línea N).
+fn tail_slices(parsed: &[Arg], files: Vec<String>) -> Vec<Slice> {
+    let (n, from_start) = line_count(parsed);
+    files
+        .into_iter()
+        .map(|p| {
+            if from_start {
+                Slice {
+                    from: n.max(1),
+                    ..Slice::whole(p)
+                }
+            } else {
+                Slice {
+                    last: Some(n),
+                    ..Slice::whole(p)
+                }
+            }
+        })
+        .collect()
+}
+
+/// `sed -n 'A,Bp'`, `'Np'`, `'A,$p'` y `'/re/p'`, con varios scripts (`-e` o `;`).
+fn sed_slices(parsed: &[Arg], mut files: Vec<String>) -> Vec<Slice> {
+    let mut scripts: Vec<String> = args::values(parsed, &["-e", "--expression"])
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    // sin `-e`, el primer posicional es el script
+    if scripts.is_empty() && !files.is_empty() {
+        scripts.push(files.remove(0));
+    }
+    let extended = args::has(parsed, &["-E", "-r", "--regexp-extended"]);
+    let mut out = vec![];
+    for f in files {
+        for script in scripts.iter().flat_map(|s| s.split(';')) {
+            out.push(sed_address(script, extended, Slice::whole(f.clone())));
+        }
+    }
+    out
+}
+
+/// Un script de `sed` (`/re/p`, `A,Bp`, `A,$p`, `Np`) aplicado a `base`.
+fn sed_address(script: &str, extended: bool, base: Slice) -> Slice {
+    let addr = script.trim().trim_end_matches('p');
+    if let Some(re) = addr.strip_prefix('/').and_then(|a| a.strip_suffix('/')) {
+        let re = if extended {
+            re.to_owned()
+        } else {
+            basic_to_extended(re)
+        };
+        return Slice {
+            matching: Some(re),
+            ..base
+        };
+    }
+    let (a, b) = addr.split_once(',').unwrap_or((addr, addr));
+    let from = a.parse().unwrap_or(1);
+    let to = if b == "$" {
+        None
+    } else {
+        Some(b.parse().unwrap_or(from))
+    };
+    Slice { from, to, ..base }
+}
+
+/// Flags de `Get-Content` que se entienden; el resto se avisa como ignorado.
+const GET_CONTENT_KNOWN: &[&str] = &[
+    "-path",
+    "-literalpath",
+    "-totalcount",
+    "-head",
+    "-first",
+    "-tail",
+    "-last",
+    "-encoding",
+    "-raw",
+    "-erroraction",
+    "-ea",
+];
+
+/// `Get-Content -Path … [-TotalCount N | -Tail N]`.
+fn get_content_slices(
+    tool: Tool,
+    parsed: &[Arg],
+    files: Vec<String>,
+    notes: &mut Vec<String>,
+) -> Vec<Slice> {
+    let mut paths = args::values_ci(parsed, &["-path", "-literalpath"])
+        .into_iter()
+        .flat_map(split_ps_list)
+        .collect::<Vec<_>>();
+    paths.extend(files);
+    let first = |names: &[&str]| parse_num(args::values_ci(parsed, names).first().copied());
+    let head = first(&["-totalcount", "-head", "-first"]);
+    let tail = first(&["-tail", "-last"]);
+    for a in parsed {
+        if let Arg::Flag(n, _) = a
+            && !GET_CONTENT_KNOWN.contains(&n.to_lowercase().as_str())
+        {
+            notes.push(ignored(n, tool));
+        }
+    }
+    paths
+        .into_iter()
+        .map(|p| Slice {
+            to: head,
+            last: tail,
+            ..Slice::whole(p)
+        })
+        .collect()
 }
 
 /// Lee un archivo de texto entero; los binarios se avisan.

@@ -28,6 +28,8 @@ pub mod suggest;
 pub mod symbol;
 mod synonyms;
 pub mod syntax;
+#[cfg(test)]
+mod test_util;
 pub mod tokenize;
 pub mod tokens;
 pub mod walk;

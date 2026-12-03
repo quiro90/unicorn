@@ -30,7 +30,6 @@ struct Count {
     weak: u32,
     at: u64,
     /// Huella de la última consulta vacía o débil.
-    #[serde(default)]
     words: Vec<u32>,
 }
 
@@ -124,16 +123,16 @@ fn record_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::TempPath;
+
+    const LIMITS: Strikes = Strikes { empty: 2, weak: 3 };
 
     #[test]
     fn strikes_count_reset_and_expire() {
-        let file =
-            std::env::temp_dir().join(format!("unicorn-strikes-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&file);
-        let limits = Strikes { empty: 2, weak: 3 };
-        let cwd = Path::new("/p");
-        let r = |s, t| record_in(&file, cwd, &[], s, &limits, t);
+        let file = TempPath::new("strikes.json");
+        let r = |s, t| record_in(&file, Path::new("/p"), &[], s, &LIMITS, t);
         assert_eq!(r(Status::Weak, 100).streak, 1);
+        // un error de la herramienta no cuenta ni reinicia
         assert_eq!(r(Status::Error, 101).streak, 0);
         let second = r(Status::Weak, 102);
         assert_eq!((second.streak, second.stop()), (2, false));
@@ -143,27 +142,20 @@ mod tests {
         assert!(r(Status::Empty, 106).stop());
         // pasado el tiempo, vuelve a cero
         assert_eq!(r(Status::Empty, 106 + RESET_AFTER).streak, 1);
-        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
     fn only_similar_searches_add_up() {
-        let file = std::env::temp_dir().join(format!(
-            "unicorn-strikes-similar-{}.json",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&file);
-        let limits = Strikes { empty: 2, weak: 3 };
-        let root = Path::new("/p");
-        let r = |w: &[u32], t| record_in(&file, root, w, Status::Empty, &limits, t);
+        let file = TempPath::new("strikes-similar.json");
+        let r = |root: &str, w: &[u32], t| {
+            record_in(&file, Path::new(root), w, Status::Empty, &LIMITS, t)
+        };
         // dos vacías distintas (por ejemplo, dos agentes en el mismo proyecto) no llegan al tope
-        assert_eq!(r(&[1, 2], 100).streak, 1);
-        assert!(!r(&[7, 8], 101).stop());
+        assert_eq!(r("/p", &[1, 2], 100).streak, 1);
+        assert!(!r("/p", &[7, 8], 101).stop());
         // dos parecidas sí
-        assert!(r(&[7, 8, 9], 102).stop());
+        assert!(r("/p", &[7, 8, 9], 102).stop());
         // otro proyecto lleva su propia cuenta
-        let other = record_in(&file, Path::new("/q"), &[7, 8], Status::Empty, &limits, 103);
-        assert_eq!(other.streak, 1);
-        let _ = std::fs::remove_file(&file);
+        assert_eq!(r("/q", &[7, 8], 103).streak, 1);
     }
 }

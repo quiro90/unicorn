@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
-use super::super::extract::convert;
-use super::super::{Client, Document, Policy, SourceClient, Store};
 use crate::config::WebConfig;
+use crate::sources::extract::{Extracted, convert};
+use crate::sources::{Client, Document, Policy, SourceClient, Store};
 
 /// Nombre de la fuente con el que se piden y se cachean las páginas.
 const NAME: &str = "web";
@@ -43,7 +43,7 @@ impl WebReader {
         let json = (!page.is_html()).then(|| readable_json(&text)).flatten();
         let is_json = json.is_some();
         let extracted = match json {
-            Some(json) => super::super::extract::Extracted {
+            Some(json) => Extracted {
                 markdown: json,
                 ..Default::default()
             },

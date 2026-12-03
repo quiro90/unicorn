@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::found::Found;
 use super::tool::Tool;
-use super::{builtin, exec, execute_in, real};
+use super::{builtin, exec, execute_in, execute_in_measured, real};
 use crate::config::Run;
 use crate::tokens::estimate_tokens;
 
@@ -284,4 +284,29 @@ fn counts_show_the_total_and_raw_output_stays() {
     let out = execute_in(&s(&["find", ".", "-name", "*.rs"]), &dir).unwrap();
     assert!(out.starts_with("-- 4 files ("), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn measuring_counts_what_the_page_showed() {
+    let cwd = fixture();
+    let rank = s(&["rg", "-n", "-i", "opacity", "--words", "set layer opacity"]);
+    let (out, sample) = execute_in_measured(&rank, &cwd).unwrap();
+    assert_eq!(
+        out,
+        execute_in(&rank, &cwd).unwrap(),
+        "medir no cambia la salida"
+    );
+    assert!(sample.files > 0 && sample.parts > 0, "{sample:?}");
+    assert!(
+        sample.top_bytes > 0 && !sample.fingerprint.is_empty(),
+        "{sample:?}"
+    );
+    assert_eq!(sample.chars_out, out.chars().count());
+    // el texto tal cual no anota: 0 archivos, 0 fragmentos y sin archivo top
+    let (_, plain) = execute_in_measured(&s(&["cat", "src/layer.rs"]), &cwd).unwrap();
+    assert_eq!(
+        (plain.files, plain.parts, plain.top_bytes),
+        (0, 0, 0),
+        "{plain:?}"
+    );
 }

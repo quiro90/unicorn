@@ -584,6 +584,9 @@ pub struct SchemaMember {
     pub symbol: String,
 }
 
+/// Versión del formato de `Response` (JSON); subirla al cambiar campos.
+pub const RESPONSE_SCHEMA: u32 = 6;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Response {
     pub schema_version: u32,

@@ -38,6 +38,6 @@
 
 ## Hecho
 
-- `crates/unicorn-core/src/stats.rs`: `project_root`, `key`, `Project`/`Stats`/`Sample`, `measure` (anotaciones por hilo: `note_page` desde `run/page.rs`; caché con contadores atómicos de proceso y diferencia por consulta), `update_in` (temporal `stats.json.<pid>.tmp` + `rename`; si no se lee o no se renombra, no toca nada), `apply`, `record`, `record_index`, `reset`, `UNICORN_STATS=0`.
+- `crates/unicorn-core/src/stats.rs`: `project_root`, `key`, `Project`/`Stats`/`Sample`, `measure` (anotaciones por hilo: `note_page` desde `run/page.rs`; caché con contadores atómicos de proceso y diferencia por consulta), `update_in` (temporal `stats.json.<pid>.tmp` + `rename`; si no se lee o no se renombra, no toca nada), `apply` (con `Project::close_search` y `min_set`: una sola regla para cerrar búsquedas y sumar proyectos, desde unicorn-stats-calidad), `record`, `record_index`, `reset`, `UNICORN_STATS=0`.
 - `run::execute_in_measured` / `execute_measured`; `execute_in` sigue igual por fuera. CLI (`main.rs`): imprime, `flush` y después `stats::record`. MCP (`mcp.rs`): `std::thread::spawn` con el registro, la respuesta no lo espera.
-- Tests: `stats::tests` (suma, intentos, p95, archivo roto no se pisa, el JSON no tiene texto) y `tests/cli.rs::queries_are_counted_and_shown_in_admin_stats`.
+- Tests: `stats::tests` (suma, intentos, consultas sin palabras, cierre de búsqueda, total con búsquedas en curso, p95, archivo roto no se pisa, el JSON no tiene texto), `run::tests_tools::measuring_counts_what_the_page_showed` y `tests/cli.rs::queries_are_counted_without_their_text_or_changing_the_output`.

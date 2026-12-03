@@ -53,16 +53,29 @@ pub struct Project {
     pub index_ms: u64,
 }
 
+/// El menor de dos valores donde 0 es "sin dato" (primera consulta, mínimo de intentos).
+fn min_set<T: Ord + Default>(a: T, b: T) -> T {
+    let zero = T::default();
+    match (a, b) {
+        (a, b) if a == zero => b,
+        (a, b) if b == zero => a,
+        (a, b) => a.min(b),
+    }
+}
+
 impl Project {
     /// Intentos por búsqueda: mínimo y máximo, contando la búsqueda en curso.
     pub fn tries_range(&self) -> (u32, u32) {
-        let cur = self.tries_cur;
-        let min = match (self.tries_min, cur) {
-            (0, c) => c,
-            (m, 0) => m,
-            (m, c) => m.min(c),
-        };
-        (min, self.tries_max.max(cur))
+        (
+            min_set(self.tries_min, self.tries_cur),
+            self.tries_max.max(self.tries_cur),
+        )
+    }
+
+    /// Cierra la búsqueda en curso: sus intentos pasan al mínimo y al máximo.
+    fn close_search(&mut self) {
+        (self.tries_min, self.tries_max) = self.tries_range();
+        self.tries_cur = 0;
     }
 
     /// p95 aproximado (ms): el límite del rango donde se llega al 95 % de las consultas.
@@ -82,11 +95,9 @@ impl Project {
         None
     }
 
+    /// Suma `other` (para el total de `--all`). Las búsquedas en curso de los dos se cierran.
     fn add(&mut self, other: &Project) {
-        self.since = match (self.since, other.since) {
-            (0, s) | (s, 0) => s,
-            (a, b) => a.min(b),
-        };
+        self.since = min_set(self.since, other.since);
         self.last = self.last.max(other.last);
         self.queries += other.queries;
         self.ms_total += other.ms_total;
@@ -98,14 +109,10 @@ impl Project {
         self.tokens_out += other.tokens_out;
         self.tokens_avoided += other.tokens_avoided;
         self.searches += other.searches;
+        self.close_search();
         let (min, max) = other.tries_range();
-        let (own_min, own_max) = self.tries_range();
-        self.tries_min = match (own_min, min) {
-            (0, m) | (m, 0) => m,
-            (a, b) => a.min(b),
-        };
-        self.tries_max = own_max.max(max);
-        self.tries_cur = 0;
+        self.tries_min = min_set(self.tries_min, min);
+        self.tries_max = self.tries_max.max(max);
         self.cache_hit += other.cache_hit;
         self.cache_miss += other.cache_miss;
         self.index_runs += other.index_runs;
@@ -129,6 +136,15 @@ impl Stats {
             t.add(p);
         }
         t
+    }
+
+    /// El proyecto de `root`, creado si hace falta con `since = now`.
+    fn project(&mut self, root: &Path, now: u64) -> &mut Project {
+        let p = self.projects.entry(key(root)).or_default();
+        if p.since == 0 {
+            p.since = now;
+        }
+        p
     }
 }
 
@@ -212,6 +228,13 @@ pub fn similar(prev: &[u32], new: &[u32]) -> bool {
 }
 
 // ---- lo que se anota durante una consulta ----
+//
+// `measure` abre una anotación por hilo mientras corre la consulta y la cierra al terminar.
+// Adentro, los strikes leen la huella (`current_fingerprint`) y las páginas de `run/page.rs`
+// anotan lo que mostraron (`note_page`). Se anota en vez de devolverlo porque el texto pasa por
+// `run_in`, `local` y `web` antes de llegar acá, y devolverlo cambiaría todas esas firmas solo
+// para las estadísticas. Lo que no anota (texto tal cual, errores, web) cuenta 0 archivos y 0
+// fragmentos; fuera de `measure`, anotar no hace nada.
 
 #[derive(Debug, Default)]
 struct Call {
@@ -243,6 +266,7 @@ fn cache_counts() -> (u64, u64) {
 }
 
 /// Lo que mostró una página: archivos, fragmentos de la etapa alta y el archivo del primero.
+/// La última anotación de la consulta gana.
 pub(crate) fn note_page(files: usize, parts: usize, top: Option<&str>) {
     CALL.with(|c| {
         if let Some(call) = c.borrow_mut().as_mut() {
@@ -344,10 +368,7 @@ pub fn update_in(path: &Path, change: impl FnOnce(&mut Stats)) -> bool {
 
 /// Suma una consulta al proyecto de `sample`.
 pub fn apply(stats: &mut Stats, sample: &Sample, now: u64) {
-    let p = stats.projects.entry(key(&sample.root)).or_default();
-    if p.since == 0 {
-        p.since = now;
-    }
+    let p = stats.project(&sample.root, now);
     let same_search = p.queries > 0
         && !sample.fingerprint.is_empty()
         && now.saturating_sub(p.last) < SAME_SEARCH_SECS
@@ -356,14 +377,7 @@ pub fn apply(stats: &mut Stats, sample: &Sample, now: u64) {
     if same_search {
         p.tries_cur += 1;
     } else {
-        if p.tries_cur > 0 {
-            p.tries_min = if p.tries_min == 0 {
-                p.tries_cur
-            } else {
-                p.tries_min.min(p.tries_cur)
-            };
-            p.tries_max = p.tries_max.max(p.tries_cur);
-        }
+        p.close_search();
         p.searches += 1;
         p.tries_cur = 1;
         // estimado conservador: el archivo top entero menos lo entregado, una vez por búsqueda
@@ -403,10 +417,7 @@ pub fn record_index(root: &Path, ms: u64) {
     }
     if let Some(path) = file() {
         update_in(&path, |s| {
-            let p = s.projects.entry(key(root)).or_default();
-            if p.since == 0 {
-                p.since = now();
-            }
+            let p = s.project(root, now());
             p.index_runs += 1;
             p.index_ms += ms;
         });
@@ -432,15 +443,18 @@ pub fn reset(root: Option<&Path>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::TempPath;
 
-    fn sample(root: &str, ms: u64, fp: &[u32], top: u64, out: usize) -> Sample {
+    /// Una consulta de `root` con huella `fp`: 10 ms, 2 archivos, 3 fragmentos, 10 caracteres,
+    /// un acierto de caché y sin archivo top. Los tests cambian lo que miden.
+    fn query(root: &str, fp: &[u32]) -> Sample {
         Sample {
             root: PathBuf::from(root),
-            ms,
+            ms: 10,
             files: 2,
             parts: 3,
-            chars_out: out,
-            top_bytes: top,
+            chars_out: 10,
+            top_bytes: 0,
             fingerprint: fp.to_vec(),
             cache_hit: 1,
             cache_miss: 0,
@@ -450,25 +464,73 @@ mod tests {
     #[test]
     fn queries_add_up_and_similar_ones_are_tries_of_one_search() {
         let mut s = Stats::default();
-        apply(&mut s, &sample("/p", 30, &[1, 2], 2400, 240), 1000);
-        apply(&mut s, &sample("/p", 150, &[1, 2, 3], 2400, 240), 1010);
-        apply(&mut s, &sample("/p", 40, &[2, 3], 0, 240), 1020);
-        apply(&mut s, &sample("/p", 10, &[9], 1200, 2400), 1030);
+        // 2400 bytes de archivo top = 1000 tokens; 240 caracteres entregados = 100 tokens
+        let top = |fp, ms, top_bytes, chars_out| Sample {
+            ms,
+            top_bytes,
+            chars_out,
+            ..query("/p", fp)
+        };
+        apply(&mut s, &top(&[1, 2], 30, 2400, 240), 1000);
+        apply(&mut s, &top(&[1, 2, 3], 150, 2400, 240), 1010);
+        apply(&mut s, &top(&[2, 3], 40, 0, 240), 1020);
+        apply(&mut s, &top(&[9], 10, 1200, 2400), 1030);
         let p = &s.projects["/p"];
         assert_eq!((p.queries, p.searches, p.tries_cur), (4, 2, 1));
         assert_eq!(p.tries_range(), (1, 3));
         assert_eq!((p.files, p.parts, p.cache_hit), (8, 12, 4));
-        // 1000 - 100 tokens en la primera búsqueda; la segunda entregó más que el archivo
+        // 1000 - 100 en la primera búsqueda; la segunda entregó más que el archivo
         assert_eq!(p.tokens_avoided, 900);
         assert_eq!(p.ms_total, 230);
         assert_eq!(p.p95_ms(), Some(200));
         // pasado el tiempo, una parecida abre otra búsqueda
-        apply(
-            &mut s,
-            &sample("/p", 10, &[9], 0, 10),
-            1030 + SAME_SEARCH_SECS,
-        );
+        apply(&mut s, &query("/p", &[9]), 1030 + SAME_SEARCH_SECS);
         assert_eq!(s.projects["/p"].searches, 3);
+    }
+
+    #[test]
+    fn queries_without_words_are_always_a_new_search() {
+        let mut s = Stats::default();
+        apply(&mut s, &query("/p", &[]), 100);
+        apply(&mut s, &query("/p", &[]), 101);
+        let p = &s.projects["/p"];
+        assert_eq!((p.searches, p.tries_range()), (2, (1, 1)));
+        assert_eq!(p.since, 100);
+    }
+
+    #[test]
+    fn closing_a_search_keeps_its_tries() {
+        let mut p = Project {
+            tries_min: 2,
+            tries_max: 4,
+            ..Project::default()
+        };
+        // sin búsqueda en curso no cambia nada
+        p.close_search();
+        assert_eq!((p.tries_min, p.tries_max, p.tries_cur), (2, 4, 0));
+        p.tries_cur = 1;
+        p.close_search();
+        assert_eq!((p.tries_min, p.tries_max, p.tries_cur), (1, 4, 0));
+        p.tries_cur = 6;
+        assert_eq!(p.tries_range(), (1, 6));
+        assert_eq!((min_set(0, 3), min_set(3, 0), min_set(5, 3)), (3, 3, 3));
+    }
+
+    #[test]
+    fn totals_merge_projects_and_their_searches_in_progress() {
+        let mut s = Stats::default();
+        apply(&mut s, &query("/a", &[1]), 100);
+        apply(&mut s, &query("/a", &[1]), 101);
+        apply(&mut s, &query("/a", &[1]), 102);
+        apply(&mut s, &query("/b", &[2]), 50);
+        let t = s.total();
+        assert_eq!((t.queries, t.searches, t.since, t.last), (4, 2, 50, 102));
+        // /a lleva 3 intentos en curso y /b 1: cuentan para el mínimo y el máximo
+        assert_eq!(t.tries_range(), (1, 3));
+        assert_eq!(t.tries_cur, 0);
+        // el índice solo (sin consultas) también da `since`
+        s.project(Path::new("/c"), 0).index_runs = 1;
+        assert_eq!(s.total().since, 50);
     }
 
     #[test]
@@ -487,10 +549,9 @@ mod tests {
 
     #[test]
     fn writing_is_safe_and_never_keeps_text() {
-        let dir = std::env::temp_dir().join(format!("unicorn-stats-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TempPath::new("stats");
         let path = dir.join(FILE);
-        let s = sample("/p", 5, &fingerprint(["secret_token_name"]), 10, 10);
+        let s = query("/p", &fingerprint(["secret_token_name"]));
         assert!(update_in(&path, |st| apply(st, &s, 1)));
         assert!(update_in(&path, |st| apply(st, &s, 2)));
         let text = std::fs::read_to_string(&path).unwrap();
@@ -500,28 +561,16 @@ mod tests {
         std::fs::write(&path, "{ roto").unwrap();
         assert!(!update_in(&path, |st| apply(st, &s, 3)));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ roto");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn subfolders_share_the_project_root() {
-        let base = std::env::temp_dir().join(format!("unicorn-root-{}", std::process::id()));
+        let base = TempPath::new("root");
         let deep = base.join("src").join("a");
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::create_dir_all(base.join(".git")).unwrap();
         let root = project_root(&base);
         assert_eq!(project_root(&deep), root);
         assert_eq!(key(&root), key(&crate::index::absolute(&base)));
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn totals_merge_projects() {
-        let mut s = Stats::default();
-        apply(&mut s, &sample("/a", 10, &[1], 0, 10), 100);
-        apply(&mut s, &sample("/b", 20, &[2], 0, 10), 50);
-        let t = s.total();
-        assert_eq!((t.queries, t.searches, t.since, t.last), (2, 2, 50, 100));
-        assert_eq!(t.tries_range(), (1, 1));
     }
 }

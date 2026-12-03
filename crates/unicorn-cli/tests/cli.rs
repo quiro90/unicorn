@@ -131,17 +131,23 @@ fn the_mcp_server_has_one_tool_described_by_the_skill() {
     let _ = child.wait();
 }
 
-#[test]
-fn queries_are_counted_and_shown_in_admin_stats() {
-    let home = std::env::temp_dir().join(format!("unicorn-cli-stats-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::write(home.join("unicorn.toml"), "[ui]\nlanguage = \"es\"\n").unwrap();
-    let run = |args: &[&str]| {
+/// Corre `unicorn` sobre el fixture con su propia carpeta de usuario, en español.
+struct Home(PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Self {
+        let home = std::env::temp_dir().join(format!("unicorn-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("unicorn.toml"), "[ui]\nlanguage = \"es\"\n").unwrap();
+        Home(home)
+    }
+
+    fn run(&self, args: &[&str]) -> String {
         let out = Command::new(cargo_bin("unicorn"))
             .args(args)
             .current_dir(fixture())
-            .env("UNICORN_HOME", &home)
+            .env("UNICORN_HOME", &self.0)
             .output()
             .unwrap();
         assert!(
@@ -150,27 +156,66 @@ fn queries_are_counted_and_shown_in_admin_stats() {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8(out.stdout).unwrap()
-    };
-    let first = run(&["rg", "-n", "-i", "opacity", "--words", "set layer opacity"]);
-    run(&["rg", "-n", "-i", "opacity", "--words", "layer opacity"]);
-    let stats = std::fs::read_to_string(home.join("stats.json")).unwrap();
+    }
+
+    /// Dos consultas parecidas: una búsqueda con 2 intentos.
+    fn two_queries(&self) -> String {
+        let first = self.run(&["rg", "-n", "-i", "opacity", "--words", "set layer opacity"]);
+        self.run(&["rg", "-n", "-i", "opacity", "--words", "layer opacity"]);
+        first
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn queries_are_counted_without_their_text_or_changing_the_output() {
+    let home = Home::new("stats-count");
+    let first = home.two_queries();
+    let stats = std::fs::read_to_string(home.0.join("stats.json")).unwrap();
     assert!(stats.contains("\"queries\":2"), "{stats}");
     assert!(
         !stats.contains("opacity"),
         "sin texto de consultas: {stats}"
     );
-    // la salida para la IA no cambia
     assert!(first.starts_with("-- high relevance ("), "{first}");
-    // la ventana sale en texto plano (salida redirigida), en español
-    let view = run(&["admin", "stats"]);
+}
+
+#[test]
+fn admin_stats_shows_resets_and_lists_projects() {
+    let home = Home::new("stats-view");
+    assert!(
+        home.run(&["admin", "stats"])
+            .starts_with("Sin estadísticas todavía")
+    );
+    home.two_queries();
+    // salida redirigida: texto plano, en español, con los links
+    let view = home.run(&["admin", "stats"]);
     assert!(view.contains("Consultas\n2 en 1 búsquedas"), "{view}");
     assert!(
-        view.contains("☕ https://cafecito.app/juanquiroga"),
+        view.ends_with("💌 https://www.paypal.com/ncp/payment/PJXDUSBHSE8DE\n"),
         "{view}"
     );
     assert!(!view.contains('\x1b'), "{view}");
+    // con --all: el total y una línea por proyecto (la raíz es el repo, con el nombre que tenga)
+    let all = home.run(&["admin", "stats", "--all"]);
+    assert!(all.contains("todos los proyectos (1)"), "{all}");
+    let projects = all.split_once("\nProyectos\n").map(|(_, rest)| rest);
+    assert!(
+        projects.is_some_and(|rest| rest.lines().next().unwrap().contains(" · 2 consultas · ")),
+        "{all}"
+    );
     // reinicio
-    assert!(run(&["admin", "stats", "--reset"]).contains("reiniciadas"));
-    assert!(run(&["admin", "stats"]).starts_with("Sin estadísticas todavía"));
-    let _ = std::fs::remove_dir_all(&home);
+    assert!(
+        home.run(&["admin", "stats", "--reset"])
+            .contains("reiniciadas")
+    );
+    assert!(
+        home.run(&["admin", "stats"])
+            .starts_with("Sin estadísticas todavía")
+    );
 }

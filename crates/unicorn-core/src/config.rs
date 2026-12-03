@@ -158,12 +158,6 @@ impl Default for Ui {
     }
 }
 
-/// `es` si el idioma empieza con `es` (`es-AR`, `es_ES`), si no `en`.
-fn ui_language(lang: &str) -> String {
-    let lang = lang.trim().to_ascii_lowercase();
-    if lang.starts_with("es") { "es" } else { "en" }.to_owned()
-}
-
 /// Configuración resuelta de `unicorn.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
@@ -292,13 +286,9 @@ impl Config {
         };
         let raw = layer(project, "del proyecto")?.over(layer(user, "del usuario")?);
         let d = Config::default();
+        // lo escribe el instalador; sin la clave, inglés
         let ui = Ui {
-            language: raw
-                .ui
-                .language
-                .as_deref()
-                .or(locale.as_deref())
-                .map_or_else(|| d.ui.language.clone(), ui_language),
+            language: raw.ui.language.unwrap_or_else(|| d.ui.language.clone()),
         };
         let cfg = Config {
             ui,
@@ -353,6 +343,9 @@ impl Config {
         }
         if self.run.max_lines == 0 {
             bail!("run.max_lines debe ser mayor que 0");
+        }
+        if !matches!(self.ui.language.as_str(), "es" | "en") {
+            bail!("ui.language debe ser \"es\" o \"en\"");
         }
         if self.strikes.empty == 0 || self.strikes.weak == 0 {
             bail!("strikes: empty y weak deben ser mayores que 0");
@@ -444,38 +437,13 @@ mod tests {
     }
 
     #[test]
-    fn ui_language_from_file_locale_or_english() {
-        let ui = |user: Option<&str>, locale: Option<&str>| {
-            Config::parse(user, None, locale.map(str::to_owned))
-                .unwrap()
-                .ui
-                .language
-        };
-        assert_eq!(
-            ui(
-                Some(
-                    "[ui]
-language = \"es\"
-"
-                ),
-                Some("en-US")
-            ),
-            "es"
-        );
-        assert_eq!(
-            ui(
-                Some(
-                    "[ui]
-language = \"en\"
-"
-                ),
-                Some("es-AR")
-            ),
-            "en"
-        );
-        assert_eq!(ui(None, Some("es_ES")), "es");
-        assert_eq!(ui(None, Some("fr-FR")), "en");
-        assert_eq!(ui(None, None), "en");
+    fn ui_language_is_es_or_en_and_english_without_the_key() {
+        let parse = |user: &str| Config::parse(Some(user), None, Some("es-AR".into()));
+        assert_eq!(parse("[ui]\nlanguage = \"es\"").unwrap().ui.language, "es");
+        assert_eq!(parse("[ui]\nlanguage = \"en\"").unwrap().ui.language, "en");
+        // sin la clave no se mira el idioma del sistema
+        assert_eq!(parse("").unwrap().ui.language, "en");
+        assert!(parse("[ui]\nlanguage = \"es-AR\"").is_err());
     }
 
     #[test]
