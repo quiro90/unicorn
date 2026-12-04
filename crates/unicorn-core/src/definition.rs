@@ -170,7 +170,7 @@ fn is_identifier(word: &str) -> bool {
 
 /// Lo que sigue a la línea de declaración abre un cuerpo, asigna un valor o es una macro
 /// o una opción, y no termina en `;` antes (un prototipo de C/C++ o una declaración suelta).
-fn has_body(from: &[&str]) -> bool {
+pub(crate) fn has_body(from: &[&str]) -> bool {
     let first = from[0].trim_start();
     if first.starts_with('#') || !first.contains('(') && first.contains('=') {
         return true;

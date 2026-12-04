@@ -20,7 +20,7 @@ mod rank;
 mod score;
 mod text;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub use doc::{Block, Doc, Kind, slug};
 pub use text::sentences;
@@ -84,36 +84,42 @@ pub fn pick_with(
     max_tokens: usize,
     embed: impl FnOnce(&[String]) -> Option<Embedded>,
 ) -> Picked {
-    let all = prepare(doc, terms, max_tokens);
-    let texts: Vec<String> = all
-        .iter()
-        .take(MAX_EMBEDDED)
-        .map(|b| b.text.clone())
-        .collect();
+    let (all, origins) = prepare(doc, terms, max_tokens);
+    let lexical = if terms.is_empty() {
+        vec![]
+    } else {
+        score::scores(&all, terms)
+    };
+    let indices = if terms.is_empty() {
+        (0..all.len().min(MAX_EMBEDDED)).collect()
+    } else {
+        embedding_indices(&all, &lexical)
+    };
+    let texts: Vec<_> = indices.iter().map(|&i| all[i].text.clone()).collect();
     let embedded = (!texts.is_empty())
         .then(|| embed(&texts))
         .flatten()
         .unwrap_or_default();
-    let vectors: Vec<Option<&Vec<f32>>> = (0..all.len())
-        .map(|i| embedded.vectors.get(i).and_then(Option::as_ref))
-        .collect();
-    let mut central = rank::textrank(&embedded.vectors);
-    central.resize(all.len(), 0.0);
+    let batch_central = rank::textrank(&embedded.vectors);
+    let mut vectors = vec![None; all.len()];
+    let mut central = vec![0.0; all.len()];
+    let mut similarity = vec![0.0; all.len()];
+    for (k, &i) in indices.iter().enumerate() {
+        vectors[i] = embedded.vectors.get(k).and_then(Option::as_ref);
+        central[i] = batch_central.get(k).copied().unwrap_or_default();
+        similarity[i] = embedded
+            .similarity
+            .get(k)
+            .copied()
+            .flatten()
+            .unwrap_or_default()
+            / Model::Text.high();
+    }
     if terms.is_empty() {
         let chosen = outline(&all, max_tokens, &central);
         return render(&all, chosen, true);
     }
-    let lexical = score::scores(&all, terms);
     let best_lexical = lexical.iter().copied().fold(0.0f32, f32::max);
-    let high = Model::Text.high();
-    let similarity = |i: usize| {
-        embedded
-            .similarity
-            .get(i)
-            .copied()
-            .flatten()
-            .map_or(0.0, |s| s / high)
-    };
     let total: Vec<f32> = (0..all.len())
         .map(|i| {
             let l = if best_lexical > 0.0 {
@@ -121,14 +127,25 @@ pub fn pick_with(
             } else {
                 0.0
             };
-            let s = similarity(i);
+            let s = similarity[i];
             if all[i].kind == Kind::Heading || (l == 0.0 && s < SEMANTIC_FLOOR) {
                 return 0.0;
             }
             l + SEMANTIC_WEIGHT * s + CENTRAL_WEIGHT * central[i]
         })
         .collect();
-    let picked = select(&all, &total, &vectors, max_tokens);
+    // un párrafo largo sin señal semántica se recorta a las oraciones con la pregunta; si el
+    // motor lo eligió, la respuesta puede ser una paráfrasis: va entero
+    let texts: Vec<String> = (0..all.len())
+        .map(|i| {
+            if all[i].kind == Kind::Paragraph && similarity[i] < SEMANTIC_FLOOR {
+                focus(&all[i].text, terms)
+            } else {
+                all[i].text.clone()
+            }
+        })
+        .collect();
+    let (picked, chosen) = select(&all, &origins, &texts, &total, &vectors, max_tokens);
     let Some(&best) = picked.first() else {
         // nada nombra la pregunta ni se le parece: la estructura de la página, para que la IA
         // vea qué hay (y la búsqueda cuenta como débil)
@@ -137,9 +154,7 @@ pub fn pick_with(
     };
     let tokens = score::block_tokens(&all[best]);
     let answered = terms.iter().filter(|t| tokens.contains(t)).count() * 2 >= terms.len()
-        || similarity(best) >= 1.0;
-    let used: usize = picked.iter().map(|&i| cost(&all[i].text)).sum();
-    let chosen = with_context(&all, picked, max_tokens.saturating_sub(used));
+        || similarity[best] >= 1.0;
     render(&all, chosen, answered)
 }
 
@@ -200,47 +215,91 @@ fn cost(text: &str) -> usize {
     estimate_tokens(text) + 1
 }
 
-/// Bloques sin ruido; un párrafo largo, recortado a sus oraciones con la pregunta (y las
-/// vecinas) y partido en grupos de oraciones enteras si no entra en un tercio del tope.
-fn prepare(doc: &Doc, terms: &[String], max_tokens: usize) -> Vec<Block> {
+/// Bloques sin ruido; un párrafo largo, partido en grupos de oraciones enteras si no entra en un
+/// tercio del tope (el recorte a las oraciones con la pregunta va después del motor semántico).
+/// También el bloque del documento de cada uno: el contexto no se pega a través de uno eliminado.
+fn prepare(doc: &Doc, terms: &[String], max_tokens: usize) -> (Vec<Block>, Vec<usize>) {
     let limit = (max_tokens / 3).max(40);
-    doc.blocks
+    let mut blocks = Vec::new();
+    let mut origins = Vec::new();
+    for (i, b) in doc
+        .blocks
         .iter()
-        .filter(|b| !clean::is_noise(b, terms))
-        .cloned()
-        .map(|mut b| {
-            if b.kind == Kind::Paragraph {
-                b.text = focus(
-                    &b.text.split_whitespace().collect::<Vec<_>>().join(" "),
-                    terms,
-                );
+        .enumerate()
+        .filter(|(_, b)| !clean::is_noise(b, terms))
+    {
+        let mut b = b.clone();
+        if b.kind == Kind::Paragraph {
+            b.text = b.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+        if b.kind == Kind::Paragraph && estimate_tokens(&b.text) > limit {
+            for text in chunks(&b.text, limit) {
+                blocks.push(Block { text, ..b.clone() });
+                origins.push(i);
             }
-            b
-        })
-        .flat_map(|b| {
-            if b.kind == Kind::Paragraph && estimate_tokens(&b.text) > limit {
-                chunks(&b.text, limit)
-                    .into_iter()
-                    .map(|text| Block { text, ..b.clone() })
-                    .collect()
-            } else {
-                vec![b]
-            }
-        })
-        .collect()
+        } else {
+            blocks.push(b);
+            origins.push(i);
+        }
+    }
+    (blocks, origins)
 }
+
+/// Una ventana por sección y vuelta evita que el prefijo agote el cupo.
+fn embedding_indices(all: &[Block], lexical: &[f32]) -> Vec<usize> {
+    let eligible: Vec<_> = (0..all.len())
+        .filter(|&i| all[i].kind != Kind::Heading)
+        .collect();
+    if eligible.len() <= MAX_EMBEDDED {
+        return eligible;
+    }
+    let mut ids = HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in eligible {
+        let next = groups.len();
+        let id = *ids.entry(&all[i].path).or_insert(next);
+        if id == next {
+            groups.push(Vec::new());
+        }
+        groups[id].push(i);
+    }
+    for group in &mut groups {
+        group.sort_by(|&a, &b| lexical[b].total_cmp(&lexical[a]).then(a.cmp(&b)));
+    }
+    if groups.len() > MAX_EMBEDDED {
+        return (0..MAX_EMBEDDED)
+            .map(|k| groups[k * (groups.len() - 1) / (MAX_EMBEDDED - 1)][0])
+            .collect();
+    }
+    let mut indices = Vec::with_capacity(MAX_EMBEDDED);
+    for round in 0.. {
+        for group in &groups {
+            if let Some(&i) = group.get(round) {
+                indices.push(i);
+            }
+            if indices.len() == MAX_EMBEDDED {
+                return indices;
+            }
+        }
+    }
+    unreachable!()
+}
+
+type Extracts = Vec<(usize, String)>;
 
 /// Los bloques que entran, de mayor a menor puntaje: primero el mejor de cada tema, después
 /// los demás del mismo tema; nunca un repetido; solo los que llegan a [`KNEE`] del mejor.
 fn select(
     all: &[Block],
+    origins: &[usize],
+    texts: &[String],
     total: &[f32],
     vectors: &[Option<&Vec<f32>>],
     max_tokens: usize,
-) -> Vec<usize> {
+) -> (Vec<usize>, Extracts) {
     let best = total.iter().copied().fold(0.0f32, f32::max);
     if best <= 0.0 {
-        return vec![];
+        return (vec![], vec![]);
     }
     let mut order: Vec<usize> = (0..all.len())
         .filter(|&i| total[i] > 0.0 && total[i] >= KNEE * best)
@@ -253,7 +312,27 @@ fn select(
     };
     let mut chosen: Vec<usize> = vec![];
     let mut later: Vec<usize> = vec![];
-    let mut used = 0;
+    let mut delivery = BTreeMap::new();
+    let title = page_title(all);
+    let mut accept = |i: usize| {
+        if estimate_tokens(&texts[i]) > max_tokens {
+            return false;
+        }
+        let mut trial = delivery.clone();
+        trial.insert(i, texts[i].clone());
+        if i > 0
+            && origins[i].saturating_sub(origins[i - 1]) <= 1
+            && let Some((j, sentence)) = context::direct(all, i)
+        {
+            trial.entry(j).or_insert_with(|| format!("… {sentence}"));
+        }
+        if fits_delivery(all, &trial, title, max_tokens) {
+            delivery = trial;
+            true
+        } else {
+            false
+        }
+    };
     for i in order {
         if chosen.iter().any(|&c| alike(c, i, SAME_TEXT)) {
             continue;
@@ -262,40 +341,49 @@ fn select(
             later.push(i);
             continue;
         }
-        if used + cost(&all[i].text) <= max_tokens {
-            used += cost(&all[i].text);
+        if accept(i) {
             chosen.push(i);
         }
     }
     for i in later {
-        if !chosen.iter().any(|&c| alike(c, i, SAME_TEXT))
-            && used + cost(&all[i].text) <= max_tokens
-        {
-            used += cost(&all[i].text);
+        if !chosen.iter().any(|&c| alike(c, i, SAME_TEXT)) && accept(i) {
             chosen.push(i);
         }
     }
-    chosen
-}
-
-/// Los elegidos más las oraciones de contexto que necesitan (si entran en `room`).
-fn with_context(all: &[Block], picked: Vec<usize>, mut room: usize) -> Vec<(usize, String)> {
-    let taken: HashSet<usize> = picked.iter().copied().collect();
-    let mut extra: HashMap<usize, String> = HashMap::new();
-    for &i in &picked {
-        for (j, sentence) in context::needs(all, i) {
-            if taken.contains(&j) || extra.contains_key(&j) || cost(&sentence) > room {
+    for &i in &chosen {
+        for (j, sentence) in context::definitions(all, i) {
+            if delivery.contains_key(&j) {
                 continue;
             }
-            room -= cost(&sentence);
-            extra.insert(j, format!("… {sentence}"));
+            delivery.insert(j, format!("… {sentence}"));
+            if !fits_delivery(all, &delivery, title, max_tokens) {
+                delivery.remove(&j);
+            }
         }
     }
-    picked
-        .into_iter()
-        .map(|i| (i, all[i].text.clone()))
-        .chain(extra)
-        .collect()
+    (chosen, delivery.into_iter().collect())
+}
+
+/// Cuenta el contenido tal como lo separa la salida web, incluidos títulos y anclas.
+fn fits_delivery(
+    all: &[Block],
+    pieces: &BTreeMap<usize, String>,
+    title: Option<&str>,
+    budget: usize,
+) -> bool {
+    let mut chars = 0usize;
+    let mut last = None;
+    for (&i, text) in pieces {
+        let b = &all[i];
+        if last != Some(&b.path)
+            && let Some(line) = section_heading(b, title)
+        {
+            chars += line.chars().count() + 2;
+        }
+        chars += text.chars().count() + 2;
+        last = Some(&b.path);
+    }
+    crate::tokens::tokens_for(chars) <= budget
 }
 
 /// Resumen sin pregunta dentro de `max_tokens`: primero el comienzo de cada sección (sus
@@ -343,18 +431,9 @@ fn render(all: &[Block], mut chosen: Vec<(usize, String)>, answered: bool) -> Pi
     let mut last: Option<&[String]> = None;
     for (i, text) in &chosen {
         let b = &all[*i];
-        // la sección raíz es la página misma: su título ya está en la cabecera
-        let root = b.path.len() == 1 && title.is_some_and(|t| t == b.path[0]);
-        if last != Some(b.path.as_slice()) && !b.path.is_empty() && !root {
-            let mut path: &[String] = &b.path;
-            // el título de la página no se repite en cada sección
-            if path.len() > 1 && title.is_some_and(|t| t == path[0]) {
-                path = &path[1..];
-            }
-            let mut line = format!("## {}", path.join(" › "));
-            if let Some(anchor) = &b.anchor {
-                line.push_str(&format!(" (#{anchor})"));
-            }
+        if last != Some(b.path.as_slice())
+            && let Some(line) = section_heading(b, title)
+        {
             picked.text.push(line);
         }
         last = Some(&b.path);
@@ -382,6 +461,21 @@ fn render(all: &[Block], mut chosen: Vec<(usize, String)>, answered: bool) -> Pi
         }
     }
     picked
+}
+
+fn section_heading(b: &Block, title: Option<&str>) -> Option<String> {
+    let mut path = b.path.as_slice();
+    if path.first().is_some_and(|p| Some(p.as_str()) == title) {
+        path = &path[1..];
+    }
+    if path.is_empty() {
+        return None;
+    }
+    let mut line = format!("## {}", path.join(" › "));
+    if let Some(anchor) = &b.anchor {
+        line.push_str(&format!(" (#{anchor})"));
+    }
+    Some(line)
 }
 
 /// El título de la página: un título de nivel 1 al comienzo.
@@ -467,6 +561,10 @@ mod tests {
         );
         // sin oraciones con la pregunta, el párrafo queda entero
         assert_eq!(focus(text, &question_terms("python")), text);
+    }
+
+    #[test]
+    fn abbreviation_keeps_the_sentence_together() {
         assert_eq!(
             sentences("Use e.g. this one. Then 2 more."),
             ["Use e.g. this one.", "Then 2 more."]
@@ -571,5 +669,131 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Motor inyectado: similitud alta solo para los textos con `answer`, sin vectores. Guarda
+    /// el tamaño del lote para comprobar el tope.
+    fn embed_answer<'a>(
+        answer: &'a str,
+        batch: &'a std::cell::Cell<usize>,
+    ) -> impl FnOnce(&[String]) -> Option<Embedded> + 'a {
+        move |texts| {
+            batch.set(texts.len());
+            Some(Embedded {
+                similarity: texts
+                    .iter()
+                    .map(|t| t.contains(answer).then_some(0.6))
+                    .collect(),
+                vectors: texts.iter().map(|_| None).collect(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_semantic_window_keeps_its_paraphrase_whole() {
+        let answer = "Idle cores borrow queued jobs from busy ones.";
+        let page = format!(
+            "# Runtime\n\n## Design\n\nThe scheduler starts with the runtime. Startup reads the \
+             config. Threads are named by index. Logs go to stderr. {answer} Shutdown waits.\n"
+        );
+        let terms = question_terms("scheduler work stealing");
+        // solo léxico: el párrafo se recorta a la mención y sus vecinas
+        assert!(!pick(&page, &terms, 600).text.join("\n").contains(answer));
+        // con señal semántica la paráfrasis llega entera
+        let batch = std::cell::Cell::new(0);
+        let doc = Doc::from_markdown(&page, &[]);
+        let p = pick_with(&doc, &terms, 600, embed_answer(answer, &batch));
+        assert!(p.text.join("\n").contains(answer), "{:?}", p.text);
+    }
+
+    #[test]
+    fn a_late_section_is_embedded_past_the_cap() {
+        let answer = "Idle cores borrow queued jobs from busy ones.";
+        let filler: String = (0..320)
+            .map(|n| format!("Filler note number {n} about naming.\n\n"))
+            .collect();
+        let late = format!("## Late\n\n{answer}\n\n");
+        let terms = question_terms("work stealing");
+        for page in [
+            format!("# Guide\n\n## Details\n\n{filler}{late}"),
+            format!("# Guide\n\n{late}## Details\n\n{filler}"),
+        ] {
+            let batch = std::cell::Cell::new(0);
+            let doc = Doc::from_markdown(&page, &[]);
+            let p = pick_with(&doc, &terms, 600, embed_answer(answer, &batch));
+            assert_eq!(batch.get(), MAX_EMBEDDED);
+            assert!(p.text.join("\n").contains(answer), "{:?}", p.text);
+            assert!(
+                p.text.contains(&"## Late (#late)".to_owned()),
+                "{:?}",
+                p.text
+            );
+        }
+    }
+
+    #[test]
+    fn more_sections_than_slots_are_sampled_end_to_end() {
+        let page: String = (0..400)
+            .map(|n| format!("## S{n}\n\nBody of section {n}.\n\n"))
+            .collect();
+        let all = prepare(&Doc::from_markdown(&page, &[]), &[], 600).0;
+        let lexical = vec![0.0; all.len()];
+        let picked = embedding_indices(&all, &lexical);
+        assert_eq!(picked.len(), MAX_EMBEDDED);
+        assert!(picked.iter().all(|&i| all[i].kind != Kind::Heading));
+        assert!(all[picked[0]].text.contains("section 0."));
+        assert!(all[*picked.last().unwrap()].text.contains("section 399."));
+    }
+
+    #[test]
+    fn an_example_comes_with_its_condition_or_not_at_all() {
+        let condition = "Only enable retries for idempotent requests.";
+        let page = format!(
+            "# Manual\n\n## Usage\n\nRetries are off by default in every client we ship today. \
+             {condition}\n\n```\nretry_request();\n```\n\n## Other\n\nSee retry_request for more.\n"
+        );
+        let terms = question_terms("retry_request");
+        let roomy = pick(&page, &terms, 200).text.join("\n");
+        let (c, code) = (
+            roomy.find(condition).expect(&roomy),
+            roomy.find("retry_request();").expect(&roomy),
+        );
+        assert!(c < code, "{roomy}");
+        assert_eq!(roomy.matches(condition).count(), 1, "{roomy}");
+        // el código solo cabe, el par no: no se entrega el ejemplo aislado
+        let tight = pick(&page, &terms, 25).text.join("\n");
+        assert!(
+            !tight.contains("retry_request();") || tight.contains(condition),
+            "{tight}"
+        );
+        assert!(estimate_tokens(&tight) <= 25, "{tight}");
+
+        // japonés sin espacios: la condición es el párrafo entero y se cobra entero
+        let ja = "再試行は既定で無効です。冪等なリクエストにだけ再試行を有効にしてください。";
+        let page = format!(
+            "# Manual
+
+## Usage
+
+{ja}
+
+```
+retry_request();
+```
+"
+        );
+        let roomy = pick(&page, &terms, 200).text.join(
+            "
+",
+        );
+        assert!(
+            roomy.contains(ja) && roomy.contains("retry_request();"),
+            "{roomy}"
+        );
+        let tight = pick(&page, &terms, 25).text.join(
+            "
+",
+        );
+        assert!(!tight.contains("retry_request();"), "{tight}");
     }
 }

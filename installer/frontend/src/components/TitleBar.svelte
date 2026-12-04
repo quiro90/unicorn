@@ -1,0 +1,19 @@
+<script lang="ts">
+  // Barra propia de la ventana sin marco: se arrastra desde cualquier punto libre.
+  import { app } from '../lib/app.svelte'
+  import Icon from './Icon.svelte'
+  let { label }: { label: string } = $props()
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<header class="topbar" ondblclick={app.toggleMaximise}>
+  <div class="crumb">Unicorn<Icon name="chevron" />{label}</div>
+  <div class="top-actions">
+    <span class="pill"><Icon name="shield" />{app.t('Solo local', 'Local only')} · {app.state?.managerVersion}</span>
+    <button type="button" class="windowbtn" onclick={() => app.toggleTheme()} aria-label={app.t('Cambiar tema', 'Toggle theme')} title={app.t('Cambiar tema', 'Toggle theme')}><Icon name={app.dark ? 'sun' : 'moon'} /></button>
+    <span class="window-divider"></span>
+    <button type="button" class="windowbtn" onclick={app.minimise} aria-label={app.t('Minimizar', 'Minimize')}><Icon name="minimize" /></button>
+    <button type="button" class="windowbtn" onclick={app.toggleMaximise} aria-label={app.t('Maximizar', 'Maximize')}><Icon name="maximize" /></button>
+    <button type="button" class="windowbtn close" onclick={app.close} aria-label={app.t('Cerrar', 'Close')}><Icon name="close" /></button>
+  </div>
+</header>

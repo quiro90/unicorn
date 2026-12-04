@@ -63,7 +63,13 @@ const LABEL_WORDS: usize = 2;
 /// enlaces sueltos (6 o más elementos de hasta 3 palabras); estas dos últimas, salvo que nombren
 /// la pregunta.
 pub(super) fn is_noise(b: &Block, terms: &[String]) -> bool {
-    let words = b.text.split_whitespace().count();
+    // sin espacios (japonés, chino) las palabras salen del segmentador: un párrafo entero no es
+    // una etiqueta de una palabra
+    let words = if crate::tokenize::has_unspaced(&b.text) {
+        tokenize(&b.text).len()
+    } else {
+        b.text.split_whitespace().count()
+    };
     let names_the_question = || {
         let toks = tokenize(&fold(&b.text));
         terms.iter().any(|t| toks.contains(t))
@@ -146,5 +152,17 @@ mod tests {
             ),
             &terms
         ));
+    }
+
+    #[test]
+    fn an_unspaced_paragraph_is_not_a_label() {
+        let ja = block(
+            Kind::Paragraph,
+            "冪等なリクエストにだけ再試行を有効にしてください。",
+            &["Page", "Usage"],
+        );
+        assert!(!is_noise(&ja, &[]));
+        // una etiqueta corta sigue siéndolo
+        assert!(is_noise(&block(Kind::Paragraph, "出力", &["Page"]), &[]));
     }
 }

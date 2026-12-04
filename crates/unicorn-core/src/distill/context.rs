@@ -49,8 +49,7 @@ static ACRONYM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:[A-Z]{2,6}|[A-Z]{2}[a-z]{1,3})\b").expect("regex"));
 
 /// Una oración de contexto para el bloque `i`: (bloque de donde sale, oración).
-pub(super) fn needs(all: &[Block], i: usize) -> Vec<(usize, String)> {
-    let mut out = vec![];
+pub(super) fn direct(all: &[Block], i: usize) -> Option<(usize, String)> {
     let b = &all[i];
     let previous = i
         .checked_sub(1)
@@ -62,10 +61,15 @@ pub(super) fn needs(all: &[Block], i: usize) -> Vec<(usize, String)> {
         if (refers_back || b.kind == Kind::Code)
             && let Some(last) = sentences(&all[p].text).last()
         {
-            out.push((p, (*last).to_owned()));
+            return Some((p, (*last).to_owned()));
         }
     }
-    for acronym in undefined_acronyms(&b.text)
+    None
+}
+
+pub(super) fn definitions(all: &[Block], i: usize) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for acronym in undefined_acronyms(&all[i].text)
         .into_iter()
         .take(MAX_DEFINITIONS)
     {
@@ -139,13 +143,13 @@ mod tests {
             ),
         ];
         assert_eq!(
-            needs(&all, 1),
-            [(0, "A shared cache serves many users.".to_owned())]
+            direct(&all, 1),
+            Some((0, "A shared cache serves many users.".to_owned()))
         );
         // en otra sección, no
         let mut other = all.clone();
         other[1].path = vec!["B".into()];
-        assert!(needs(&other, 1).is_empty());
+        assert!(direct(&other, 1).is_none());
     }
 
     #[test]
@@ -164,9 +168,9 @@ mod tests {
             block(Kind::Code, "```\nIf-None-Match: \"33a64df5\"\n```", "B"),
         ];
         assert_eq!(
-            needs(&all, 1),
+            definitions(&all, 1),
             [(0, "The entity tag (ETag) identifies a version.".to_owned())]
         );
-        assert_eq!(needs(&all, 2), [(1, "Use this request:".to_owned())]);
+        assert_eq!(direct(&all, 2), Some((1, "Use this request:".to_owned())));
     }
 }

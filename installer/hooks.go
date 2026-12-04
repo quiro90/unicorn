@@ -209,9 +209,9 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 			ui.Warn(note)
 		}
 	}
-	if any && plan.NoPath && strings.ContainsAny(binPath, " \t") {
-		ui.Warn(text("Los hooks llaman a `unicorn` del PATH (la ruta tiene espacios) y se eligió --no-path: agrégalo al PATH o los hooks no harán nada.",
-			"The hooks call `unicorn` from the PATH (the path has spaces) and --no-path was chosen: add it to the PATH or the hooks will do nothing."))
+	if any && strings.ContainsAny(binPath, " \t") && !onPath(env) {
+		ui.Warn(text("Los hooks llaman a `unicorn` del PATH (la ruta tiene espacios) y no está en el PATH: agrégalo o los hooks no harán nada.",
+			"The hooks call `unicorn` from the PATH (the path has spaces) and it is not on the PATH: add it or the hooks will do nothing."))
 	}
 	return installed, errors.Join(errs...)
 }

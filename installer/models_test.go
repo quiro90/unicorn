@@ -12,18 +12,6 @@ import (
 	"testing"
 )
 
-// answerUI responde las confirmaciones con answer y guarda las preguntas.
-type answerUI struct {
-	recordingUI
-	answer    bool
-	questions []string
-}
-
-func (ui *answerUI) Confirm(question string, _ bool) (bool, error) {
-	ui.questions = append(ui.questions, question)
-	return ui.answer, nil
-}
-
 func testCatalog(content string) []model {
 	sum := sha256.Sum256([]byte(content))
 	return []model{
@@ -123,15 +111,15 @@ func TestDownloadReusesVerifiedFiles(t *testing.T) {
 	}
 	before := requests.Load()
 
-	ui := &answerUI{answer: true}
+	ui := &recordingUI{}
 	if err := downloader.install(catalog, home, ui); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() != before {
 		t.Errorf("la reinstalación hizo %d peticiones", requests.Load()-before)
 	}
-	if len(ui.questions) != 0 {
-		t.Errorf("preguntó sin necesidad: %v", ui.questions)
+	if ui.contains("Descargando") {
+		t.Errorf("anunció una descarga sin necesidad: %v", ui.messages)
 	}
 }
 
@@ -152,18 +140,5 @@ func TestDownloadRepairsCorruptFile(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(dir, "model.bin"))
 	if string(data) != "contenido del modelo" || requests.Load() != 1 {
 		t.Errorf("no se reparó: %q con %d peticiones", data, requests.Load())
-	}
-}
-
-func TestDownloadDeclinedStopsBeforeRequests(t *testing.T) {
-	downloader, requests := countingServer(t, "contenido del modelo")
-	ui := &answerUI{answer: false}
-
-	err := downloader.install(testCatalog("contenido del modelo"), t.TempDir(), ui)
-	if err == nil {
-		t.Fatal("se esperaba un error al rechazar la descarga")
-	}
-	if requests.Load() != 0 {
-		t.Errorf("%d peticiones tras rechazar", requests.Load())
 	}
 }

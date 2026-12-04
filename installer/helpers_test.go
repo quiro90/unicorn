@@ -24,22 +24,23 @@ func (fake *fakePath) Add(dir string) (string, bool, error) {
 	return "fake", true, nil
 }
 
+func (fake *fakePath) Contains(dir string) bool { return slices.Contains(fake.dirs, dir) }
+
 func (fake *fakePath) Remove(dir string) (string, bool, error) {
 	before := len(fake.dirs)
 	fake.dirs = slices.DeleteFunc(fake.dirs, func(existing string) bool { return existing == dir })
 	return "fake", len(fake.dirs) != before, nil
 }
 
-// recordingUI guarda los mensajes y responde las confirmaciones con "sí".
+// recordingUI guarda los mensajes.
 type recordingUI struct{ messages []string }
 
 var _ UI = (*recordingUI)(nil)
 
-func (ui *recordingUI) Lang() language                     { return spanish }
-func (ui *recordingUI) Info(message string)                { ui.messages = append(ui.messages, message) }
-func (ui *recordingUI) Warn(message string)                { ui.messages = append(ui.messages, message) }
-func (ui *recordingUI) Confirm(string, bool) (bool, error) { return true, nil }
-func (ui *recordingUI) Progress(string, int64, int64)      {}
+func (ui *recordingUI) Lang() language                { return spanish }
+func (ui *recordingUI) Info(message string)           { ui.messages = append(ui.messages, message) }
+func (ui *recordingUI) Warn(message string)           { ui.messages = append(ui.messages, message) }
+func (ui *recordingUI) Progress(string, int64, int64) {}
 
 func (ui *recordingUI) contains(part string) bool {
 	for _, message := range ui.messages {
@@ -62,10 +63,12 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 			binaryName():  {Data: []byte("binario falso")},
 			skillFileName: {Data: []byte(testSkill)},
 		},
-		path:       paths,
-		getenv:     func(string) string { return "" },
-		models:     func(string, UI) error { return nil },
-		stopEngine: func(string) {},
+		path:        paths,
+		getenv:      func(string) string { return "" },
+		models:      func(string, UI) error { return nil },
+		stopEngine:  func(string) {},
+		shortcutDir: t.TempDir(),
+		version:     func(string) string { return "unicorn 0.0.0-test" },
 	}, paths
 }
 

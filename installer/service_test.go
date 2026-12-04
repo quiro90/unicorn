@@ -1,0 +1,298 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// recordedEvents guarda lo que el servicio emitiría a la ventana.
+type recordedEvents struct{ events []string }
+
+func (r *recordedEvents) emit(name string, data any) {
+	encoded, _ := json.Marshal(data)
+	r.events = append(r.events, name+" "+string(encoded))
+}
+
+func (r *recordedEvents) joined() string { return strings.Join(r.events, "\n") }
+
+func testService(t *testing.T) (*ManagerService, *recordedEvents, *fakePath) {
+	t.Helper()
+	env, paths := testEnvironment(t)
+	recorded := &recordedEvents{}
+	return newManagerService(env, recorded.emit), recorded, paths
+}
+
+func TestStateWithoutInstallation(t *testing.T) {
+	service, _, _ := testService(t)
+	state := service.State()
+	if state.Installed || state.OnPath || state.Shortcut {
+		t.Fatalf("sin instalación: %+v", state)
+	}
+	if len(state.Clients) != len(clients) || len(state.Providers) != len(providers) {
+		t.Fatalf("faltan clientes o proveedores: %d, %d", len(state.Clients), len(state.Providers))
+	}
+	kinds := map[string]string{}
+	for _, c := range state.Clients {
+		kinds[c.Name] = fmt.Sprintf("hook=%v skill=%v", c.Hook, c.Skill)
+		if c.Selected != (c.Name == claudeCodeName) {
+			t.Errorf("sin clientes detectados solo va Claude Code marcado: %+v", c)
+		}
+	}
+	if kinds["Codex"] != "hook=true skill=true" || kinds["Cursor"] != "hook=false skill=true" ||
+		kinds["Devin Local"] != "hook=true skill=false" || kinds["Zed"] != "hook=false skill=false" {
+		t.Errorf("tipos: %v", kinds)
+	}
+	if len(state.ClaudeProfiles) != 1 || !state.ClaudeProfiles[0].Selected {
+		t.Errorf("perfiles de Claude Code: %+v", state.ClaudeProfiles)
+	}
+	if state.ModelBytes < 300*bytesPerMB {
+		t.Errorf("tamaño de los modelos: %d", state.ModelBytes)
+	}
+}
+
+// TestApplyKeepsKeysInTheStoreOnly: la clave va al almacén, Brave Search reutiliza la de
+// Brave Answers, y ni los eventos, ni el estado, ni los archivos la muestran.
+func TestApplyKeepsKeysInTheStoreOnly(t *testing.T) {
+	const secret = "BSA-super-secret-42"
+	service, recorded, paths := testService(t)
+	err := service.Apply(ApplyRequest{
+		Language: "es", Clients: []string{claudeCodeName},
+		ClaudeProfiles: []string{filepath.Join(service.env.userHome, ".claude")},
+		Providers:      []ProviderRequest{{Name: "brave-answers", Key: secret}, {Name: "brave"}},
+		AddPath:        true, Shortcut: true,
+	})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, recorded.joined())
+	}
+	if readKey("UNICORN_KEY_BRAVE_ANSWERS") != secret || readKey("UNICORN_KEY_BRAVE") != secret {
+		t.Error("la clave no llegó a las dos entradas")
+	}
+	state := service.State()
+	if !state.Installed || !state.OnPath || !state.Shortcut || len(paths.dirs) != 1 {
+		t.Errorf("estado tras instalar: %+v", state)
+	}
+	configured := 0
+	for _, p := range state.Providers {
+		if p.Configured {
+			configured++
+		}
+	}
+	if configured != 2 {
+		t.Errorf("proveedores configurados: %d", configured)
+	}
+	encoded, _ := json.Marshal(state)
+	if strings.Contains(recorded.joined(), secret) || strings.Contains(string(encoded), secret) {
+		t.Error("la clave salió del almacén")
+	}
+	assertNoFileContains(t, secret, service.env.home, service.env.userHome)
+	if !strings.Contains(recorded.joined(), eventLog) {
+		t.Error("no hubo registro de la operación")
+	}
+}
+
+func TestApplyNeedsAKeyForANewProvider(t *testing.T) {
+	service, _, _ := testService(t)
+	err := service.Apply(ApplyRequest{Language: "en", Providers: []ProviderRequest{{Name: "grok"}}})
+	if err == nil || !strings.Contains(err.Error(), "Grok (xAI) needs its key") {
+		t.Fatalf("se esperaba el error de clave: %v", err)
+	}
+	if installedBefore(service.env) {
+		t.Error("no debía instalar nada")
+	}
+}
+
+func TestApplyRejectsUnknownProfiles(t *testing.T) {
+	service, _, _ := testService(t)
+	err := service.Apply(ApplyRequest{Language: "es", Clients: []string{claudeCodeName},
+		ClaudeProfiles: []string{filepath.Join(t.TempDir(), "otro")}})
+	if err == nil || !strings.Contains(err.Error(), "perfil desconocido") {
+		t.Fatalf("se esperaba un error de perfil: %v", err)
+	}
+}
+
+// TestModifyKeepsStoredKeyAndDropsDeselected: al modificar, una clave vacía conserva la
+// guardada y el proveedor desmarcado pierde la suya.
+func TestModifyKeepsStoredKeyAndDropsDeselected(t *testing.T) {
+	service, _, _ := testService(t)
+	first := ApplyRequest{Language: "es", Providers: []ProviderRequest{{Name: "gemini", Key: "g-1"}, {Name: "openai", Key: "o-1"}}}
+	if err := service.Apply(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Apply(ApplyRequest{Language: "es", Providers: []ProviderRequest{{Name: "gemini"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if readKey("UNICORN_KEY_GEMINI") != "g-1" || keyStored("UNICORN_KEY_OPENAI") {
+		t.Error("Gemini conserva su clave y OpenAI pierde la suya")
+	}
+}
+
+func TestStateAfterInstallReflectsRegistry(t *testing.T) {
+	env, _, _ := installedEnvironment(t)
+	service := newManagerService(env, func(string, any) {})
+	state := service.State()
+	var selected []string
+	for _, c := range state.Clients {
+		if c.Selected {
+			selected = append(selected, c.Name)
+		}
+	}
+	if got := strings.Join(selected, ","); got != "Codex,Claude Code,Cursor" {
+		t.Errorf("clientes marcados: %s", got)
+	}
+	if len(state.ClaudeProfiles) != 2 || !state.ClaudeProfiles[0].Selected || !state.ClaudeProfiles[1].Selected {
+		t.Errorf("perfiles: %+v", state.ClaudeProfiles)
+	}
+}
+
+func TestReapplyKeepsTheConfiguration(t *testing.T) {
+	env, _, _ := installedEnvironment(t)
+	if err := storeKey("UNICORN_KEY_GEMINI", "g-2"); err != nil {
+		t.Fatal(err)
+	}
+	service := newManagerService(env, func(string, any) {})
+	if err := service.Reapply(); err != nil {
+		t.Fatal(err)
+	}
+	if readKey("UNICORN_KEY_GEMINI") != "g-2" {
+		t.Error("reaplicar perdió la clave")
+	}
+	if !fileExists(filepath.Join(env.userHome, ".cursor", "skills", "unicorn", "SKILL.md")) {
+		t.Error("reaplicar quitó un cliente")
+	}
+}
+
+func TestUninstallRemovesTheShortcut(t *testing.T) {
+	service, _, _ := testService(t)
+	if err := service.Apply(ApplyRequest{Language: "es", Shortcut: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasShortcut(service.env) {
+		t.Fatal("falta el acceso directo")
+	}
+	if err := service.Uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	if hasShortcut(service.env) {
+		t.Error("la desinstalación dejó el acceso directo")
+	}
+}
+
+func TestSetShortcutAndPathToggle(t *testing.T) {
+	service, _, paths := testService(t)
+	if err := service.Apply(ApplyRequest{Language: "es"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []bool{true, false} {
+		if err := service.SetShortcut(on); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.SetPath(on); err != nil {
+			t.Fatal(err)
+		}
+		if hasShortcut(service.env) != on || (len(paths.dirs) == 1) != on {
+			t.Errorf("con %v: acceso %v, PATH %v", on, hasShortcut(service.env), paths.dirs)
+		}
+	}
+}
+
+func TestOneOperationAtATime(t *testing.T) {
+	service, _, _ := testService(t)
+	service.busy.Lock()
+	defer service.busy.Unlock()
+	if err := service.VerifyModels(); err == nil {
+		t.Fatal("se esperaba que rechazara una segunda operación")
+	}
+}
+
+func TestResolveProvidersOrderAndReuse(t *testing.T) {
+	stored := map[string]string{"UNICORN_KEY_PERPLEXITY": "p-1"}
+	read := func(id string) string { return stored[id] }
+	got, err := resolveProviders([]ProviderRequest{{Name: "perplexity-search"}, {Name: "gemini", Key: " g "}, {Name: "perplexity"}}, read, spanish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range got {
+		names = append(names, fmt.Sprintf("%s=%s", c.provider.name, string(c.key)))
+	}
+	// gemini con su clave; perplexity conserva la guardada; la búsqueda la copia
+	if want := "gemini=g,perplexity=,perplexity-search=p-1"; strings.Join(names, ",") != want {
+		t.Errorf("elecciones: %v", names)
+	}
+	if _, err := resolveProviders([]ProviderRequest{{Name: "nada"}}, read, spanish); err == nil {
+		t.Error("un proveedor desconocido es un error")
+	}
+}
+
+func TestStatsReadsTheFileWithoutWriting(t *testing.T) {
+	home := t.TempDir()
+	if got := readStats(home); got.Available || got.Reason != "missing" {
+		t.Fatalf("sin archivo: %+v", got)
+	}
+	writeText(t, statsPath(home), `{"v":2,"projects":{}}`)
+	if got := readStats(home); got.Available || got.Reason != "format" {
+		t.Fatalf("otra versión: %+v", got)
+	}
+	writeText(t, statsPath(home), `{"v":1,"projects":{
+		"/a":{"since":100,"last":200,"queries":4,"ms_total":400,"ms_hist":[1,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0],"tokens_out":50,"tokens_avoided":150,"searches":2,"cache_hit":3,"cache_miss":1},
+		"/b":{"since":50,"last":150,"queries":6,"ms_total":120,"ms_hist":[0,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"tokens_out":10,"tokens_avoided":0,"searches":1,"cache_hit":0,"cache_miss":4}}}`)
+	before := readText(t, statsPath(home))
+	got := readStats(home)
+	if !got.Available || len(got.Projects) != 2 || got.Projects[0].Path != "/b" {
+		t.Fatalf("proyectos: %+v", got.Projects)
+	}
+	total := got.Total
+	if total.Queries != 10 || total.AvgMS != 52 || total.Since != 50 || total.Last != 200 ||
+		total.TokensAvoided != 150 || total.CacheHitPct != 37 || total.Latency[1] != 6 || total.Latency[6] != 3 {
+		t.Errorf("total: %+v", total)
+	}
+	if got.Projects[1].AvgMS != 100 || got.Projects[1].CacheHitPct != 75 {
+		t.Errorf("proyecto /a: %+v", got.Projects[1])
+	}
+	if readText(t, statsPath(home)) != before {
+		t.Error("readStats no debe escribir")
+	}
+	if len(got.BucketsMS) != 15 {
+		t.Errorf("baldes: %v", got.BucketsMS)
+	}
+}
+
+func TestDiagnoseReportsInstallation(t *testing.T) {
+	service, _, _ := testService(t)
+	if d := service.Diagnostics(); d.Binary.Exists || d.Version != "" || len(d.Models) != 2 {
+		t.Fatalf("sin instalación: %+v", d)
+	}
+	if err := service.Apply(ApplyRequest{Language: "es", AddPath: true}); err != nil {
+		t.Fatal(err)
+	}
+	d := service.Diagnostics()
+	if !d.Binary.Exists || d.Version != "unicorn 0.0.0-test" || !d.OnPath || !d.Config.Exists {
+		t.Errorf("con instalación: %+v", d)
+	}
+	for _, m := range d.Models {
+		if m.Present || m.Bytes == 0 || !strings.HasPrefix(m.Dir, service.env.home) {
+			t.Errorf("modelo: %+v", m)
+		}
+	}
+}
+
+func TestInitialLanguage(t *testing.T) {
+	env, _ := testEnvironment(t)
+	if got := initialLanguage(withVars(env, map[string]string{"LANG": "es_AR.UTF-8"})); got != spanish {
+		t.Errorf("LANG es_AR: %s", got)
+	}
+	if got := initialLanguage(withVars(env, map[string]string{"LANG": "de_DE"})); got != english {
+		t.Errorf("LANG de_DE: %s", got)
+	}
+	if _, err := writeUnicornConfig(env.home, english); err != nil {
+		t.Fatal(err)
+	}
+	if got := initialLanguage(withVars(env, map[string]string{"LANG": "es_AR"})); got != english {
+		t.Errorf("unicorn.toml manda: %s", got)
+	}
+	_ = os.Remove(unicornConfigPath(env.home))
+}

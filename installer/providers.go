@@ -26,7 +26,7 @@ type provider struct {
 	label string
 	stage stage
 	// account agrupa los proveedores de una misma cuenta (Brave, Perplexity): la clave de una
-	// etapa se puede reutilizar (copiar) en la otra con Enter.
+	// etapa se puede reutilizar (copiar) en la otra sin escribirla de nuevo.
 	account string
 	helpES  string
 	helpEN  string
@@ -82,10 +82,6 @@ var providers = []provider{
 // freeEngines son los motores del WSM que no necesitan nada (unicorn-core sources/web).
 var freeEngines = []string{"DuckDuckGo", "Wikipedia", "Stack Overflow", "Hacker News"}
 
-func (p provider) help(lang language) string {
-	return lang.text(p.helpES, p.helpEN) + "\n" + p.url
-}
-
 // providersOf son los proveedores de una etapa, en orden.
 func providersOf(s stage) []provider {
 	var out []provider
@@ -105,32 +101,62 @@ func providerNamed(name string) (provider, bool) {
 	return providers[i], true
 }
 
-// parseProviders resuelve una lista separada por comas de nombres de una etapa.
-func parseProviders(value string, s stage) ([]provider, error) {
-	var names []string
-	for _, p := range providersOf(s) {
-		names = append(names, p.name)
-	}
-	out := []provider{}
-	for name := range strings.SplitSeq(value, ",") {
-		name = strings.ToLower(strings.TrimSpace(name))
-		if name == "" {
-			continue
-		}
-		p, ok := providerNamed(name)
-		if !ok || p.stage != s {
-			return nil, fmt.Errorf("proveedor desconocido %q (opciones: %s)", name, strings.Join(names, ", "))
-		}
-		if !slices.ContainsFunc(out, func(q provider) bool { return q.name == p.name }) {
-			out = append(out, p)
-		}
-	}
-	return out, nil
-}
-
 // choice es un proveedor elegido: key va al almacén bajo provider.keyID (reutilizar la clave de
 // la otra etapa de la misma cuenta es copiarla). key vacío es conservar la que ya está guardada.
 type choice struct {
 	provider provider
 	key      sensitive
+}
+
+// ProviderRequest es un proveedor marcado en la ventana. Key vacía conserva la clave guardada o
+// reutiliza la de la otra etapa de la misma cuenta.
+type ProviderRequest struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
+}
+
+// resolveProviders convierte lo marcado en la ventana en las elecciones del plan, en el orden
+// de providers. stored lee la clave guardada bajo un id ("" si no hay). Un proveedor sin clave
+// nueva, sin guardada y sin otra de su cuenta es un error: sin clave no funciona.
+func resolveProviders(requested []ProviderRequest, stored func(id string) string, lang language) ([]choice, error) {
+	keys := map[string]string{}
+	for _, r := range requested {
+		if _, ok := providerNamed(r.Name); !ok {
+			return nil, fmt.Errorf("proveedor desconocido %q", r.Name)
+		}
+		keys[r.Name] = strings.TrimSpace(r.Key)
+	}
+	// accountKey es una clave de la misma cuenta, nueva o guardada, para reutilizarla.
+	accountKey := func(p provider) string {
+		for _, q := range providers {
+			if q.name == p.name || q.account == "" || q.account != p.account {
+				continue
+			}
+			if key, ok := keys[q.name]; ok && key != "" {
+				return key
+			}
+			if key := stored(q.keyID); key != "" {
+				return key
+			}
+		}
+		return ""
+	}
+	var out []choice
+	for _, p := range providers {
+		key, ok := keys[p.name]
+		if !ok {
+			continue
+		}
+		switch {
+		case key != "":
+			out = append(out, choice{provider: p, key: sensitive(key)})
+		case stored(p.keyID) != "":
+			out = append(out, choice{provider: p})
+		case accountKey(p) != "":
+			out = append(out, choice{provider: p, key: sensitive(accountKey(p))})
+		default:
+			return nil, fmt.Errorf(lang.text("%s necesita su clave", "%s needs its key"), p.label)
+		}
+	}
+	return out, nil
 }

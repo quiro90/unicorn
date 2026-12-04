@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,6 +76,8 @@ func (found detection) describe(env environment, text func(es, en string) string
 			fmt.Fprintf(&out, text("  hooks de %s: %s\n", "  %s hooks: %s\n"), item.Client, item.File)
 		case kindKey:
 			fmt.Fprintf(&out, text("  clave %s del almacén seguro\n", "  key %s from the secure store\n"), item.File)
+		case kindShortcut:
+			fmt.Fprintf(&out, text("  acceso directo: %s\n", "  shortcut: %s\n"), item.File)
 		}
 	}
 	fmt.Fprintf(&out, text("  %s del PATH de usuario\n", "  %s from the user PATH\n"), binDir(env.home))
@@ -84,10 +85,9 @@ func (found detection) describe(env environment, text func(es, en string) string
 	return out.String()
 }
 
-// uninstall quita todo lo que unicorn instaló, tras mostrar la lista y pedir
-// confirmación (salvo con --yes). Si algo no se puede quitar, sigue con lo
-// demás e informa qué quedó.
-func uninstall(env environment, ui UI, yes bool) error {
+// uninstall quita todo lo que unicorn instaló (la ventana ya pidió confirmación). Si algo no
+// se puede quitar, sigue con lo demás e informa qué quedó.
+func uninstall(env environment, ui UI) error {
 	text := ui.Lang().text
 	found, err := detect(env)
 	if err != nil {
@@ -97,16 +97,7 @@ func uninstall(env environment, ui UI, yes bool) error {
 		ui.Info(text("No hay nada de unicorn para desinstalar.", "There is nothing from unicorn to uninstall."))
 		return nil
 	}
-	ui.Warn(found.describe(env, text))
-	if !yes {
-		confirmed, err := ui.Confirm(text("¿Desinstalar todo esto?", "Uninstall all of this?"), false)
-		if err != nil {
-			return err
-		}
-		if !confirmed {
-			return errors.New(text("desinstalación cancelada", "uninstall cancelled"))
-		}
-	}
+	ui.Info(found.describe(env, text))
 
 	var failed []error
 	fail := func(err error) {
@@ -123,6 +114,8 @@ func uninstall(env environment, ui UI, yes bool) error {
 			fail(removeHookEntries(item))
 		case kindKey:
 			fail(deleteKey(item.File))
+		case kindShortcut:
+			fail(removeShortcutFile(item.File))
 		}
 	}
 	if _, _, err := env.path.Remove(binDir(env.home)); err != nil {
@@ -130,7 +123,7 @@ func uninstall(env environment, ui UI, yes bool) error {
 	}
 	env.stopEngine(env.home)
 	if err := removeHome(env); err != nil {
-		fail(fmt.Errorf("no se pudo borrar %s: %w (cierra los clientes que usan unicorn y vuelve a ejecutar --uninstall)", env.home, err))
+		fail(fmt.Errorf("no se pudo borrar %s: %w (cierra los clientes que usan unicorn y vuelve a desinstalar)", env.home, err))
 	}
 
 	if len(failed) > 0 {

@@ -64,6 +64,8 @@ pub struct Intent {
     /// Por cada palabra de `--words`: ella, sus sinónimos y las raíces de todos (`decoding` →
     /// `decode`). Decide si un texto tiene relación con lo que se busca.
     forms: Vec<WordForms>,
+    /// Declaración del patrón cuando la IA buscó un identificador literal (ver [`Intent::set_exact`]).
+    exact: Option<regex::Regex>,
     /// `--words` tal como las escribió la IA, en orden: la consulta del motor semántico.
     pub phrase: String,
     /// Candidatos de similitud alta que se buscan para llenar la etapa alta (`max_candidates`).
@@ -132,6 +134,7 @@ impl Intent {
         Intent {
             pattern,
             forms,
+            exact: None,
             phrase: words.join(" "),
             fill: crate::config::Output::default().max_candidates,
             words: normalized,
@@ -145,6 +148,26 @@ impl Intent {
                 .filter(|w| w.contains('_') || w.chars().skip(1).any(char::is_uppercase))
                 .collect(),
         }
+    }
+
+    /// El patrón es un identificador completo: su definición se puede proteger del descarte por
+    /// `--words`. Una regex o un nombre con otros signos no prueba identidad y no se protege.
+    pub fn set_exact(&mut self, name: &str, insensitive: bool) {
+        if name.starts_with(|c: char| c == '_' || c.is_alphabetic())
+            && name.chars().all(|c| c == '_' || c.is_alphanumeric())
+        {
+            self.exact = regex::RegexBuilder::new(&crate::definition::pattern(name))
+                .case_insensitive(insensitive)
+                .build()
+                .ok();
+        }
+    }
+
+    /// `line` declara (con cuerpo o valor) exactamente el identificador buscado.
+    pub fn exact_definition(&self, line: &str) -> bool {
+        self.exact
+            .as_ref()
+            .is_some_and(|re| re.is_match(line) && crate::definition::has_body(&[line]))
     }
 
     /// Texto para el motor: lo que importa para ordenar.
@@ -518,13 +541,40 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
     let (omit, nothing_related) =
         unrelated_files(units.iter().map(|(_, u)| (u.path.as_str(), u.related)));
     let omit: HashSet<String> = omit.into_iter().map(str::to_owned).collect();
-    let omitted_files = omit.len();
+    let mut kept = Vec::new();
+    let mut rescue = None;
+    let mut kept_definition = false;
+    for (_, unit) in units {
+        let exact = unit
+            .hits
+            .iter()
+            .copied()
+            .find(|&i| !hits[i].context && intent.exact_definition(&hits[i].text));
+        if !omit.contains(&unit.path) {
+            kept_definition |= exact.is_some();
+            kept.push(unit);
+        } else if rescue.is_none()
+            && let Some(i) = exact
+        {
+            let h = &hits[i];
+            rescue = Some(Unit {
+                lines: [h.line, h.line],
+                hits: vec![i],
+                symbol: None,
+                body: None,
+                ..unit
+            });
+        }
+    }
+    let mut omitted_files = omit.len();
+    // la definición exacta que se iba con un archivo omitido vuelve como una sola línea, detrás
+    // del mejor resultado: respeta el ranking sin perder la respuesta a "qué vale X"
+    if !kept_definition && let Some(unit) = rescue {
+        kept.insert(kept.len().min(1), unit);
+        omitted_files -= 1;
+    }
     RankedLines {
-        units: units
-            .into_iter()
-            .map(|(_, u)| u)
-            .filter(|u| !omit.contains(&u.path))
-            .collect(),
+        units: kept,
         ranked: found.ranked,
         omitted_files,
         nothing_related,

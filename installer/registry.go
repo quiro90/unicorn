@@ -15,6 +15,8 @@ const (
 	kindHook  = "hook"
 	// kindKey es una clave del almacén seguro: File es su id (nunca su valor).
 	kindKey = "key"
+	// kindShortcut es el acceso directo al manager (Menú Inicio, .desktop o .app).
+	kindShortcut = "shortcut"
 )
 
 // installation es algo que el instalador dejó fuera de <home>: la skill o los hooks de un
@@ -38,6 +40,9 @@ func (entry installation) stillInstalled() bool {
 		return ok && err == nil && containsHooks(data, spec.root, spec)
 	case kindKey:
 		return keyStored(entry.File)
+	case kindShortcut: // en macOS es una carpeta .app
+		_, err := os.Stat(entry.File)
+		return err == nil
 	}
 	return fileExists(entry.File)
 }

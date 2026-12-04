@@ -370,6 +370,22 @@ fn shown(path: &Path, cwd: &Path) -> String {
     tidy_path(&path.to_string_lossy(), cwd)
 }
 
+/// El único patrón de una búsqueda que lista coincidencias y si ignora mayúsculas, con las
+/// reglas del motor interno: proteger una definición exige igualar lo que igualó la herramienta.
+pub fn single_pattern(tool: Tool, parsed: &[Arg]) -> Option<(String, bool)> {
+    // `-f` lee los patrones de un archivo: el posicional ya no es el patrón
+    if args::has(parsed, &["-f", "--file"]) {
+        return None;
+    }
+    let s = search_spec(tool, parsed, &mut vec![]).ok()?;
+    if s.invert || s.list_files || s.files_with || s.files_without || s.count {
+        return None;
+    }
+    let [pattern] = <[String; 1]>::try_from(s.patterns).ok()?;
+    let lower = !pattern.chars().any(char::is_uppercase);
+    Some((pattern, s.ignore_case || (s.smart_case && lower)))
+}
+
 /// `rg`, `grep` o `Select-String` con el motor interno.
 pub fn search(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run) -> Result<Output> {
     let mut notes = vec![];

@@ -42,23 +42,25 @@ func stopEngine(home string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, bin, "engine", "--stop").Run()
+	cmd := exec.CommandContext(ctx, bin, "engine", "--stop")
+	hideWindow(cmd)
+	_ = cmd.Run()
 	// el daemon termina de salir y suelta el ejecutable
 	time.Sleep(300 * time.Millisecond)
 }
 
-// installerName es el nombre de la copia del instalador en <home>/bin.
-func installerName() string {
+// managerName es el nombre de la copia del manager en <home>/bin.
+func managerName() string {
 	if runtime.GOOS == "windows" {
-		return "unicorn-installer.exe"
+		return "unicorn-manager.exe"
 	}
-	return "unicorn-installer"
+	return "unicorn-manager"
 }
 
-// copySelf deja una copia del instalador en <home>/bin para modificar o desinstalar después
+// copySelf deja una copia del manager en <home>/bin para modificar o desinstalar después
 // (no hace nada si ya se está ejecutando esa copia, o si no se sabe cuál es el ejecutable).
 func copySelf(home, self string) (string, error) {
-	target := filepath.Join(binDir(home), installerName())
+	target := filepath.Join(binDir(home), managerName())
 	if self == "" || samePath(self, target, runtime.GOOS == "windows") {
 		return target, nil
 	}
@@ -72,7 +74,7 @@ func copySelf(home, self string) (string, error) {
 		return err
 	})
 	if err != nil {
-		return "", fmt.Errorf("no se pudo copiar el instalador a %s: %w", target, err)
+		return "", fmt.Errorf("no se pudo copiar el manager a %s: %w", target, err)
 	}
 	return target, nil
 }

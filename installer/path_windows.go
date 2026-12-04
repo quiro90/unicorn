@@ -30,6 +30,20 @@ func (registryPathManager) Remove(dir string) (string, bool, error) {
 	return editRegistryPath(func(list string) (string, bool) { return removeFromPathList(list, dir, ";", true) })
 }
 
+func (registryPathManager) Contains(dir string) bool {
+	key, err := registry.OpenKey(registry.CURRENT_USER, environmentKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer key.Close()
+	current, _, err := key.GetStringValue(pathValue)
+	if err != nil {
+		return false
+	}
+	_, missing := addToPathList(current, dir, ";", true)
+	return !missing
+}
+
 // editRegistryPath aplica edit al PATH de usuario y lo guarda si cambió.
 func editRegistryPath(edit func(list string) (string, bool)) (string, bool, error) {
 	const location = `HKCU\Environment\Path`

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,33 +48,6 @@ var clients = []Client{
 	{Name: "ADE"},
 	{Name: "Zed"},
 	{Name: "MiniMax Code"},
-}
-
-func clientNames() []string {
-	names := make([]string, len(clients))
-	for i, client := range clients {
-		names[i] = client.Name
-	}
-	return names
-}
-
-// parseClients resuelve una lista separada por comas de nombres de cliente,
-// sin distinguir mayúsculas y sin repetir.
-func parseClients(value string) ([]Client, error) {
-	var selected []Client
-	seen := map[string]bool{}
-	for name := range strings.SplitSeq(value, ",") {
-		name = strings.TrimSpace(name)
-		index := indexOfClient(name)
-		if index < 0 {
-			return nil, fmt.Errorf("cliente desconocido %q (opciones: %s)", name, strings.Join(clientNames(), ", "))
-		}
-		if !seen[clients[index].Name] {
-			seen[clients[index].Name] = true
-			selected = append(selected, clients[index])
-		}
-	}
-	return selected, nil
 }
 
 func indexOfClient(name string) int {

@@ -104,9 +104,7 @@ func (d modelDownloader) install(catalog []model, home string, ui UI) error {
 	if err != nil {
 		return err
 	}
-	if err := d.confirmDownload(pending, ui); err != nil {
-		return err
-	}
+	d.announceDownload(pending, ui)
 	for _, m := range catalog {
 		if err := d.fetchModel(m, home, ui); err != nil {
 			return err
@@ -132,9 +130,10 @@ func pendingFiles(models []model, home string) ([]modelFile, error) {
 	return pending, nil
 }
 
-func (d modelDownloader) confirmDownload(pending []modelFile, ui UI) error {
+// announceDownload dice cuánto se va a descargar; la ventana ya lo mostró antes de confirmar.
+func (d modelDownloader) announceDownload(pending []modelFile, ui UI) {
 	if len(pending) == 0 {
-		return nil
+		return
 	}
 	var total int64
 	for _, file := range pending {
@@ -142,15 +141,7 @@ func (d modelDownloader) confirmDownload(pending []modelFile, ui UI) error {
 	}
 	_, site, _ := strings.Cut(d.host, "://")
 	text := ui.Lang().text
-	question := fmt.Sprintf(text("Se descargarán %d MB de %s. ¿Continuar?", "%d MB will be downloaded from %s. Continue?"), total/bytesPerMB, site)
-	ok, err := ui.Confirm(question, true)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("descarga de modelos cancelada")
-	}
-	return nil
+	ui.Info(fmt.Sprintf(text("Descargando %d MB de %s", "Downloading %d MB from %s"), total/bytesPerMB, site))
 }
 
 // fetchModel deja el modelo completo y verificado, con su manifest.json.

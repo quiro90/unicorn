@@ -1,57 +1,52 @@
 package main
 
 import (
-	"errors"
-	"fmt"
-	"io"
-	"os"
+	"embed"
+	"log"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // version se fija al compilar con -ldflags "-X main.version=vX.Y.Z" (scripts/build.ps1).
 var version = "dev"
 
-func main() {
-	env, err := defaultEnvironment()
-	if err == nil {
-		err = run(os.Args[1:], os.Stdin, os.Stdout, env)
-	}
-	if err == nil {
-		return
-	}
-	fmt.Fprintln(os.Stderr, "unicorn-installer:", err)
-	var usage usageError
-	if errors.As(err, &usage) {
-		os.Exit(2)
-	}
-	os.Exit(1)
+// assets es el frontend compilado (installer/frontend, `npm run build`).
+//
+//go:embed all:frontend/dist
+var assets embed.FS
+
+func init() {
+	// eventos con tipo: el generador de bindings los expone tipados al frontend
+	application.RegisterEvent[LogEvent](eventLog)
+	application.RegisterEvent[ProgressEvent](eventProgress)
 }
 
-func run(args []string, input io.Reader, out io.Writer, env environment) error {
-	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
-		fmt.Fprintln(out, version)
-		return nil
-	}
-	opts, err := parseOptions(args)
-	if errors.Is(err, errHelp) {
-		fmt.Fprintln(out, "Uso / Usage:", usage)
-		return nil
-	}
+func main() {
+	env, err := defaultEnvironment()
 	if err != nil {
-		return err
+		log.Fatal(err)
 	}
-
-	menu, restore := newTerminal(input, out, opts.lang, opts.plain)
-	defer restore()
-	menu.header(version)
-	plan, err := buildPlan(opts, &menu, env)
-	if err != nil {
-		return err
+	var app *application.App
+	service := newManagerService(env, func(name string, data any) { app.Event.Emit(name, data) })
+	app = application.New(application.Options{
+		Name:        "Unicorn Manager",
+		Description: "Unicorn Manager",
+		Services:    []application.Service{application.NewService(service)},
+		Assets:      application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
+		Mac:         application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+	})
+	// sin marco: la barra con el logo, el tema y los botones de ventana la dibuja el frontend
+	app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "Unicorn Manager",
+		Width:            1180,
+		Height:           780,
+		MinWidth:         900,
+		MinHeight:        600,
+		Frameless:        true,
+		BackgroundColour: application.NewRGB(212, 243, 235),
+		URL:              "/",
+	})
+	if err := app.Run(); err != nil {
+		log.Fatal(err)
 	}
-	if plan.Uninstall {
-		return uninstall(env, newConsoleUI(menu, opts.yes), opts.yes)
-	}
-	if err := confirmPlan(plan, menu, opts.yes); err != nil {
-		return err
-	}
-	return install(plan, env, newConsoleUI(menu, opts.yes))
 }

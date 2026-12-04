@@ -21,39 +21,23 @@ Unicorn funciona con cualquier modelo de agente y no corre ningún LLM propio: o
 ## Instalación
 
 1. Descargá el paquete de tu sistema desde [GitHub Releases](https://github.com/quiro90/unicorn/releases): `unicorn-<versión>-<os>-<arch>.zip` (Windows) o `.tar.gz` (Linux, macOS). `darwin` es macOS, `amd64` es x64 y `arm64` es ARM64, incluido Apple Silicon. Verificá la descarga con `SHA256SUMS.txt`.
-2. Cerrá los agentes que quieras configurar y ejecutá `unicorn-installer`. Todo se instala solo para tu usuario, sin permisos de administrador. El asistente pregunta:
+2. Cerrá los agentes que quieras configurar y abrí `unicorn-manager`. Todo se instala solo para tu usuario, sin permisos de administrador. El asistente (con mouse o teclado: Enter avanza, Alt+←/→ cambia de paso, Espacio marca, Esc cierra los diálogos) pregunta:
    1. idioma;
-   2. clientes y, si tenés más de uno, qué perfiles de Claude Code y de Codex (`~/.claude*`, `~/.codex*`);
-   3. API inteligentes (opcional): Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, que se prueban de a una en ese orden. Cada una muestra dónde sacar la clave;
-   4. motores de búsqueda de pago (opcional): Brave Search, Perplexity Search. Con la misma cuenta, Enter reutiliza la clave del paso anterior.
+   2. agentes y, si tenés más de uno, qué perfiles de Claude Code y Codex (`~/.claude*`, `~/.codex*`);
+   3. servicios web (opcional): API inteligentes (Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, una por vez y en ese orden) y motores de búsqueda de pago (Brave Search, Perplexity Search). Cada uno indica dónde sacar la clave; en la misma cuenta, una clave vacía reutiliza la otra;
+   4. PATH y un acceso directo al Manager en el menú del sistema.
 3. Abrí una terminal nueva y comprobá la instalación con `unicorn admin status`.
 
-El instalador escribe:
+El Manager escribe:
 
-- `~/.unicorn/bin/unicorn`, agregado al PATH del usuario, y al lado una copia del instalador (`unicorn-installer`) para modificar o desinstalar después;
+- `~/.unicorn/bin/unicorn`, agregado al PATH del usuario, y al lado una copia del Manager (`unicorn-manager`);
 - `~/.unicorn/unicorn.toml` con el idioma;
 - los dos modelos Blink (~318 MB) en `~/.unicorn/models/`, descargados de una revisión fija de Hugging Face y verificados con sha256;
-- cada clave de API en el almacén seguro del sistema (Administrador de credenciales, Keychain, Secret Service), nunca en un archivo;
-- por cliente, la skill y, si lo soporta, el hook. En el archivo de ajustes de cada cliente escribe solo las entradas `unicorn hook` y deja una copia `.bak-unicorn`. Codex pide aprobar el hook una vez con `/hooks`.
+- cada clave de API en el almacén seguro del sistema (Administrador de credenciales, Llavero, Secret Service), nunca en un archivo;
+- para cada cliente, la skill y, si lo soporta, el hook. En el archivo de configuración de cada cliente escribe solo las entradas de `unicorn hook` y deja una copia `.bak-unicorn`. Codex pide aprobar el hook una vez con `/hooks`;
+- opcionalmente, un acceso directo: Menú Inicio (Windows), `~/.local/share/applications` (Linux) o `~/Applications` (macOS).
 
-Volver a ejecutarlo (o la copia de `~/.unicorn/bin`) ofrece **Modificar** (clientes, perfiles y API; lo que no toques queda igual, Enter conserva una clave guardada) o **Desinstalar todo**.
-
-Para instalar sin preguntas (las claves salen de las variables de entorno `UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…):
-
-```
-unicorn-installer --yes --lang es --clients "Claude Code,Codex" --answers gemini --search brave
-```
-
-| Flag | Significado |
-|---|---|
-| `--clients <a,b>` | Qué agentes (todos reciben la skill; los que lo soportan, también el hook) |
-| `--answers <a,b>` | API inteligentes: `brave-answers`, `gemini`, `perplexity`, `openai`, `grok` (`""` para ninguna) |
-| `--search <a,b>` | Motores de búsqueda de pago: `brave`, `perplexity-search` (`""` para ninguno) |
-| `--no-path` | No toca el PATH |
-| `--uninstall` | Quita todo lo que instaló Unicorn |
-| `--yes` | Acepta los valores por defecto sin preguntar (todos los perfiles detectados) |
-| `--plain` | Preguntas simples en lugar de la interfaz de terminal |
-| `--version` | Muestra la versión del instalador |
+Al abrirlo de nuevo (la copia de `~/.unicorn/bin` o el acceso directo) muestra el administrador: resumen, agentes, servicios API, estadísticas (de `~/.unicorn/stats.json`), modelos, configuración (idioma, PATH, acceso directo, reaplicar, diagnóstico) y desinstalar. Memorias y actualizaciones se ven en gris: todavía no están disponibles.
 
 ## Uso
 
@@ -148,14 +132,14 @@ answer_content_tokens = 300
 [web.models]
 openai = "gpt-6.2-astra" # modelo de cada API inteligente (por defecto, uno rápido con búsqueda web)
 [ui]
-language = "es"          # idioma de `unicorn stats` (lo escribe el instalador; por defecto, el del sistema); la IA siempre lee inglés
+language = "es"          # idioma de `unicorn stats` (lo escribe el Manager; por defecto, el del sistema); la IA siempre lee inglés
 ```
 
 **Estadísticas locales:** `unicorn stats` muestra todos los proyectos (con una ruta, solo ese): consultas, búsquedas e intentos por búsqueda, tiempo promedio y p95, archivos y fragmentos por consulta, tokens entregados, tokens evitados (estimado: el archivo top de cada búsqueda no leído entero), caché e indexación. `unicorn admin stats --reset` las borra (con `--all`, las de todos). Se guardan solo números en `~/.unicorn/stats.json`, nunca consultas ni código, y nada sale de tu equipo. `UNICORN_STATS=0` las desactiva.
 
 Las claves viven en el almacén seguro del sistema (Administrador de credenciales, Keychain, Secret Service) con el id de cada proveedor (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); una variable de entorno con el mismo nombre tiene prioridad, y `[web.keys] gemini = "MI_ID"` cambia el id.
 
-**Hook a mano** (sin el instalador), Claude Code en `~/.claude/settings.json`:
+**Hook a mano** (sin el Manager), Claude Code en `~/.claude/settings.json`:
 
 ```json
 {"hooks": {
@@ -173,7 +157,8 @@ Las claves viven en el almacén seguro del sistema (Administrador de credenciale
 | Herramienta | Versión | Para qué |
 |---|---|---|
 | Rust (stable, edition 2024) | 1.85+ | `unicorn` |
-| Go | 1.25+ | `unicorn-installer` |
+| Go | 1.26+ | `unicorn-manager` |
+| Node.js | 24+ | Frontend del Manager (Svelte) |
 | PowerShell | 7.3+ | `installer/scripts/build.ps1` |
 
 ```
@@ -181,13 +166,14 @@ cargo build --release                         # Rust puro: sin compilador C/C++ 
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
+cd installer/frontend && npm ci && npm run build   # el Manager embebe frontend/dist
 cd installer && go test ./... && go vet ./...
 
-# Instalador completo para este sistema (unicorn + skill embebida)
+# Unicorn Manager para este sistema (unicorn + skill embebida)
 pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir target]
 ```
 
-`build.ps1` escribe `installer/dist/unicorn-installer[.exe]`. Con `-Package` crea además `unicorn-<versión>-<os>-<arch>.zip|tar.gz` y su `.sha256`. `installer/payload/` e `installer/dist/` no se versionan.
+`build.ps1` escribe `installer/dist/unicorn-manager[.exe]` (Wails 3; en Linux necesita `libgtk-3-dev` y `libwebkit2gtk-4.1-dev`). Con `-Package` crea además `unicorn-<versión>-<os>-<arch>.zip|tar.gz` y su `.sha256`. `installer/payload/` e `installer/dist/` no se versionan.
 
 ## Versiones y publicación
 
@@ -208,7 +194,7 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir 
 |---|---|
 | `crates/unicorn-core` | Biblioteca: ejecución de las herramientas (`run/`), ranking, índice, Blink y su daemon, reducción de páginas (`distill/`), búsqueda web y API inteligentes |
 | `crates/unicorn-cli` | Binario `unicorn` (CLI, `stats`, `admin` y `hook`) |
-| `installer/` | Instalador en Go |
+| `installer/` | Unicorn Manager: Go + Wails 3, frontend Svelte en `installer/frontend/` |
 | `skills/unicorn/SKILL.md` | Skill para agentes; el mismo texto es la guía que da el hook al iniciar sesión |
 | `bench/` | Kit portable de benchmark con agentes ([README](bench/README.md)) |
 | `.litespec/` | Specs y documentación viva ([índice](.litespec/docs/index.md)) |

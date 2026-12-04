@@ -237,10 +237,3 @@ func TestRemoveHooksPositions(t *testing.T) {
 		}
 	}
 }
-
-func TestSummaryShowsHookOrSkillPerClient(t *testing.T) {
-	plan := hookPlan(hookEnv(t), "Claude Code", "Zed")
-	if got := plan.summary(); !strings.Contains(got, "Claude Code (hook + skill), Zed (skill)") {
-		t.Errorf("resumen:\n%s", got)
-	}
-}

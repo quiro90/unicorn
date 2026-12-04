@@ -21,39 +21,23 @@ Unicorn works with any agent model and runs no LLM of its own: it ranks, removes
 ## Install
 
 1. Download the package for your system from [GitHub Releases](https://github.com/quiro90/unicorn/releases): `unicorn-<version>-<os>-<arch>.zip` (Windows) or `.tar.gz` (Linux, macOS). `darwin` is macOS, `amd64` is x64 and `arm64` is ARM64, including Apple Silicon. Check the download against `SHA256SUMS.txt`.
-2. Close the agents you want to configure, then run `unicorn-installer`. Everything is installed for your user only, without admin rights. The wizard asks for:
+2. Close the agents you want to configure, then open `unicorn-manager`. Everything is installed for your user only, without admin rights. The wizard (mouse or keyboard: Enter next, Alt+←/→ change step, Space toggles, Esc closes dialogs) asks for:
    1. language;
-   2. clients, and which Claude Code and Codex profiles if you have more than one (`~/.claude*`, `~/.codex*`);
-   3. smart APIs (optional): Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, tried one at a time in that order. Each shows where to get the key;
-   4. paid search engines (optional): Brave Search, Perplexity Search. For the same account, Enter reuses the key from the previous step.
+   2. agents, and which Claude Code and Codex profiles if you have more than one (`~/.claude*`, `~/.codex*`);
+   3. web services (optional): smart APIs (Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, tried one at a time in that order) and paid search engines (Brave Search, Perplexity Search). Each shows where to get the key; for the same account, an empty key reuses the other one;
+   4. PATH and a shortcut to the Manager in the system menu.
 3. Open a new terminal and check the install with `unicorn admin status`.
 
-The installer writes:
+The Manager writes:
 
-- `~/.unicorn/bin/unicorn`, added to the user PATH, and a copy of the installer next to it (`unicorn-installer`) to modify or uninstall later;
+- `~/.unicorn/bin/unicorn`, added to the user PATH, and a copy of the Manager next to it (`unicorn-manager`);
 - `~/.unicorn/unicorn.toml` with the language;
 - the two Blink models (~318 MB) in `~/.unicorn/models/`, downloaded from a pinned Hugging Face revision and verified with sha256;
 - each API key in the system secure store (Credential Manager, Keychain, Secret Service), never in a file;
-- for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries and keeps a `.bak-unicorn` backup. Codex asks once to approve the hook with `/hooks`.
+- for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries and keeps a `.bak-unicorn` backup. Codex asks once to approve the hook with `/hooks`;
+- optionally, a shortcut: Start menu (Windows), `~/.local/share/applications` (Linux) or `~/Applications` (macOS).
 
-Running it again (or the copy in `~/.unicorn/bin`) offers **Modify** (clients, profiles and APIs; what you don't touch stays the same, Enter keeps a saved key) or **Uninstall everything**.
-
-To install without questions (keys come from `UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`… environment variables):
-
-```
-unicorn-installer --yes --lang en --clients "Claude Code,Codex" --answers gemini --search brave
-```
-
-| Flag | Meaning |
-|---|---|
-| `--clients <a,b>` | Which agents (all get the skill; those that support it, also the hook) |
-| `--answers <a,b>` | Smart APIs: `brave-answers`, `gemini`, `perplexity`, `openai`, `grok` (`""` for none) |
-| `--search <a,b>` | Paid search engines: `brave`, `perplexity-search` (`""` for none) |
-| `--no-path` | Leave the PATH unchanged |
-| `--uninstall` | Remove everything Unicorn installed |
-| `--yes` | Accept the defaults without asking (all detected profiles) |
-| `--plain` | Plain prompts instead of the terminal UI |
-| `--version` | Print the installer version |
+Opening it again (the copy in `~/.unicorn/bin` or the shortcut) shows the manager: overview, agents, API services, statistics (from `~/.unicorn/stats.json`), models, settings (language, PATH, shortcut, reapply, diagnostics) and uninstall. Memories and updates are shown greyed out: they are not available yet.
 
 ## Usage
 
@@ -148,14 +132,14 @@ answer_content_tokens = 300
 [web.models]
 openai = "gpt-6.2-astra" # model of each smart API (default: a fast one with web search)
 [ui]
-language = "en"          # language of `unicorn stats` (written by the installer; default: the OS language); the AI always reads English
+language = "en"          # language of `unicorn stats` (written by the Manager; default: the OS language); the AI always reads English
 ```
 
 **Local stats:** `unicorn stats` shows all projects (with a path, just that one): queries, searches and tries per search, average and p95 time, files and snippets per query, tokens delivered, tokens avoided (an estimate: the top file of each search, not read in full), cache and indexing. `unicorn admin stats --reset` clears them (with `--all`, every project). Only numbers are kept, in `~/.unicorn/stats.json`: never queries or code, and nothing leaves your machine. `UNICORN_STATS=0` turns them off.
 
 Keys live in the system secure store (Credential Manager, Keychain, Secret Service) under each provider's id (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); an environment variable with the same name takes priority, and `[web.keys] gemini = "MY_ID"` changes the id.
 
-**Hook by hand** (without the installer), Claude Code in `~/.claude/settings.json`:
+**Hook by hand** (without the Manager), Claude Code in `~/.claude/settings.json`:
 
 ```json
 {"hooks": {
@@ -173,7 +157,8 @@ Keys live in the system secure store (Credential Manager, Keychain, Secret Servi
 | Tool | Version | Needed for |
 |---|---|---|
 | Rust (stable, edition 2024) | 1.85+ | `unicorn` |
-| Go | 1.25+ | `unicorn-installer` |
+| Go | 1.26+ | `unicorn-manager` |
+| Node.js | 24+ | Manager frontend (Svelte) |
 | PowerShell | 7.3+ | `installer/scripts/build.ps1` |
 
 ```
@@ -181,13 +166,14 @@ cargo build --release                         # pure Rust: no C/C++ compiler or 
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
+cd installer/frontend && npm ci && npm run build   # the Manager embeds frontend/dist
 cd installer && go test ./... && go vet ./...
 
-# Full installer for this system (unicorn + skill embedded)
+# Unicorn Manager for this system (unicorn + skill embedded)
 pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir target]
 ```
 
-`build.ps1` writes `installer/dist/unicorn-installer[.exe]`. With `-Package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`. `installer/payload/` and `installer/dist/` are not versioned.
+`build.ps1` writes `installer/dist/unicorn-manager[.exe]` (Wails 3; on Linux it needs `libgtk-3-dev` and `libwebkit2gtk-4.1-dev`). With `-Package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`. `installer/payload/` and `installer/dist/` are not versioned.
 
 ## Versions and releases
 
@@ -208,7 +194,7 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir 
 |---|---|
 | `crates/unicorn-core` | Library: running the tools (`run/`), ranking, index, Blink and its daemon, page reduction (`distill/`), web search and smart APIs |
 | `crates/unicorn-cli` | `unicorn` binary (CLI, `stats`, `admin` and `hook`) |
-| `installer/` | Go installer |
+| `installer/` | Unicorn Manager: Go + Wails 3, Svelte frontend in `installer/frontend/` |
 | `skills/unicorn/SKILL.md` | Agent skill; the same text is the guide the hook gives at session start |
 | `bench/` | Portable agent benchmark kit ([README](bench/README.md)) |
 | `.litespec/` | Specs and living docs ([index](.litespec/docs/index.md)) |

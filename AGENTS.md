@@ -18,7 +18,7 @@ Unicorn es un **contextualizador optimizado para agentes de IA**: una CLI en Rus
 |---|---|
 | `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `sources/` (red, motores, API, claves), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`) |
 | `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `admin` |
-| `installer/` | Instalador Go (asistente, clientes y perfiles, hooks, skill, claves, desinstalación) |
+| `installer/` | Unicorn Manager: Go + Wails 3 (servicio, clientes y perfiles, hooks, skill, claves, estadísticas, acceso directo, desinstalación) con frontend Svelte en `installer/frontend/` (bindings TS versionados) y diseño de referencia en `installer/design/` |
 | `skills/unicorn/SKILL.md` | La skill; también es la guía que da el hook al iniciar sesión. Siempre LF y menos de 450 tokens (hay test) |
 | `.litespec/docs/` | **Documentación viva**: empezá por [index.md](.litespec/docs/index.md) (principio, notas y próximos cambios) |
 | `.litespec/specs/`, `.litespec/archived/` | Specs en curso y cerrados |
@@ -52,6 +52,7 @@ Todo cambio que no sea trivial pasa por un spec en `.litespec/specs/<fecha>-<nom
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cd installer/frontend && npm ci && npm run check && npm run build
 cd installer && gofmt -l . && go vet ./... && go test ./...
 ```
 

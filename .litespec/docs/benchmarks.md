@@ -9,6 +9,7 @@
 - Corridas de desarrollo del kit con v0.1.2, no definitivas: [`bench-dev/v0.1.2.md`](bench-dev/v0.1.2.md) (resumen) y [`bench/v0.1.2/`](../../bench/v0.1.2/README.md) (datos).
 - Prueba básica de `unicorn-lean-output` (Sonnet, 1 corrida, solo léxico), no definitiva: [`bench-dev/v0.1.3.md`](bench-dev/v0.1.3.md) y [`bench/v0.1.3/`](../../bench/v0.1.3/README.md).
 - Primer acierto sin agentes (`unicorn-first-hit`), llama.cpp y el propio Unicorn contra grep con los mismos patrones, no definitivo: [`bench-dev/first-hit.md`](bench-dev/first-hit.md). `python bench/volume.py` (`--grep`, `--suite`).
+- Evidencia visible (`unicorn-evidencia-visible`), sin agentes ni red: [`bench-dev/visible.md`](bench-dev/visible.md). `python bench/visible.py <unicorn.exe>`.
 - `unicorn eval <queries.json>`: calcula R@10, MRR y nDCG@10 sobre la lista completa.
 - Consultas públicas: [`tests/fixtures/basic-queries.json`](../../tests/fixtures/basic-queries.json).
 - Consultas privadas: `bench/*.local.*`, fuera de git.

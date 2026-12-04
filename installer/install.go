@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// install ejecuta el plan: binario, copia del instalador, unicorn.toml, PATH, modelos Blink, claves y,
+// install ejecuta el plan: binario, copia del manager, unicorn.toml, PATH, acceso directo, modelos Blink, claves y,
 // por cliente, la skill (installSkills) y el hook (installHooks). En una modificación quita
 // después la skill y los hooks de lo que se desmarcó.
 func install(plan Plan, env environment, ui UI) error {
@@ -23,7 +23,8 @@ func install(plan Plan, env environment, ui UI) error {
 		return err
 	}
 	ui.Info(fmt.Sprintf(text("Binario instalado en %s", "Binary installed at %s"), binPath))
-	if _, err := copySelf(env.home, env.self); err != nil {
+	manager, err := copySelf(env.home, env.self)
+	if err != nil {
 		return err
 	}
 
@@ -33,10 +34,15 @@ func install(plan Plan, env environment, ui UI) error {
 	}
 	ui.Info(fmt.Sprintf(text("Configuración escrita en %s", "Configuration written to %s"), configFile))
 
-	if plan.NoPath {
-		ui.Info(fmt.Sprintf(text("PATH sin cambios (--no-path); agrega %s a mano si lo necesitas.", "PATH unchanged (--no-path); add %s yourself if needed."), binDir(env.home)))
-	} else if err := addToUserPath(env, ui); err != nil {
-		return err
+	if plan.AddPath {
+		if err := addToUserPath(env, ui); err != nil {
+			return err
+		}
+	}
+	if plan.Shortcut {
+		if err := createShortcut(env, manager, ui); err != nil {
+			return err
+		}
 	}
 	if err := env.models(env.home, ui); err != nil {
 		return err

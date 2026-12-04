@@ -310,3 +310,131 @@ fn measuring_counts_what_the_page_showed() {
         "{plain:?}"
     );
 }
+
+/// Las líneas impresas como coincidencia (`N:`) en la etapa alta.
+fn high_matches(out: &str) -> usize {
+    out.lines()
+        .skip(1)
+        .take_while(|l| !l.starts_with("--"))
+        .filter(|l| {
+            l.split_once(':')
+                .is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()))
+        })
+        .count()
+}
+
+#[test]
+fn a_long_block_shows_the_line_with_the_value() {
+    let dir = temp_dir("longblock");
+    let filler = format!("    // {}\n", "detail ".repeat(14));
+    let body = format!(
+        "fn configure() {{\n{}    let refresh_delay = 731;\n{}}}\n",
+        filler.repeat(16),
+        filler.repeat(16)
+    );
+    std::fs::write(dir.join("long.rs"), body).unwrap();
+    let out = execute_in(&s(&["cat", "long.rs", "--words", "refresh_delay"]), &dir).unwrap();
+    // el bloque no entra: la línea con el valor, numerada, y la firma para orientar
+    assert!(out.contains("18:    let refresh_delay = 731;"), "{out}");
+    assert!(out.contains("1-fn configure() {"), "{out}");
+    assert!(out.contains("[1] long.rs:1-35"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_unit_too_long_even_short_shows_its_best_matches() {
+    let dir = temp_dir("longunit");
+    let noise = format!("// {}", "padding ".repeat(16));
+    let mut body = String::from("fn decode(x: u32) -> u32 {\n");
+    for n in 0..60 {
+        body.push_str(&format!("    decode_step({n}); {noise}\n"));
+    }
+    body.push_str("    decode_opacity(x)\n}\n");
+    std::fs::write(dir.join("big.rs"), body).unwrap();
+    let out = execute_in(&s(&["rg", "-n", "decode", "--words", "opacity"]), &dir).unwrap();
+    assert!(out.starts_with("-- high relevance ("), "{out}");
+    // la mejor coincidencia aparece aunque esté al final, junto a otras que caben
+    assert!(out.contains("62:    decode_opacity(x)"), "{out}");
+    let shown = high_matches(&out);
+    assert!(shown > 1 && shown < 62, "{shown}\n{out}");
+    // la cabecera cuenta solo lo impreso; el resto sigue en la etapa baja, sin repetirse
+    assert!(
+        out.starts_with(&format!("-- high relevance ({shown} of 62 matches")),
+        "{out}"
+    );
+    assert_eq!(out.matches("decode_opacity(x)").count(), 1, "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn definition_dir(name: &str, definition: &str) -> PathBuf {
+    let dir = temp_dir(name);
+    for (file, line) in [
+        ("a.rs", "fn read() { use_it(TTL_SECS); } // cache refresh"),
+        ("b.rs", definition),
+        ("c.rs", "fn other() { use_it(TTL_SECS); }"),
+    ] {
+        std::fs::write(dir.join(file), format!("{line}\n")).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn an_exact_definition_survives_the_omission() {
+    let dir = definition_dir("defrescue", "const TTL_SECS: u64 = 120;");
+    let rg = |argv: &[&str]| execute_in(&s(argv), &dir).unwrap();
+    let out = rg(&["rg", "-n", "TTL_SECS", "--words", "cache refresh"]);
+    // la definición vuelve una vez, detrás del mejor; el otro uso sigue omitido
+    assert_eq!(
+        out.matches("const TTL_SECS: u64 = 120;").count(),
+        1,
+        "{out}"
+    );
+    assert!(
+        out.find("a.rs").unwrap() < out.find("b.rs").unwrap(),
+        "{out}"
+    );
+    assert!(!out.contains("c.rs"), "{out}");
+    assert!(out.contains("-- omitted 1 file with no relation"), "{out}");
+    assert!(!out.contains("TRY:"), "{out}");
+    // -i: la herramienta igualó sin mayúsculas, la definición también
+    let out = rg(&["rg", "-n", "-i", "ttl_secs", "--words", "cache refresh"]);
+    assert!(out.contains("const TTL_SECS: u64 = 120;"), "{out}");
+    // una regex con alternativas no prueba identidad: se omite como antes
+    let out = rg(&["rg", "-n", "TTL_SECS|NOPE", "--words", "cache refresh"]);
+    assert!(!out.contains("b.rs"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // un nombre parecido no es la definición
+    let dir = definition_dir("defsimilar", "const OLD_TTL_SECS: u64 = 120;");
+    let out = execute_in(
+        &s(&["rg", "-n", "TTL_SECS", "--words", "cache refresh"]),
+        &dir,
+    )
+    .unwrap();
+    assert!(!out.contains("OLD_TTL_SECS"), "{out}");
+    assert!(out.contains("-- omitted 2 files"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_single_pattern_follows_the_tool_case_rules() {
+    let parse = |tool: Tool, argv: &[&str]| builtin::single_pattern(tool, &tool.scan(&s(argv)));
+    assert_eq!(parse(Tool::Rg, &["TTL", "."]), Some(("TTL".into(), false)));
+    assert_eq!(parse(Tool::Rg, &["-i", "ttl"]), Some(("ttl".into(), true)));
+    assert_eq!(parse(Tool::Rg, &["-S", "ttl"]), Some(("ttl".into(), true)));
+    assert_eq!(parse(Tool::Rg, &["-S", "Ttl"]), Some(("Ttl".into(), false)));
+    assert_eq!(
+        parse(Tool::SelectString, &["-Pattern", "ttl", "-Path", "a.rs"]),
+        Some(("ttl".into(), true))
+    );
+    assert_eq!(
+        parse(
+            Tool::SelectString,
+            &["-Pattern", "ttl", "-Path", "a.rs", "-CaseSensitive"]
+        ),
+        Some(("ttl".into(), false))
+    );
+    assert_eq!(parse(Tool::Rg, &["-e", "a", "-e", "b"]), None);
+    assert_eq!(parse(Tool::Rg, &["-v", "a"]), None);
+    assert_eq!(parse(Tool::Grep, &["-f", "pats.txt", "."]), None);
+}

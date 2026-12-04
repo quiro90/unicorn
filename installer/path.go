@@ -17,7 +17,12 @@ type PathManager interface {
 	Add(dir string) (location string, changed bool, err error)
 	// Remove quita dir del PATH si estaba.
 	Remove(dir string) (location string, changed bool, err error)
+	// Contains dice si dir ya está en el PATH del usuario.
+	Contains(dir string) bool
 }
+
+// onPath dice si <home>/bin está en el PATH del usuario.
+func onPath(env environment) bool { return env.path.Contains(binDir(env.home)) }
 
 // samePath compara dos entradas del PATH; foldCase ignora mayúsculas (Windows).
 func samePath(a, b string, foldCase bool) bool {
@@ -104,6 +109,19 @@ func (m rcPathManager) Add(dir string) (string, bool, error) {
 		return m.rc, false, err
 	}
 	return m.rc, true, os.WriteFile(m.rc, []byte(content+m.line(dir)+"\n"), 0o644)
+}
+
+func (m rcPathManager) Contains(dir string) bool {
+	data, err := os.ReadFile(m.rc)
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(line), rcMarker) && strings.Contains(line, dir) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m rcPathManager) Remove(dir string) (string, bool, error) {

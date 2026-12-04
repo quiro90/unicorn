@@ -1,13 +1,16 @@
 #Requires -Version 7.3
 <#
 .SYNOPSIS
-    Compila el instalador de Unicorn para el sistema actual.
+    Compila Unicorn Manager (instalador y administrador gráfico) para el sistema actual.
 
 .DESCRIPTION
     1. Compila unicorn en release (Rust puro: sin compilador C/C++ ni CMake).
     2. Copia el binario y la plantilla de la skill a installer/payload/.
-    3. Compila installer/dist/unicorn-installer[.exe] con la versión indicada.
-    4. Con -Package, genera además el paquete de distribución
+    3. Compila el frontend (installer/frontend: npm ci y npm run build). No hace falta el CLI
+       wails3: los bindings TS están versionados en frontend/bindings.
+    4. Compila installer/dist/unicorn-manager[.exe] con la versión indicada (en Windows, como
+       aplicación gráfica, sin consola).
+    5. Con -Package, genera además el paquete de distribución
        unicorn-<versión>-<os>-<arch>.zip|tar.gz y su .sha256.
 #>
 [CmdletBinding()]
@@ -49,12 +52,23 @@ Write-Host '==> payload'
 Copy-Item -LiteralPath (Join-Path $target "release/unicorn$exe") -Destination $payload -Force
 Copy-Item -LiteralPath (Join-Path $repo 'skills/unicorn/SKILL.md') -Destination $payload -Force
 
-Write-Host "==> instalador $Version"
+Write-Host '==> frontend'
+Push-Location (Join-Path $installer 'frontend')
+try {
+    npm ci --no-audit --no-fund
+    npm run build
+} finally {
+    Pop-Location
+}
+
+Write-Host "==> unicorn-manager $Version"
 New-Item -ItemType Directory -Force -Path $output | Out-Null
-$binary = Join-Path $output "unicorn-installer$exe"
+$binary = Join-Path $output "unicorn-manager$exe"
+$ldflags = "-s -w -X main.version=$Version"
+if ($IsWindows) { $ldflags += ' -H windowsgui' }
 Push-Location $installer
 try {
-    go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$Version" -o $binary .
+    go build -trimpath -buildvcs=false -ldflags $ldflags -o $binary .
 } finally {
     Pop-Location
 }

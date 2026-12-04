@@ -75,7 +75,7 @@ func installedEnvironment(t *testing.T) (environment, *fakePath, string) {
 	touch(t, filepath.Join(env.userHome, ".cursor", "skills", "otra", "SKILL.md"), "otra skill")
 
 	plan := Plan{
-		Lang: spanish, NoPath: true,
+		Lang:           spanish,
 		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor")},
 		ClaudeProfiles: env.claudeProfiles(),
 		CodexProfiles:  env.codexProfiles(),
@@ -187,7 +187,7 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 		t.Fatalf("detección inesperada: %+v", found.items)
 	}
 
-	if err := uninstall(env, &recordingUI{}, true); err != nil {
+	if err := uninstall(env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -223,63 +223,6 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 		t.Errorf("el PATH conserva la entrada: %v", paths.dirs)
 	}
 }
-func TestUninstallAskedWithoutYesDefaultsToNo(t *testing.T) {
-	env, _, _ := installedEnvironment(t)
-	ui := &denyingUI{}
-	if err := uninstall(env, ui, false); err == nil {
-		t.Fatal("se esperaba que cancelara")
-	}
-	if !fileExists(filepath.Join(env.userHome, ".cursor", "skills", "unicorn", "SKILL.md")) {
-		t.Error("no debía borrar nada sin confirmación")
-	}
-	if ui.def {
-		t.Error("la confirmación debe tener 'no' por defecto")
-	}
-}
-
-// denyingUI responde "no" a toda confirmación y guarda el valor por defecto.
-type denyingUI struct {
-	recordingUI
-	def bool
-}
-
-func (ui *denyingUI) Confirm(_ string, def bool) (bool, error) { ui.def = def; return false, nil }
-
-// TestWizardOffersModifyOrUninstallOnlyWhenInstalled: con una instalación previa, el asistente
-// ofrece modificar o desinstalar y precarga los clientes del registro.
-func TestWizardOffersModifyOrUninstallOnlyWhenInstalled(t *testing.T) {
-	ask := func(env environment) (Plan, string) {
-		var out strings.Builder
-		// modificar (si se pregunta), Enter en clientes y perfiles, y ninguna API
-		menu, _ := newTerminal(strings.NewReader("1\n\n\n\n\n\n"), &out, spanish, true)
-		plan, err := buildPlan(options{lang: spanish, answers: []provider{}, search: []provider{}}, &menu, env)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return plan, out.String()
-	}
-
-	empty, _ := testEnvironment(t)
-	if plan, got := ask(empty); strings.Contains(got, "Desinstalar todo") || plan.Modify {
-		t.Errorf("sin instalación no debe ofrecerse:\n%s", got)
-	}
-	installed, _, _ := installedEnvironment(t)
-	plan, got := ask(installed)
-	if !strings.Contains(got, "Desinstalar todo") || !plan.Modify {
-		t.Errorf("falta la opción:\n%s", got)
-	}
-	if names := strings.Join(clientNamesOf(plan.Clients), ","); names != "Codex,Claude Code,Cursor" {
-		t.Errorf("clientes precargados: %s", names)
-	}
-}
-
-func clientNamesOf(list []Client) []string {
-	names := make([]string, len(list))
-	for i, client := range list {
-		names[i] = client.Name
-	}
-	return names
-}
 
 // TestModifyRemovesDeselectedClients: al reinstalar sin Cursor ni un perfil de Claude, se
 // quitan su skill y su hook y se conserva lo demás.
@@ -287,7 +230,7 @@ func TestModifyRemovesDeselectedClients(t *testing.T) {
 	env, _, codexHome := installedEnvironment(t)
 	personal := filepath.Join(env.userHome, ".claude-personal")
 	plan := Plan{
-		Lang: spanish, NoPath: true, Modify: true,
+		Lang: spanish, Modify: true,
 		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex")},
 		ClaudeProfiles: []string{filepath.Join(env.userHome, ".claude")},
 		CodexProfiles:  []string{codexHome},
@@ -319,17 +262,6 @@ func TestCodexProfilesUseCodexHomeAndDetectedFolders(t *testing.T) {
 	home := t.TempDir()
 	if got := withVars(env, map[string]string{"CODEX_HOME": home}).codexProfiles(); got[0] != home || len(got) != 2 {
 		t.Errorf("con CODEX_HOME: %v", got)
-	}
-}
-
-func TestUninstallFlagSkipsTheWizard(t *testing.T) {
-	env, paths, _ := installedEnvironment(t)
-	var out strings.Builder
-	if err := run([]string{"--uninstall", "--yes", "--plain", "--lang", "es"}, strings.NewReader(""), &out, env); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(env.home); !os.IsNotExist(err) || len(paths.dirs) != 0 {
-		t.Errorf("no se desinstaló: %v, %v", err, paths.dirs)
 	}
 }
 

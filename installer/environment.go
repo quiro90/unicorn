@@ -7,8 +7,7 @@ import (
 	"path/filepath"
 )
 
-// environment reúne lo que el instalador toma del sistema, para poder
-// reemplazarlo en los tests.
+// environment reúne lo que el manager toma del sistema, para poder reemplazarlo en los tests.
 type environment struct {
 	home     string // ~/.unicorn, o UNICORN_HOME
 	userHome string // home del usuario
@@ -20,8 +19,12 @@ type environment struct {
 	// stopEngine cierra el daemon de embeddings de unicorn (`unicorn engine`) antes de pisar o
 	// borrar el binario; en los tests se reemplaza.
 	stopEngine func(home string)
-	// self es el ejecutable del instalador, que se copia a <home>/bin ("" en los tests).
+	// self es el ejecutable del manager, que se copia a <home>/bin ("" en los tests).
 	self string
+	// shortcutDir es la carpeta del menú del sistema donde va el acceso directo.
+	shortcutDir string
+	// version es lo que responde `unicorn --version` del binario dado; en los tests se reemplaza.
+	version func(bin string) string
 }
 
 func defaultEnvironment() (environment, error) {
@@ -35,7 +38,8 @@ func defaultEnvironment() (environment, error) {
 	}
 	self, _ := os.Executable()
 	return environment{home: home, userHome: userHome, payload: payloadRoot(), path: newPathManager(userHome),
-		getenv: os.Getenv, models: installModels, stopEngine: stopEngine, self: self}, nil
+		getenv: os.Getenv, models: installModels, stopEngine: stopEngine, self: self,
+		shortcutDir: defaultShortcutDir(userHome, os.Getenv), version: unicornVersion}, nil
 }
 
 // binDir es la carpeta del binario dentro de home.

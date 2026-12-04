@@ -13,7 +13,7 @@ import (
 
 func TestInstallLeavesBinaryConfigAndPath(t *testing.T) {
 	env, paths := testEnvironment(t)
-	if err := install(Plan{Lang: english}, env, &recordingUI{}); err != nil {
+	if err := install(Plan{Lang: english, AddPath: true}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	binary, err := os.ReadFile(filepath.Join(env.home, "bin", binaryName()))
@@ -49,18 +49,18 @@ func TestInstallKeepsTheRestOfUnicornToml(t *testing.T) {
 	}
 }
 
-func TestInstallCopiesTheInstaller(t *testing.T) {
+func TestInstallCopiesTheManager(t *testing.T) {
 	env, _ := testEnvironment(t)
 	env.self = filepath.Join(t.TempDir(), "setup.exe")
-	writeText(t, env.self, "instalador")
+	writeText(t, env.self, "manager")
 	if err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := readText(t, filepath.Join(binDir(env.home), installerName())); got != "instalador" {
-		t.Errorf("copia del instalador: %q", got)
+	if got := readText(t, filepath.Join(binDir(env.home), managerName())); got != "manager" {
+		t.Errorf("copia del manager: %q", got)
 	}
 	// ejecutando la copia, no se copia sobre sí misma
-	env.self = filepath.Join(binDir(env.home), installerName())
+	env.self = filepath.Join(binDir(env.home), managerName())
 	if err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestInstallCopiesTheInstaller(t *testing.T) {
 func TestInstallTwiceKeepsPathSingle(t *testing.T) {
 	env, paths := testEnvironment(t)
 	for _, modify := range []bool{false, true} {
-		if err := install(Plan{Lang: spanish, Modify: modify}, env, &recordingUI{}); err != nil {
+		if err := install(Plan{Lang: spanish, Modify: modify, AddPath: true}, env, &recordingUI{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -85,37 +85,13 @@ func TestInstallBinaryWithoutPayloadExplainsHowToBuild(t *testing.T) {
 	}
 }
 
-func TestRunYesInstalls(t *testing.T) {
-	env, _ := testEnvironment(t)
-	if err := run([]string{"--yes", "--plain"}, strings.NewReader(""), &strings.Builder{}, env); err != nil {
-		t.Fatal(err)
-	}
-	if !fileExists(filepath.Join(env.home, "bin", binaryName())) {
-		t.Fatal("falta el binario")
-	}
-	if !fileExists(filepath.Join(env.userHome, ".claude", "skills", "unicorn", "SKILL.md")) {
-		t.Error("sin clientes detectados se instala Claude Code")
-	}
-}
-
-func TestNoPathLeavesUserPathUntouched(t *testing.T) {
+func TestWithoutAddPathLeavesUserPathUntouched(t *testing.T) {
 	env, paths := testEnvironment(t)
-	if err := run([]string{"--yes", "--plain", "--no-path"}, strings.NewReader(""), &strings.Builder{}, env); err != nil {
+	if err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(paths.dirs) != 0 {
-		t.Fatalf("--no-path modificó el PATH: %v", paths.dirs)
-	}
-}
-
-func TestVersionFlag(t *testing.T) {
-	env, _ := testEnvironment(t)
-	var out strings.Builder
-	if err := run([]string{"--version"}, strings.NewReader(""), &out, env); err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(out.String()) != version {
-		t.Fatalf("--version imprimió %q", out.String())
+		t.Fatalf("sin AddPath se modificó el PATH: %v", paths.dirs)
 	}
 }
 
@@ -133,7 +109,7 @@ func TestInstallAndUninstallStopTheEngineFirst(t *testing.T) {
 	if want := env.home + " binario=false"; len(calls) != 1 || calls[0] != want {
 		t.Fatalf("install: %v, se esperaba %q", calls, want)
 	}
-	if err := uninstall(env, &recordingUI{}, true); err != nil {
+	if err := uninstall(env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	// antes de borrar <home>: el binario sigue ahí

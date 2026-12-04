@@ -276,7 +276,9 @@ fn local(
     // `--words` sin patrón: el patrón se arma con las palabras y sus sinónimos
     let built;
     let typed = tool.scan(argv);
-    let argv = match words_search(tool, argv, words, cwd) {
+    let generated = words_search(tool, argv, words, cwd);
+    let explicit = generated.is_none();
+    let argv = match generated {
         Some(v) => {
             built = v;
             &built[..]
@@ -296,6 +298,14 @@ fn local(
     }
     // la intención sale de lo que escribió la IA, no de los sinónimos que sumó Unicorn
     let mut intent = analyze::Intent::new(&patterns(tool, &typed), words, weight);
+    // solo el patrón que escribió la IA identifica una definición; el armado con `--words` no
+    if explicit
+        && intent.has_ranking_words()
+        && tool.family() == Family::Search
+        && let Some((name, insensitive)) = builtin::single_pattern(tool, &typed)
+    {
+        intent.set_exact(&name, insensitive);
+    }
     // el motor semántico busca candidatos altos hasta llenar la etapa alta
     intent.fill = config.output.max_candidates;
     let shortcut = if tool.family() == Family::Read {
@@ -378,18 +388,19 @@ impl Paging<'_> {
             vec![]
         };
         let limits = &self.config.output;
-        let annex = if status == Status::Ok {
-            let top = &ranked.units[..ranked.units.len().min(limits.max_candidates)];
-            related::annex(
-                top,
-                hits,
-                intent,
-                self.cwd,
-                limits.related_tokens,
-                |q, texts| crate::neural::similarities(crate::neural::Model::Code, q, texts),
-            )
-        } else {
-            vec![]
+        let annex = |top: &[analyze::Unit]| {
+            if status == Status::Ok {
+                related::annex(
+                    top,
+                    hits,
+                    intent,
+                    self.cwd,
+                    limits.related_tokens,
+                    |q, texts| crate::neural::similarities(crate::neural::Model::Code, q, texts),
+                )
+            } else {
+                vec![]
+            }
         };
         page::lines(
             self.out,
@@ -400,7 +411,7 @@ impl Paging<'_> {
             self.config.run.max_lines,
             &tally,
             &names,
-            &annex,
+            annex,
         )
     }
 
