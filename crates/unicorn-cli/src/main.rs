@@ -1,5 +1,6 @@
 mod admin;
 mod hook;
+mod memory;
 mod stats_view;
 
 use std::io::Write;
@@ -31,6 +32,9 @@ enum Command {
     Stats(stats_view::ViewArgs),
     /// Mantenimiento: índice, estado, evaluación y estadísticas (con borrado).
     Admin(admin::AdminArgs),
+    /// Memoria de archivos: exploración, estado, listado y borrado (lo usa el Manager).
+    #[command(hide = true)]
+    Memory(memory::MemoryArgs),
     /// Daemon de embeddings (lo lanza unicorn solo; `--stop` lo cierra).
     #[command(hide = true)]
     Engine {
@@ -43,7 +47,9 @@ enum Command {
 fn is_own(first: Option<&str>) -> bool {
     matches!(
         first,
-        None | Some("stats" | "admin" | "engine" | "help" | "-h" | "--help" | "-V" | "--version")
+        None | Some(
+            "stats" | "admin" | "engine" | "memory" | "help" | "-h" | "--help" | "-V" | "--version"
+        )
     )
 }
 
@@ -52,6 +58,7 @@ fn run_own() -> Result<()> {
     match cli.command {
         Command::Stats(s) => print!("{}", stats_view::view(s)?),
         Command::Admin(a) => print!("{}", admin::run(a)?),
+        Command::Memory(m) => print!("{}", memory::run(m)?),
         Command::Engine { stop: true } => {
             unicorn_core::neural::stop_daemon();
         }
@@ -75,6 +82,9 @@ fn main() -> ExitCode {
             print!("{out}");
             let _ = std::io::stdout().flush();
             unicorn_core::stats::record(&sample);
+            if let Ok(cwd) = std::env::current_dir() {
+                unicorn_core::memory::record(&sample, &cwd);
+            }
         })
     };
     match result {

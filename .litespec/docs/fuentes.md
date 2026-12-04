@@ -59,7 +59,7 @@ En orden, de a una: **Brave Answers → Google Gemini → Perplexity → OpenAI 
 | `openai` | `UNICORN_KEY_OPENAI` | `gpt-6.2-astra` | Responses con `web_search` |
 | `grok` | `UNICORN_KEY_GROK` | `grok-4.7` | Responses con búsqueda web |
 
-`[web.models]` cambia el modelo de cada una. Formatos confirmados en el paso 00 de [unicorn-web](../specs/2612031700-unicorn-web/00-formatos.md). Copilot quedó afuera (sin API de búsqueda para terceros).
+`[web.models]` cambia el modelo de cada una. Formatos confirmados en el paso 00 de [unicorn-web](../archived/2612031700-unicorn-web/00-formatos.md). Copilot quedó afuera (sin API de búsqueda para terceros).
 
 ## Captura de `curl`/`wget`/`iwr`
 

@@ -22,7 +22,7 @@ Para ver la interfaz durante el desarrollo: `wails3 dev` desde `installer/` (o, 
 `main.go` crea la ventana sin marco (1180×780, mínimo 900×600) y registra `ManagerService` (`service.go`). El frontend pide `State()` y muestra:
 
 - **Sin instalación** (no existe `~/.unicorn/bin/unicorn[.exe]`): el **asistente** Bienvenida → Agentes → Servicios API → Confirmar → Instalación (`views/Wizard.svelte`). En Confirmar se eligen el PATH (activado) y el acceso directo (desactivado). Al terminar, "Abrir administrador".
-- **Con instalación**: el **administrador**, con barra lateral: Resumen, Agentes, Servicios API, Estadísticas, Memorias (gris), Modelos y Configuración (idioma, PATH, acceso directo, Mantenimiento con actualizaciones en gris, reaplicar, diagnóstico y desinstalar).
+- **Con instalación**: el **administrador**, con barra lateral: Resumen, Agentes, Servicios API, Estadísticas, Memorias (relaciones de archivos; sesiones en gris), Modelos y Configuración (idioma, PATH, acceso directo, Mantenimiento con actualizaciones en gris, reaplicar, diagnóstico y desinstalar).
 
 Teclado: Tab y foco visible en todo; Espacio o Enter en interruptores; flechas entre tarjetas de agentes y en la barra lateral; Enter avanza y Alt+←/→ cambia de paso en el asistente; Ctrl+1…7 cambia de sección; Esc cierra diálogos, que atrapan el foco. Tema claro/oscuro en `localStorage`. Textos en español o inglés según `[ui] language` (o el idioma del sistema sin instalación: `lang.go`).
 
@@ -83,7 +83,7 @@ El catálogo embebido (`installer/models.json`) tiene `blink-code-16M` (~64 MB) 
 
 Son los 14 de liteSpec (`clients.go`).
 
-**Hooks** (`hooks.go`, `hookSpecs`): Claude Code (`<perfil>/settings.json`, matcher `Bash|PowerShell|Grep|Glob|WebSearch|WebFetch`), Codex (`<perfil>/hooks.json`), Qwen Code (`~/.qwen/settings.json`), Qoder CLI (`~/.qoder/settings.json`), Devin Local (`~/.config/devin/config.json` o `%APPDATA%\devin\config.json`) y Gemini CLI (`~/.gemini/settings.json`, evento `BeforeTool`, matcher `run_shell_command|google_web_search|web_fetch`). Formatos y fuentes en el paso 00 de [unicorn-hooks](../archived/2612031030-unicorn-hooks/00-formatos.md) y de [unicorn-web](../specs/2612031700-unicorn-web/00-formatos.md).
+**Hooks** (`hooks.go`, `hookSpecs`): Claude Code (`<perfil>/settings.json`, matcher `Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit`), Codex (`<perfil>/hooks.json`), Qwen Code (`~/.qwen/settings.json`), Qoder CLI (`~/.qoder/settings.json`), Devin Local (`~/.config/devin/config.json` o `%APPDATA%\devin\config.json`) y Gemini CLI (`~/.gemini/settings.json`, evento `BeforeTool`, matcher `run_shell_command|google_web_search|web_fetch`). Formatos y fuentes en el paso 00 de [unicorn-hooks](../archived/2612031030-unicorn-hooks/00-formatos.md) y de [unicorn-web](../archived/2612031700-unicorn-web/00-formatos.md).
 
 - **Entradas:** por evento un grupo `{"matcher", "hooks": [{"type": "command", "command": "<bin> hook <evento> --agent <cliente>"}]}`. `<bin>` es la ruta del binario con `/`; si tiene espacios, `unicorn` del PATH. Si además no está en el PATH, avisa.
 - **Reinstalar** reemplaza el grupo de unicorn (`isUnicornGroup`), no lo duplica.
@@ -111,4 +111,6 @@ Cada skill, archivo de hooks, clave y acceso directo queda en `~/.unicorn/instal
 - `unicorn.exe` bloqueado por un cliente abierto; instalar encima con el daemon vivo en Windows.
 - Los hooks en cada cliente real.
 
-Historia: [unicorn-installer](../archived/2611290050-unicorn-installer/spec.md) (TUI); alcance por proyecto y elección de motor quitados en [unicorn-web](../specs/2612031700-unicorn-web/spec.md); Manager gráfico en [unicorn-manager](../specs/2612040233-unicorn-manager/spec.md).
+Historia: [unicorn-installer](../archived/2611290050-unicorn-installer/spec.md) (TUI); alcance por proyecto y elección de motor quitados en [unicorn-web](../archived/2612031700-unicorn-web/spec.md); Manager gráfico en [unicorn-manager](../archived/2612040233-unicorn-manager/spec.md).
+
+**Memorias** (`memory.go`, `views/Memory.svelte`): subpestañas Relaciones de archivos y Sesiones (en gris). Todo pasa por `unicorn memory status|list|forget|exclude` (JSON, `environment.memory` inyectable en los tests); el Manager no abre la base. **Explorar** lanza `unicorn memory explore` desprendido (`startDetached`: en Windows sin ventana, grupo propio, `BELOW_NORMAL_PRIORITY_CLASS` y fuera del job si se puede; en Unix `setsid` y prioridad 10) y lee el avance cada segundo con `memory status`; cerrar el Manager no corta la exploración y al volver se retoma. **Cancelar** termina el PID. El tope se elige entre 300 y 1024 MB y se escribe en `[memory] relations_mb` de `unicorn.toml`. **Vaciar memoria** (`forget --all`), Excluir/Incluir y Borrar por proyecto, y **Controlar** (búsqueda por ruta, páginas de 25, borrar un archivo con sus relaciones o una relación sola) se bloquean durante una exploración. Detalle en [memoria.md](memoria.md).

@@ -57,6 +57,75 @@ export interface LogEvent {
 }
 
 /**
+ * MemoryFile es un archivo con sus relaciones (store.rs FileEntry).
+ */
+export interface MemoryFile {
+    "path": string;
+    "relations": MemoryRelated[] | null;
+}
+
+/**
+ * MemoryListing es una página de la vista Controlar (store.rs Listing).
+ */
+export interface MemoryListing {
+    "total": number;
+    "files": MemoryFile[] | null;
+}
+
+/**
+ * MemoryProgress es el avance de la última exploración (explore.rs Progress).
+ */
+export interface MemoryProgress {
+    "pid": number;
+    "phase": string;
+    "current": string;
+    "done": number;
+    "total": number;
+    "started": number;
+    "finished": number;
+    "notes": string[] | null;
+    "error": string | null;
+}
+
+/**
+ * MemoryProject es un proyecto de la memoria (store.rs ProjectInfo).
+ */
+export interface MemoryProject {
+    "root": string;
+    "files": number;
+    "pairs": number;
+    "excluded": boolean;
+    "explored_at": number;
+}
+
+/**
+ * MemoryRelated es un archivo relacionado (store.rs Related).
+ */
+export interface MemoryRelated {
+    "path": string;
+    "score": number;
+    "seen": number;
+    "git": number;
+    "used": number;
+    "last_use": number;
+}
+
+/**
+ * MemoryStatus es lo que muestra el resumen de la memoria.
+ */
+export interface MemoryStatus {
+    "projects": MemoryProject[] | null;
+    "size_bytes": number;
+    "budget_mb": number;
+
+    /**
+     * Running es el PID de la exploración en curso; nil si no hay.
+     */
+    "running": number | null;
+    "progress": MemoryProgress | null;
+}
+
+/**
  * ModelInfo es un modelo del catálogo: Bytes es su tamaño según el catálogo y Present, si
  * están todos sus archivos con ese tamaño (el sha256 lo comprueba VerifyModels).
  */

@@ -95,12 +95,40 @@ pub fn execute_measured(argv: &[String]) -> Result<(String, crate::stats::Sample
 
 /// Como [`execute_in`], con lo medido para las estadísticas.
 pub fn execute_in_measured(argv: &[String], cwd: &Path) -> Result<(String, crate::stats::Sample)> {
-    crate::stats::measure(
+    let (text, mut sample) = crate::stats::measure(
         cwd,
         query_fingerprint(argv, cwd),
         |text: &String| text.chars().count(),
         || run_in(argv, cwd),
-    )
+    )?;
+    sample.opened = read_targets(argv, cwd);
+    Ok((text, sample))
+}
+
+/// Archivos que lee una lectura (`cat`, `head`, `sed -n`…), sin `:línea` ni `#nombre`: la
+/// memoria de archivos los anota como abiertos.
+fn read_targets(argv: &[String], cwd: &Path) -> Vec<String> {
+    let Some(tool) = argv.first().and_then(|first| Tool::recognize(first)) else {
+        return vec![];
+    };
+    if tool.family() != Family::Read {
+        return vec![];
+    }
+    let (rest, _, _) = tool::reserved(&argv[1..]);
+    rest.iter()
+        .filter(|a| !a.starts_with('-'))
+        .map(|a| {
+            let a = a.split('#').next().unwrap_or(a);
+            match a.rfind(':') {
+                Some(i) if i > 1 && a[i + 1..].chars().all(|c| c.is_ascii_digit() || c == '-') => {
+                    &a[..i]
+                }
+                _ => a,
+            }
+        })
+        .filter(|a| !a.is_empty() && cwd.join(a).is_file())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Huella de lo que busca la consulta: `--words`, `--weight` y lo que no es flag ni una ruta
@@ -345,6 +373,23 @@ fn local(
     })
 }
 
+/// Un candidato de la memoria tiene que ver con la búsqueda: comparte `--words` o `--weight`,
+/// o, sin ellas, alguna palabra del patrón (de 3 letras o más) en su ruta o su texto.
+fn memory_relates(intent: &analyze::Intent, path: &str, text: &str) -> bool {
+    if intent.has_ranking_words() {
+        return intent.relates(path, text);
+    }
+    let hay = fold(&format!(
+        "{path}
+{text}"
+    ));
+    intent
+        .pattern
+        .iter()
+        .map(|w| fold(w))
+        .any(|w| w.chars().count() >= 3 && hay.contains(&w))
+}
+
 /// Resultados que se miran para decidir si la búsqueda respondió.
 const TOP_RESULTS: usize = 3;
 /// Cobertura mínima del mejor de esos resultados para no marcar la búsqueda como floja.
@@ -389,18 +434,26 @@ impl Paging<'_> {
         };
         let limits = &self.config.output;
         let annex = |top: &[analyze::Unit]| {
-            if status == Status::Ok {
-                related::annex(
-                    top,
-                    hits,
-                    intent,
-                    self.cwd,
-                    limits.related_tokens,
-                    |q, texts| crate::neural::similarities(crate::neural::Model::Code, q, texts),
-                )
-            } else {
-                vec![]
+            if status != Status::Ok {
+                return vec![];
             }
+            let mut lines = related::annex(
+                top,
+                hits,
+                intent,
+                self.cwd,
+                limits.related_tokens,
+                |q, texts| crate::neural::similarities(crate::neural::Model::Code, q, texts),
+            );
+            lines.extend(self.memory_line(
+                top,
+                hits,
+                &lines.join(
+                    "
+",
+                ),
+            ));
+            lines
         };
         page::lines(
             self.out,
@@ -413,6 +466,39 @@ impl Paging<'_> {
             &names,
             annex,
         )
+    }
+
+    /// La línea `-- often used with:` de la memoria de archivos, si hay algo verificado. Anota
+    /// lo mostrado y lo sugerido para que la memoria aprenda.
+    fn memory_line(
+        &self,
+        top: &[analyze::Unit],
+        hits: &[found::Hit],
+        also: &str,
+    ) -> Option<String> {
+        let mut shown: Vec<String> = Vec::new();
+        for path in top
+            .iter()
+            .map(|u| &u.path)
+            .chain(hits.iter().map(|h| &h.path))
+        {
+            if !shown.contains(path) {
+                shown.push(path.clone());
+            }
+        }
+        let anchors: Vec<String> = top.iter().map(|u| u.path.clone()).collect();
+        let fingerprint = crate::stats::current_fingerprint();
+        let relates = |path: &str, text: &str| memory_relates(self.intent, path, text);
+        let found = crate::memory::suggestion(&crate::memory::SuggestRequest {
+            cwd: self.cwd,
+            shown: &shown,
+            fingerprint: &fingerprint,
+            also,
+            relates: &relates,
+        });
+        let (line, suggested) = found.map_or((None, vec![]), |(l, s)| (Some(l), s));
+        crate::stats::note_memory(anchors, suggested);
+        line
     }
 
     fn files(&self, files: &[String]) -> String {

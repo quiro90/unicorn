@@ -1,6 +1,6 @@
 # Evidencia visible (2026-12-04)
 
-Mide si la línea o la frase que responde **está impresa** en el cuerpo del archivo o de la sección correctos, no solo si se encontró su rango. Es del cambio [`unicorn-evidencia-visible`](../../specs/2612040102-unicorn-evidencia-visible/spec.md).
+Mide si la línea o la frase que responde **está impresa** en el cuerpo del archivo o de la sección correctos, no solo si se encontró su rango. Es del cambio [`unicorn-evidencia-visible`](../../archived/2612040102-unicorn-evidencia-visible/spec.md).
 
 ## Cómo repetirlo
 

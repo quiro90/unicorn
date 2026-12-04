@@ -13,7 +13,7 @@
   - [x] `.litespec/docs/instalador.md`: todo a nivel usuario, perfiles de Claude Code y Codex, dos etapas de API, hook y skill siempre, copia, desinstalación y modo desatendido; sin alcance por proyecto.
   - [x] `.litespec/docs/cli.md`: superficie `web`, `unicorn.toml` nuevo, hook web.
   - [x] `README.md` y `README.ES.md`.
-- [ ] Prueba a mano en Windows (usuario): la de la aceptación general de `spec.md`.
+- [ ] Prueba a mano en Windows (usuario): la de la aceptación general de `spec.md`. Excluida del cierre (usuario, 2026-12-04).
 
 ## Aceptación
 

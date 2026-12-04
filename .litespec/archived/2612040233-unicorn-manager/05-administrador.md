@@ -1,6 +1,6 @@
 # 05 · Administrador
 
-Estado: pending · Requiere: 04
+Estado: done · Requiere: 04 · Prueba a mano excluida del cierre (usuario, 2026-12-04)
 
 ## Resultado
 
@@ -39,4 +39,4 @@ Docs: instalador.md — secciones del administrador y lo que queda en gris.
 
 ## Continuación
 
-Siguiente acción: prueba a mano del usuario.
+Archivado sin la prueba a mano (usuario, 2026-12-04); un problema que aparezca va a un spec nuevo.

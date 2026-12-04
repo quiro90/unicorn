@@ -39,7 +39,7 @@ var hooks = []string{"hooks"}
 // hookSpecs es la tabla por nombre de cliente; los ausentes reciben la skill.
 var hookSpecs = map[string]hookSpec{
 	claudeCodeName: {agent: "claude", root: hooks,
-		events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch"), sessionStart}},
+		events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit"), sessionStart}},
 	codexName: {agent: "codex", root: hooks,
 		events: []hookEvent{preTool("PreToolUse", "Bash"), sessionStart}},
 	"Qwen Code": {agent: "qwen", userFile: ".qwen/settings.json", root: hooks,

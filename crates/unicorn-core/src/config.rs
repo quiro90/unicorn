@@ -1,4 +1,4 @@
-//! `unicorn.toml`: topes de salida, ejecución de herramientas, strikes y web.
+//! `unicorn.toml`: topes de salida, ejecución de herramientas, strikes, web y memoria.
 //!
 //! Se lee de `<home de Unicorn>/unicorn.toml` (usuario) y `.unicorn/unicorn.toml` del
 //! proyecto (el más cercano hacia arriba); el del proyecto gana campo a campo. Todo es
@@ -18,6 +18,9 @@
 //! [strikes]
 //! empty = 2
 //! weak = 3
+//!
+//! [memory]
+//! relations_mb = 300    # tope de la memoria de archivos (entre 300 y 1024)
 //!
 //! [web]
 //! language = "es-AR"
@@ -101,6 +104,23 @@ pub struct Strikes {
 impl Default for Strikes {
     fn default() -> Self {
         Self { empty: 2, weak: 3 }
+    }
+}
+
+/// Memoria de archivos (`memory`): siempre activa; solo se elige su tope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Memory {
+    /// Tope de `memory/relations.db` en MB.
+    pub relations_mb: u64,
+}
+
+/// Rango permitido de `relations_mb`: menos no deja margen para repos grandes y más no hace
+/// falta (el uso real es de pocos MB por proyecto).
+pub const RELATIONS_MB: std::ops::RangeInclusive<u64> = 300..=1024;
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self { relations_mb: 300 }
     }
 }
 
@@ -193,6 +213,7 @@ pub struct Config {
     pub strikes: Strikes,
     pub web: WebConfig,
     pub ui: Ui,
+    pub memory: Memory,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -241,6 +262,12 @@ struct RawWeb {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawMemory {
+    relations_mb: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawUi {
     language: Option<String>,
 }
@@ -259,6 +286,8 @@ struct Layer {
     web: RawWeb,
     #[serde(default)]
     ui: RawUi,
+    #[serde(default)]
+    memory: RawMemory,
 }
 
 impl Layer {
@@ -282,6 +311,9 @@ impl Layer {
             strikes: RawStrikes {
                 empty: self.strikes.empty.or(base.strikes.empty),
                 weak: self.strikes.weak.or(base.strikes.weak),
+            },
+            memory: RawMemory {
+                relations_mb: self.memory.relations_mb.or(base.memory.relations_mb),
             },
             web: RawWeb {
                 language: self.web.language.or(base.web.language),
@@ -356,6 +388,9 @@ impl Config {
                 empty: raw.strikes.empty.unwrap_or(d.strikes.empty),
                 weak: raw.strikes.weak.unwrap_or(d.strikes.weak),
             },
+            memory: Memory {
+                relations_mb: raw.memory.relations_mb.unwrap_or(d.memory.relations_mb),
+            },
             web: WebConfig {
                 language: raw
                     .web
@@ -409,6 +444,9 @@ impl Config {
         }
         if !matches!(self.ui.language.as_str(), "es" | "en") {
             bail!("ui.language debe ser \"es\" o \"en\"");
+        }
+        if !RELATIONS_MB.contains(&self.memory.relations_mb) {
+            bail!("memory.relations_mb debe estar entre 300 y 1024");
         }
         if self.strikes.empty == 0 || self.strikes.weak == 0 {
             bail!("strikes: empty y weak deben ser mayores que 0");
@@ -557,9 +595,18 @@ mod tests {
             "[strikes]\nempty = 0",
             "[web]\ncandidates = 0",
             "[web.keys]\nbrave = \"\"",
+            "[memory]\nrelations_mb = 299",
+            "[memory]\nrelations_mb = 1025",
         ] {
             assert!(Config::parse(None, Some(bad), None).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn memory_budget_defaults_to_300_and_accepts_the_range() {
+        assert_eq!(Config::default().memory.relations_mb, 300);
+        let cfg = Config::parse(None, Some("[memory]\nrelations_mb = 1024"), None).unwrap();
+        assert_eq!(cfg.memory.relations_mb, 1024);
     }
 
     #[test]

@@ -1,10 +1,10 @@
 # unicorn-web
 
-**Estado:** implementing (2026-12-03). Versión: **0.3.1**, que incluye también [unicorn-hooks](../../archived/2612031030-unicorn-hooks/spec.md): la 0.3.0 no se publica.
+**Estado:** archived (2026-12-04; archivo autorizado por el usuario: «Sí, archivá los tres»). Versión: **0.3.1**, que incluye también [unicorn-hooks](../../archived/2612031030-unicorn-hooks/spec.md): la 0.3.0 no se publica.
 
 - **Explore:** confirmado por el usuario el 2026-12-03 (charla: SearXNG descartado, WSM propio, potion obligatorio, sin Copilot, hook y skill siempre, todo a nivel usuario, Brave en dos etapas).
 - Reemplaza al spec `2612031125-unicorn-web-sistema` (instalación de sistema y SearXNG), borrado (usuario, 2026-12-03: "borra el spec viejo, queda un spec nuevo definido a detalle").
-- **Implementación:** autorizada, todos los pasos (usuario, 2026-12-03: "si aplica el spec"). **Archivo:** sin autorizar. **Commit:** no (lo hace el usuario).
+- **Implementación:** autorizada, todos los pasos (usuario, 2026-12-03: "si aplica el spec"). **Archivo:** autorizado el 2026-12-04. **Commit:** no (lo hace el usuario).
 
 ## Rumbo del proyecto (usuario, 2026-12-03)
 
@@ -91,7 +91,7 @@ Unicorn no corre LLM propios. Las API inteligentes son de terceros y solo se usa
 | [04 Resumen por extractos](04-resumen.md) | 02 | done |
 | [05 Hook y skill](05-hook-skill.md) | 00, 03 | done |
 | [06 Instalador](06-instalador.md) | 00, 01, 05 | done |
-| [07 Verificación, docs y v0.3.1](07-verificacion-docs.md) | 01–06 | done (falta la prueba a mano) |
+| [07 Verificación, docs y v0.3.1](07-verificacion-docs.md) | 01–06 | done (prueba a mano excluida del cierre) |
 
 03 y 04 no se tocan entre sí. 06 puede empezar con 01 hecho y sumar las etapas de proveedores al cerrar 00.
 
@@ -102,3 +102,9 @@ Unicorn no corre LLM propios. Las API inteligentes son de terceros y solo se usa
 - Las pruebas de proveedores usan respuestas controladas (servidor en 127.0.0.1). Las reales, solo con cuentas con cuota, a mano y anotadas como tales.
 - Prueba a mano en Windows: instalar, una búsqueda con y sin API, una URL, el hook web en Claude Code y desinstalar.
 - El aviso del linker "Creando biblioteca unicorn.lib" es previo y se ignora.
+
+## Cierre (2026-12-04)
+
+- **Resultado:** publicado en v0.3.1. Después lo continuaron `unicorn-blink` (potion → Blink, v0.4.1) y `unicorn-manager` (instalador gráfico, v0.4.2); los docs vivos describen el estado actual.
+- **Docs:** las del paso 07 (index, fuentes, semantica, instalador, cli, README).
+- **Excluido por el usuario:** la prueba a mano en Windows de la aceptación general. Un problema que aparezca va a un spec nuevo.

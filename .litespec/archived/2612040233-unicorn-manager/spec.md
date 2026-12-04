@@ -1,6 +1,6 @@
 # Unicorn · Manager gráfico (Wails 3)
 
-Estado del cambio: **implementing**. Explore confirmado y pasos propuestos el 2026-12-04. Implementación de los pasos 00–06 autorizada por el usuario el 2026-12-04; archivo pendiente de autorización. Revisado el mismo día: se borran también los flags (sin modo terminal). Descargas de `wails3` y paquetes npm autorizadas para cuando se implemente.
+Estado del cambio: **archived** (2026-12-04, **v0.4.2**). Explore confirmado y pasos propuestos el 2026-12-04. Implementación de los pasos 00–06 autorizada por el usuario el 2026-12-04; archivo autorizado el mismo día («Sí, archivá los tres»). Revisado el mismo día: se borran también los flags (sin modo terminal). Descargas de `wails3` y paquetes npm autorizadas para cuando se implemente.
 
 ## Pedido (usuario, 2026-12-04)
 
@@ -49,10 +49,16 @@ En Windows, sin `~/.unicorn`: `unicorn-manager` abre el asistente, instala con t
 | 01 | [Borrar terminal y flags](01-sin-tui.md) | 00 | done |
 | 02 | [Servicio Go para la GUI](02-servicio-gui.md) | 01 | done |
 | 03 | [Estadísticas, diagnóstico y acceso directo](03-stats-diagnostico-acceso.md) | 02 | done |
-| 04 | [Asistente de instalación](04-asistente.md) | 02, 03 | pending |
-| 05 | [Administrador](05-administrador.md) | 04 | pending |
-| 06 | [Documentación y verificación final](06-docs-y-cierre.md) | 00–05 | pending |
+| 04 | [Asistente de instalación](04-asistente.md) | 02, 03 | done |
+| 05 | [Administrador](05-administrador.md) | 04 | done |
+| 06 | [Documentación y verificación final](06-docs-y-cierre.md) | 00–05 | done |
 
 Verificación global (2026-12-04): `go vet`, `go test -count=1`, `gofmt`, `npm run check`, `npm run build` y `cargo fmt --check` ok; compila para Linux y macOS (`-tags purego`); el `.exe` abre la ventana. La interfaz se revisó en un navegador con un servicio simulado. Pendiente: la prueba a mano del usuario en Windows (pasos 04–06; guía en el paso 06).
 
 Decisiones tomadas al implementar: Wails v3.1.0 (estable); Go 1.26; `ClientState` con `hook`/`skill`; sin estado del daemon en el diagnóstico; `ProviderRequest` exportado para los bindings.
+
+## Cierre (2026-12-04)
+
+- **Resultado:** Unicorn Manager publicado en v0.4.2 para Windows, Linux y macOS (amd64 y arm64). El CI del tag corrió la verificación completa y `build.ps1 -Package` en las 6 plataformas. En Linux, Wails 3.1 pide `libgtk-4-dev` y `libwebkitgtk-6.0-dev`.
+- **Docs:** [instalador.md](../../docs/instalador.md), [index.md](../../docs/index.md) (punto 26), `AGENTS.md`, `README.md` y `README.ES.md`.
+- **Excluido por el usuario:** la prueba a mano en Windows (pasos 04–06) y la de `wails3 dev`. Un problema que aparezca va a un spec nuevo.

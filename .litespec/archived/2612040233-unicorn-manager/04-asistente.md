@@ -1,6 +1,6 @@
 # 04 · Asistente de instalación
 
-Estado: pending · Requiere: 02, 03
+Estado: done · Requiere: 02, 03 · Prueba a mano excluida del cierre (usuario, 2026-12-04)
 
 ## Resultado
 
@@ -25,7 +25,7 @@ Sin instalación detectada (`State().installed == false`), la ventana muestra el
 - [x] Componentes compartidos con el paso 05: tarjeta, toggle, tag, modal, nota, fila de proveedor, i18n (es/en).
 - [x] Las cinco pantallas con los textos del template adaptados a lo real (sin "simulación"/"demo").
 - [x] Atajos y foco según arriba.
-- [ ] Prueba con `UNICORN_HOME` de prueba y `wails3 dev`.
+- [ ] Prueba con `UNICORN_HOME` de prueba y `wails3 dev`. Excluida del cierre: queda para el usuario.
 
 ## Aceptación
 
@@ -42,4 +42,4 @@ Docs: instalador.md — flujo del asistente y atajos de teclado.
 
 ## Continuación
 
-Siguiente acción: prueba a mano del usuario (pasos en el paso 06).
+Archivado sin la prueba a mano (usuario, 2026-12-04). Guía en el paso 06; un problema que aparezca va a un spec nuevo.

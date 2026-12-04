@@ -25,6 +25,8 @@ type environment struct {
 	shortcutDir string
 	// version es lo que responde `unicorn --version` del binario dado; en los tests se reemplaza.
 	version func(bin string) string
+	// memory habla con `unicorn memory …`; en los tests se reemplaza.
+	memory memoryRunner
 }
 
 func defaultEnvironment() (environment, error) {
@@ -39,7 +41,8 @@ func defaultEnvironment() (environment, error) {
 	self, _ := os.Executable()
 	return environment{home: home, userHome: userHome, payload: payloadRoot(), path: newPathManager(userHome),
 		getenv: os.Getenv, models: installModels, stopEngine: stopEngine, self: self,
-		shortcutDir: defaultShortcutDir(userHome, os.Getenv), version: unicornVersion}, nil
+		shortcutDir: defaultShortcutDir(userHome, os.Getenv), version: unicornVersion,
+		memory: defaultMemoryRunner()}, nil
 }
 
 // binDir es la carpeta del binario dentro de home.

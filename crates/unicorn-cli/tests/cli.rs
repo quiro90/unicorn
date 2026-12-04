@@ -212,3 +212,20 @@ fn the_hook_rewrites_reads_and_never_fails() {
     assert_eq!(hook(&["pre-tool", "--agent", "claude"], "no json"), "");
     assert_eq!(hook(&["--bad"], ""), "");
 }
+
+#[test]
+fn searches_leave_memory_events_without_their_text_and_forget_all_empties_them() {
+    let home = Home::new("memory-events");
+    home.two_queries();
+    let events = std::fs::read_to_string(home.0.join("memory/events.jsonl")).unwrap();
+    assert!(events.contains("\"kind\":\"search\""), "{events}");
+    assert!(
+        !events.contains("opacity"),
+        "sin texto de consultas: {events}"
+    );
+    let status = home.run(&["memory", "status"]);
+    assert!(status.contains("\"budget_mb\":300"), "{status}");
+    assert!(status.contains("\"running\":null"), "{status}");
+    home.run(&["memory", "forget", "--all"]);
+    assert!(!home.0.join("memory/events.jsonl").exists());
+}

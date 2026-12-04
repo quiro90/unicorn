@@ -28,6 +28,69 @@ export function Diagnostics(): $CancellablePromise<$models.Diagnostics> {
 }
 
 /**
+ * MemoryCancel termina la exploración en curso. Lo guardado queda completo; la próxima retoma.
+ */
+export function MemoryCancel(): $CancellablePromise<void> {
+    return $Call.ByID(699600611);
+}
+
+/**
+ * MemoryExclude excluye un proyecto (borra lo aprendido y no aprende más) o lo vuelve a incluir.
+ */
+export function MemoryExclude(project: string, excluded: boolean): $CancellablePromise<void> {
+    return $Call.ByID(193208033, project, excluded);
+}
+
+/**
+ * MemoryExplore lanza la exploración desprendida y vuelve enseguida.
+ */
+export function MemoryExplore(): $CancellablePromise<void> {
+    return $Call.ByID(2999206052);
+}
+
+/**
+ * MemoryForgetAll vacía la memoria; sigue activa y vuelve a aprender desde cero.
+ */
+export function MemoryForgetAll(): $CancellablePromise<void> {
+    return $Call.ByID(2165778271);
+}
+
+/**
+ * MemoryForgetFile borra un archivo con todas sus relaciones.
+ */
+export function MemoryForgetFile(project: string, path: string): $CancellablePromise<void> {
+    return $Call.ByID(997442642, project, path);
+}
+
+/**
+ * MemoryForgetPair borra solo la relación entre dos archivos.
+ */
+export function MemoryForgetPair(project: string, a: string, b: string): $CancellablePromise<void> {
+    return $Call.ByID(2021759816, project, a, b);
+}
+
+/**
+ * MemoryForgetProject borra todo lo aprendido de un proyecto.
+ */
+export function MemoryForgetProject(project: string): $CancellablePromise<void> {
+    return $Call.ByID(1973096873, project);
+}
+
+/**
+ * MemoryList devuelve una página de archivos de un proyecto, filtrados por texto de la ruta.
+ */
+export function MemoryList(project: string, filter: string, offset: number, limit: number): $CancellablePromise<$models.MemoryListing> {
+    return $Call.ByID(3115119945, project, filter, offset, limit);
+}
+
+/**
+ * MemoryStatus pide el estado al binario.
+ */
+export function MemoryStatus(): $CancellablePromise<$models.MemoryStatus> {
+    return $Call.ByID(1344458711);
+}
+
+/**
  * Reapply vuelve a instalar con lo que ya está configurado (binario, skill, hooks, modelos).
  */
 export function Reapply(): $CancellablePromise<void> {
@@ -39,6 +102,13 @@ export function Reapply(): $CancellablePromise<void> {
  */
 export function SetLanguage(lang: string): $CancellablePromise<void> {
     return $Call.ByID(493741888, lang);
+}
+
+/**
+ * SetMemoryBudget guarda el tope de la memoria en unicorn.toml ([memory] relations_mb).
+ */
+export function SetMemoryBudget(mb: number): $CancellablePromise<void> {
+    return $Call.ByID(3628632672, mb);
 }
 
 /**

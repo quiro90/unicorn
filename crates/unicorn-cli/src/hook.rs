@@ -11,7 +11,7 @@
 //! el agente sigue con lo que iba a hacer. Tampoco decide permisos: la reescritura sale sin
 //! decisión (las reglas del agente siguen valiendo), salvo en Codex, que la exige.
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use unicorn_core::run::{Shell, guide, wraps};
@@ -62,6 +62,34 @@ pub fn main(args: &[String]) {
     if let Some(out) = respond(args, &input, &unicorn_command()) {
         println!("{out}");
     }
+    // después de responder: el agente no espera por la memoria
+    if args.first().is_some_and(|e| e == "pre-tool")
+        && let Some((cwd, path, edit)) = serde_json::from_str(&input)
+            .ok()
+            .as_ref()
+            .and_then(file_tool)
+    {
+        unicorn_core::memory::record_tool(&cwd, &path, edit);
+    }
+}
+
+/// Edición con las herramientas propias de Claude Code (`Edit`, `Write`…): carpeta de trabajo,
+/// archivo y si fue edición. La memoria de archivos lo anota; el hook no cambia nada. `Read`
+/// no pasa por el hook: lanzar el proceso cuesta ~85 ms en Windows por cada lectura; las
+/// lecturas se aprenden de la exploración y de `unicorn cat`.
+fn file_tool(event: &Value) -> Option<(PathBuf, PathBuf, bool)> {
+    let tool = event.get("tool_name")?.as_str()?;
+    let edit = match tool {
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => true,
+        _ => return None,
+    };
+    let input = event.get("tool_input")?;
+    let path = input
+        .get("file_path")
+        .or_else(|| input.get("notebook_path"))?
+        .as_str()?;
+    let cwd = event.get("cwd")?.as_str()?;
+    Some((PathBuf::from(cwd), PathBuf::from(path), edit))
 }
 
 /// La respuesta para `args` (`<evento> --agent <cliente>`) y el JSON del agente; `None` si no
@@ -306,8 +334,20 @@ mod tests {
         }
         let edit = json!({"tool_name": "Edit", "tool_input": {"file_path": "a.rs"}});
         assert!(run("pre-tool", "claude", edit).is_none());
+        let with_cwd =
+            json!({"tool_name": "Edit", "cwd": "/p", "tool_input": {"file_path": "a.rs"}});
+        assert_eq!(
+            file_tool(&with_cwd),
+            Some((PathBuf::from("/p"), PathBuf::from("a.rs"), true))
+        );
+        assert!(file_tool(&bash("cat a.rs")).is_none());
         let read = json!({"tool_name": "Read", "tool_input": {"file_path": "a.rs"}});
         assert!(run("pre-tool", "claude", read).is_none());
+        let read = json!({"tool_name": "Read", "cwd": "/p", "tool_input": {"file_path": "a.rs"}});
+        assert!(
+            file_tool(&read).is_none(),
+            "Read no se anota: el hook cuesta demasiado"
+        );
     }
 
     #[test]

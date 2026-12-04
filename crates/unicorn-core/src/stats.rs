@@ -161,6 +161,11 @@ pub struct Sample {
     pub fingerprint: Vec<u32>,
     pub cache_hit: u64,
     pub cache_miss: u64,
+    /// Para la memoria de archivos: archivos que mostró una búsqueda (relativos a `cwd`), los
+    /// que sugirió la línea `often used with` y los que se leyeron.
+    pub shown: Vec<String>,
+    pub suggested: Vec<String>,
+    pub opened: Vec<String>,
 }
 
 fn now() -> u64 {
@@ -242,6 +247,8 @@ struct Call {
     files: usize,
     parts: usize,
     top: Option<String>,
+    shown: Vec<String>,
+    suggested: Vec<String>,
 }
 
 thread_local! {
@@ -273,6 +280,16 @@ pub(crate) fn note_page(files: usize, parts: usize, top: Option<&str>) {
             call.files = files;
             call.parts = parts;
             call.top = top.map(str::to_owned);
+        }
+    });
+}
+
+/// Archivos que mostró una búsqueda y los que sugirió la memoria (para la memoria de archivos).
+pub(crate) fn note_memory(shown: Vec<String>, suggested: Vec<String>) {
+    CALL.with(|c| {
+        if let Some(call) = c.borrow_mut().as_mut() {
+            call.shown = shown;
+            call.suggested = suggested;
         }
     });
 }
@@ -325,6 +342,9 @@ pub(crate) fn measure<T>(
         fingerprint,
         cache_hit: cache_after.0.saturating_sub(cache_before.0),
         cache_miss: cache_after.1.saturating_sub(cache_before.1),
+        shown: call.shown,
+        suggested: call.suggested,
+        opened: vec![],
     };
     Ok((out, sample))
 }
@@ -458,6 +478,9 @@ mod tests {
             fingerprint: fp.to_vec(),
             cache_hit: 1,
             cache_miss: 0,
+            shown: vec![],
+            suggested: vec![],
+            opened: vec![],
         }
     }
 

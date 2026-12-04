@@ -16,15 +16,15 @@ Unicorn es un **contextualizador optimizado para agentes de IA**: una CLI en Rus
 
 | Ruta | Qué hay |
 |---|---|
-| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `sources/` (red, motores, API, claves), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`) |
-| `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `admin` |
+| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `sources/` (red, motores, API, claves), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos) |
+| `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `admin`, `memory` (oculto, para el Manager) |
 | `installer/` | Unicorn Manager: Go + Wails 3 (servicio, clientes y perfiles, hooks, skill, claves, estadísticas, acceso directo, desinstalación) con frontend Svelte en `installer/frontend/` (bindings TS versionados) y diseño de referencia en `installer/design/` |
 | `skills/unicorn/SKILL.md` | La skill; también es la guía que da el hook al iniciar sesión. Siempre LF y menos de 450 tokens (hay test) |
 | `.litespec/docs/` | **Documentación viva**: empezá por [index.md](.litespec/docs/index.md) (principio, notas y próximos cambios) |
 | `.litespec/specs/`, `.litespec/archived/` | Specs en curso y cerrados |
 | `bench/` | Kit de medición con agentes (`*.local.*` es privado y no se versiona) |
 
-Las notas de `.litespec/docs/` son: [cli](.litespec/docs/cli.md) (superficie, salida por etapas, hook, `unicorn.toml`), [busqueda](.litespec/docs/busqueda.md), [fuentes](.litespec/docs/fuentes.md) (web), [semantica](.litespec/docs/semantica.md), [instalador](.litespec/docs/instalador.md) y [benchmarks](.litespec/docs/benchmarks.md).
+Las notas de `.litespec/docs/` son: [cli](.litespec/docs/cli.md) (superficie, salida por etapas, hook, `unicorn.toml`), [memoria](.litespec/docs/memoria.md), [busqueda](.litespec/docs/busqueda.md), [fuentes](.litespec/docs/fuentes.md) (web), [semantica](.litespec/docs/semantica.md), [instalador](.litespec/docs/instalador.md) y [benchmarks](.litespec/docs/benchmarks.md).
 
 ## Cómo se trabaja: LiteSpec
 

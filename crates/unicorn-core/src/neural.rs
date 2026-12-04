@@ -289,7 +289,16 @@ pub fn run_daemon() -> Result<()> {
         idle,
         &crate::engine::build_id(),
         |m| Ok(std::sync::Arc::new(Blink::load(m)?) as crate::engine::SharedEngine),
-    )
+    )?;
+    // ya sin pedidos: buen momento para integrar los eventos de la memoria de archivos, fuera
+    // del camino de cualquier consulta
+    let budget = crate::config::Config::load(&home)
+        .map(|c| c.memory.relations_mb)
+        .unwrap_or_default();
+    if budget > 0 {
+        let _ = crate::memory::integrate_pending(budget);
+    }
+    Ok(())
 }
 
 /// `unicorn engine --stop`: cierra el daemon de esta instalación (lo usa el instalador).

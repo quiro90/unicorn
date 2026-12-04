@@ -1,4 +1,5 @@
-//! `unicorn admin index|status|eval|page|similar`: mantenimiento. No está en la skill.
+//! `unicorn admin index|status|eval|page|similar|stats|memory-eval`: mantenimiento. No está en
+//! la skill.
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -43,6 +44,13 @@ enum AdminCommand {
     Similar(SimilarArgs),
     /// Estadísticas locales de uso, por proyecto o globales (`--all`); `--reset` las borra.
     Stats(crate::stats_view::StatsArgs),
+    /// Mide la memoria de archivos con los historiales locales: aprende de lo anterior a hace
+    /// `--days` días y prueba con lo posterior. Solo números.
+    #[command(name = "memory-eval")]
+    MemoryEval {
+        #[arg(long, default_value_t = 7)]
+        days: u64,
+    },
 }
 
 #[derive(clap::Args)]
@@ -131,6 +139,7 @@ pub fn run(a: AdminArgs) -> Result<String> {
         AdminCommand::Page(p) => page_cmd(&p),
         AdminCommand::Similar(a) => similar_cmd(&a),
         AdminCommand::Stats(s) => crate::stats_view::run(s),
+        AdminCommand::MemoryEval { days } => memory_eval(days),
     }
 }
 
@@ -312,4 +321,43 @@ fn eval(a: EvalArgs, index_dir: Option<&Path>) -> Result<String> {
         FormatArg::Compact => render_report_compact(&report),
         FormatArg::Json => render_report_json(&report) + "\n",
     })
+}
+
+/// `admin memory-eval`: una línea por variante.
+fn memory_eval(days: u64) -> Result<String> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = std::env::var_os(var)
+        .map(PathBuf::from)
+        .context("no home folder")?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let cutoff = now.saturating_sub(days * 24 * 60 * 60);
+    let work = unicorn_core::index::temp_state_dir().join("memory-eval");
+    let reports = unicorn_core::memory::eval::evaluate(&home, cutoff, &work)?;
+    let pct = |a: usize, b: usize| {
+        if b == 0 {
+            0.0
+        } else {
+            100.0 * a as f64 / b as f64
+        }
+    };
+    let mut out = format!(
+        "cutoff: {days} days ago
+"
+    );
+    for r in reports {
+        out.push_str(&format!(
+            "{:<5} turns {:>5}  line shown {:>5} ({:>5.1}%)  hits {:>5} ({:>5.1}% of shown)  saved {:>5}
+",
+            r.variant,
+            r.turns,
+            r.shown,
+            pct(r.shown, r.turns),
+            r.hits,
+            pct(r.hits, r.shown),
+            r.saved
+        ));
+    }
+    Ok(out)
 }

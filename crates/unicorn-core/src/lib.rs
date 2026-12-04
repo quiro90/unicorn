@@ -12,6 +12,7 @@ pub mod expand;
 pub mod files;
 pub mod fuse;
 pub mod index;
+pub mod memory;
 pub mod mmr;
 pub mod model;
 pub mod neural;

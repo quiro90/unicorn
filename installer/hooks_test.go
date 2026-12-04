@@ -44,7 +44,7 @@ func TestHooksCreateMissingFile(t *testing.T) {
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch",
+        "matcher": "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           {
             "type": "command",
@@ -150,7 +150,7 @@ func TestHooksRejectUnexpectedShapes(t *testing.T) {
 
 func TestEachClientGetsItsFileMatcherAndAgent(t *testing.T) {
 	cases := []struct{ client, file, event, matcher, agent string }{
-		{"Claude Code", ".claude/settings.json", "PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch", "claude"},
+		{"Claude Code", ".claude/settings.json", "PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit", "claude"},
 		{"Codex", ".codex/hooks.json", "PreToolUse", "Bash", "codex"},
 		{"Qwen Code", ".qwen/settings.json", "PreToolUse", "run_shell_command", "qwen"},
 		{"Qoder CLI", ".qoder/settings.json", "PreToolUse", "Bash", "qoder"},
