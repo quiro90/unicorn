@@ -1817,15 +1817,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quick-xml"
-version = "0.42.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2716,7 +2707,7 @@ checksum = "39ec24b3121d976906ece63c9daad25b85969647682eee313cb5779fdd69e14e"
 
 [[package]]
 name = "unicorn-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anstyle-query",
  "anyhow",
@@ -2732,7 +2723,7 @@ dependencies = [
 
 [[package]]
 name = "unicorn-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -2742,7 +2733,6 @@ dependencies = [
  "keyring",
  "keyring-core",
  "model2vec-rs",
- "quick-xml",
  "rayon",
  "regex",
  "rusqlite",

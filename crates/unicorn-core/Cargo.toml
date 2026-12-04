@@ -28,7 +28,6 @@ tree-sitter-rust = "0.24.2"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 sys-locale = "0.3.2"
-quick-xml = "0.42.0"
 scraper = "0.29.0"
 keyring = "4.2.0"
 keyring-core = "1"

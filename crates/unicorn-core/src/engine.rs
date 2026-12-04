@@ -177,7 +177,7 @@ impl Endpoint {
                 #[cfg(unix)]
                 {
                     let _ = std::fs::remove_file(&self.path);
-                    return options().map(Some).map_err(Into::into);
+                    options().map(Some).map_err(Into::into)
                 }
                 #[cfg(windows)]
                 Ok(None)
