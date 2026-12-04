@@ -173,7 +173,7 @@ cd installer && go test ./... && go vet ./...
 pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir target]
 ```
 
-`build.ps1` writes `installer/dist/unicorn-manager[.exe]` (Wails 3; on Linux it needs `libgtk-3-dev` and `libwebkit2gtk-4.1-dev`). With `-Package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`. `installer/payload/` and `installer/dist/` are not versioned.
+`build.ps1` writes `installer/dist/unicorn-manager[.exe]` (Wails 3; on Linux it needs `libgtk-4-dev` and `libwebkitgtk-6.0-dev`). With `-Package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`. `installer/payload/` and `installer/dist/` are not versioned.
 
 ## Versions and releases
 

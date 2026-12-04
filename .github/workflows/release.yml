@@ -40,10 +40,10 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: installer/frontend/package-lock.json
-      # Wails usa GTK 3 y WebKitGTK 4.1 en Linux (cgo).
+      # Wails 3.1 usa GTK 4 y WebKitGTK 6.0 en Linux (cgo).
       - name: Dependencias de Wails en Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
       # el binario embebe frontend/dist: hay que compilarlo antes de vet y test
       - name: Frontend del manager
         working-directory: installer/frontend
@@ -91,7 +91,7 @@ jobs:
           cache-dependency-path: installer/frontend/package-lock.json
       - name: Dependencias de Wails en Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
       - name: Compilar y empaquetar
         shell: pwsh
         run: ./installer/scripts/build.ps1 -Version $env:GITHUB_REF_NAME -Package

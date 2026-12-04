@@ -13,7 +13,7 @@ Todo queda **a nivel usuario**: sin permisos de administrador, sin instalación 
 3. `npm ci` y `npm run build` en `installer/frontend/` (el binario embebe `frontend/dist` con `//go:embed`);
 4. `go build` → `installer/dist/unicorn-manager[.exe]` (`-H windowsgui` en Windows).
 
-No hace falta el CLI `wails3` para compilar: los bindings TS del servicio están versionados en `frontend/bindings/`. Se regeneran con `wails3 generate bindings -clean -ts -i -d frontend/bindings` (desde `installer/`) cada vez que cambia `ManagerService` o sus tipos. Los recursos de Windows (ícono y manifiesto) son `rsrc_windows_{amd64,arm64}.syso`, generados con `wails3 generate syso` desde `build/windows/` y versionados. En Linux, Wails necesita `libgtk-3-dev` y `libwebkit2gtk-4.1-dev` (cgo). `payload/` (salvo su `README.md`), `dist/`, `frontend/dist/` y `frontend/node_modules/` no se versionan.
+No hace falta el CLI `wails3` para compilar: los bindings TS del servicio están versionados en `frontend/bindings/`. Se regeneran con `wails3 generate bindings -clean -ts -i -d frontend/bindings` (desde `installer/`) cada vez que cambia `ManagerService` o sus tipos. Los recursos de Windows (ícono y manifiesto) son `rsrc_windows_{amd64,arm64}.syso`, generados con `wails3 generate syso` desde `build/windows/` y versionados. En Linux, Wails necesita `libgtk-4-dev` y `libwebkitgtk-6.0-dev` (cgo). `payload/` (salvo su `README.md`), `dist/`, `frontend/dist/` y `frontend/node_modules/` no se versionan.
 
 Para ver la interfaz durante el desarrollo: `wails3 dev` desde `installer/` (o, solo la interfaz, Vite con un servicio simulado; no hay simulación en el repo).
 
