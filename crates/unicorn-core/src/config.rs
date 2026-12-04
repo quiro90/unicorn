@@ -9,6 +9,7 @@
 //! content_tokens = 800    # nivel 1: los mejores con contenido
 //! total_tokens = 1100     # nivel 1 + nivel 2
 //! max_candidates = 10     # resultados con contenido
+//! related_tokens = 120     # anexo de definiciones que usa el código mostrado (0 = sin anexo)
 //!
 //! [run]
 //! max_lines = 5000        # líneas de la salida de la herramienta que se leen
@@ -58,6 +59,8 @@ pub struct Output {
     pub total_tokens: usize,
     /// Resultados con contenido como máximo.
     pub max_candidates: usize,
+    /// Tokens del anexo `-- related:` (definiciones que usa el código mostrado); 0 lo apaga.
+    pub related_tokens: usize,
 }
 
 impl Default for Output {
@@ -66,6 +69,7 @@ impl Default for Output {
             content_tokens: 800,
             total_tokens: 1100,
             max_candidates: 10,
+            related_tokens: 120,
         }
     }
 }
@@ -197,6 +201,7 @@ struct RawOutput {
     content_tokens: Option<usize>,
     total_tokens: Option<usize>,
     max_candidates: Option<usize>,
+    related_tokens: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -268,6 +273,7 @@ impl Layer {
                 content_tokens: self.output.content_tokens.or(base.output.content_tokens),
                 total_tokens: self.output.total_tokens.or(base.output.total_tokens),
                 max_candidates: self.output.max_candidates.or(base.output.max_candidates),
+                related_tokens: self.output.related_tokens.or(base.output.related_tokens),
             },
             run: RawRun {
                 max_lines: self.run.max_lines.or(base.run.max_lines),
@@ -340,6 +346,7 @@ impl Config {
                 content_tokens: raw.output.content_tokens.unwrap_or(d.output.content_tokens),
                 total_tokens: raw.output.total_tokens.unwrap_or(d.output.total_tokens),
                 max_candidates: raw.output.max_candidates.unwrap_or(d.output.max_candidates),
+                related_tokens: raw.output.related_tokens.unwrap_or(d.output.related_tokens),
             },
             run: Run {
                 max_lines: raw.run.max_lines.unwrap_or(d.run.max_lines),

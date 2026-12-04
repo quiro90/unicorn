@@ -128,6 +128,7 @@ func uninstall(env environment, ui UI, yes bool) error {
 	if _, _, err := env.path.Remove(binDir(env.home)); err != nil {
 		fail(fmt.Errorf("no se pudo quitar %s del PATH: %w", binDir(env.home), err))
 	}
+	env.stopEngine(env.home)
 	if err := removeHome(env); err != nil {
 		fail(fmt.Errorf("no se pudo borrar %s: %w (cierra los clientes que usan unicorn y vuelve a ejecutar --uninstall)", env.home, err))
 	}

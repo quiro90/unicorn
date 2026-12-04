@@ -1,0 +1,24 @@
+{
+  "about": "Juego liviano de unicorn-blink (paso 00): mismas preguntas antes y después de cada cambio. Código y prosa sobre bench/work/corpus-unicorn (commit 8871e4362d53, ver bench/first-hit-unicorn.json); web sobre páginas guardadas en bench/blink/pages/*.local.html (no se versionan). `python bench/blink/run.py --label base`.",
+  "corpus": "work/corpus-unicorn",
+  "code": [
+    {"id": "c01", "words": "combine score coverage bm25f name path", "evidence": {"path": "crates/unicorn-core/src/score.rs", "lines": [233, 245]}},
+    {"id": "c02", "words": "high relevance threshold score", "evidence": {"path": "crates/unicorn-core/src/model.rs", "lines": [65, 65]}},
+    {"id": "c03", "words": "bm25 k1 b parameters", "evidence": {"path": "crates/unicorn-core/src/score.rs", "lines": [23, 26]}},
+    {"id": "c04", "words": "generated vendored file noise", "evidence": {"path": "crates/unicorn-core/src/retrieve.rs", "lines": [893, 925]}},
+    {"id": "c05", "words": "umbral relevancia alta puntaje", "evidence": {"path": "crates/unicorn-core/src/model.rs", "lines": [65, 65]}, "note": "español sobre código"},
+    {"id": "c06", "words": "archivo generado vendorizado ruido", "evidence": {"path": "crates/unicorn-core/src/retrieve.rs", "lines": [893, 925]}, "note": "español sobre código"}
+  ],
+  "prose": [
+    {"id": "p01", "path": ".litespec/docs", "words": "por que no hay indice de vectores vectorizar repositorio", "evidence": {"path": ".litespec/docs/semantica.md", "lines": [14, 14]}},
+    {"id": "p02", "path": ".litespec/docs", "words": "descarga modelo verificar sha256 renombrar", "evidence": {"path": ".litespec/docs/instalador.md", "lines": [43, 43]}},
+    {"id": "p03", "path": ".litespec/docs", "words": "bloquear redes internas seguridad cliente web", "evidence": {"path": ".litespec/docs/fuentes.md", "lines": [65, 65]}},
+    {"id": "p04", "path": ".litespec/docs", "words": "como se calcula el costo de una corrida con agentes", "evidence": {"path": ".litespec/docs/benchmarks.md", "lines": [15, 15]}}
+  ],
+  "web": [
+    {"id": "w01", "file": "pages/rust-borrowing.local.html", "url": "https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html", "question": "can I have two mutable references to the same value at the same time", "facts": ["no other references", "data race", "one mutable reference"]},
+    {"id": "w02", "file": "pages/wiki-speculative.local.html", "url": "https://en.wikipedia.org/wiki/Speculative_execution", "question": "cómo se relaciona la predicción de saltos con la ejecución especulativa", "facts": ["branch prediction", "guessing"], "note": "pregunta en español, página en inglés"},
+    {"id": "w03", "file": "pages/mdn-http-caching.local.html", "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching", "question": "what does the no-cache directive do in Cache-Control", "facts": ["force validation", "no-cache", "ETag"]},
+    {"id": "w04", "file": "pages/gfg-list-comprehension.local.html", "url": "https://www.geeksforgeeks.org/python/python-list-comprehension/", "question": "cuál es la sintaxis de una comprensión de listas en python con condición", "facts": ["expression for item in iterable if condition"], "note": "página con mucha publicidad; pregunta en español"}
+  ]
+}

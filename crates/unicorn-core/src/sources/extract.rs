@@ -3,7 +3,8 @@
 //! Quita el ruido de la página (scripts, menús, pies, formularios, imágenes), se queda con el
 //! bloque principal (`main`, `article` o el de más texto) y lo escribe como Markdown:
 //! título, encabezados, párrafos, listas, tablas simples y bloques de código. No ejecuta
-//! JavaScript: una página que se arma en el navegador queda vacía.
+//! JavaScript: si una página se arma en el navegador, se usan los datos que trae embebidos
+//! (`ld+json`, `__NEXT_DATA__`) y, como último recurso, su descripción (`og:description`).
 use std::fmt::Write;
 use std::sync::LazyLock;
 
@@ -45,7 +46,16 @@ selectors! {
     ROWS = "tr";
     MEDIA = "img, picture, svg, video, canvas";
     LINKS = "a[href]";
+    PRE = "pre";
+    LD_JSON = r#"script[type="application/ld+json"]"#;
+    NEXT_DATA = "script#__NEXT_DATA__";
+    DESCRIPTION = r#"meta[property="og:description"], meta[name="description"]"#;
 }
+
+/// Campos de `ld+json` con el texto de la página, de más completo a menos.
+const LD_TEXT: [&str; 3] = ["articleBody", "text", "description"];
+/// Un texto de `__NEXT_DATA__` con menos palabras que estas es una etiqueta o un id, no contenido.
+const NEXT_MIN_WORDS: usize = 12;
 
 /// Página convertida a Markdown.
 #[derive(Debug, Default)]
@@ -57,6 +67,8 @@ pub(crate) struct Extracted {
     pub images: usize,
     /// Enlaces de la página: `(texto, href)` tal como están (relativos o absolutos).
     pub links: Vec<(String, String)>,
+    /// `id` de los títulos: `(texto del título, id)`.
+    pub anchors: Vec<(String, String)>,
 }
 
 /// Título, texto, imágenes omitidas y enlaces de una página: Markdown si `html` (vacío si no
@@ -90,20 +102,104 @@ fn extract(html: &str) -> Extracted {
             (!text.is_empty() && !href.is_empty()).then_some((text, href))
         })
         .collect();
-    let body = md.out.trim_end();
+    let mut body = md.out.trim_end().to_owned();
+    if body.split_whitespace().count() < MIN_WORDS {
+        // armada con JavaScript: los datos que la página trae embebidos
+        body = embedded(&doc);
+    }
     let markdown = match (body.split_whitespace().count() >= MIN_WORDS, &title) {
         (false, _) => String::new(),
         // el título de la página entra como encabezado si el cuerpo no trae el suyo
         (true, Some(title)) if !body.lines().any(|l| l.starts_with("# ")) => {
             format!("# {title}\n\n{body}")
         }
-        (true, _) => body.to_owned(),
+        (true, _) => body,
     };
     Extracted {
         title,
         markdown,
         images,
         links,
+        anchors: md.anchors,
+    }
+}
+
+/// El texto que una página armada con JavaScript trae en sus datos: `ld+json` (el cuerpo del
+/// artículo), los textos largos de `__NEXT_DATA__` o, si no hay nada, su descripción.
+fn embedded(doc: &Html) -> String {
+    let json = |sel: &Selector| -> Vec<serde_json::Value> {
+        doc.select(sel)
+            .filter_map(|s| serde_json::from_str(&s.text().collect::<String>()).ok())
+            .collect()
+    };
+    let mut paragraphs: Vec<String> = vec![];
+    for value in json(&LD_JSON) {
+        for field in LD_TEXT {
+            let mut found = vec![];
+            strings_named(&value, field, &mut found);
+            if !found.is_empty() {
+                paragraphs.extend(found);
+                break;
+            }
+        }
+    }
+    if paragraphs.is_empty() {
+        for value in json(&NEXT_DATA) {
+            long_strings(&value, &mut paragraphs);
+        }
+    }
+    if paragraphs.is_empty()
+        && let Some(d) = doc
+            .select(&DESCRIPTION)
+            .find_map(|m| m.value().attr("content"))
+    {
+        paragraphs.push(d.to_owned());
+    }
+    let mut out = Markdown::default();
+    for p in paragraphs {
+        // a veces el texto es HTML (el cuerpo de un CMS): se convierte igual que la página
+        if p.contains("</p>") || p.contains("<br") {
+            let fragment = Html::parse_fragment(&p);
+            blocks(fragment.root_element(), &mut out);
+            out.flush();
+        } else {
+            out.emit(&squeeze(&p));
+        }
+    }
+    out.out.trim_end().to_owned()
+}
+
+/// Los textos de los campos `name` en cualquier nivel de `value`.
+fn strings_named(value: &serde_json::Value, name: &str, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                match v {
+                    serde_json::Value::String(s) if k == name && !s.trim().is_empty() => {
+                        out.push(s.clone());
+                    }
+                    _ => strings_named(v, name, out),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| strings_named(v, name, out)),
+        _ => {}
+    }
+}
+
+/// Los textos largos (prosa, no ids ni URLs) en cualquier nivel de `value`, en orden.
+fn long_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(s)
+            if s.split_whitespace().count() >= NEXT_MIN_WORDS && !s.starts_with("http") =>
+        {
+            if !out.contains(s) {
+                out.push(s.clone());
+            }
+        }
+        serde_json::Value::Object(map) => map.values().for_each(|v| long_strings(v, out)),
+        serde_json::Value::Array(items) => items.iter().for_each(|v| long_strings(v, out)),
+        _ => {}
     }
 }
 
@@ -167,6 +263,7 @@ fn squeeze(text: &str) -> String {
 struct Markdown {
     out: String,
     run: String,
+    anchors: Vec<(String, String)>,
 }
 
 impl Markdown {
@@ -213,6 +310,9 @@ fn element(el: ElementRef<'_>, md: &mut Markdown) {
             let level = usize::from(name.as_bytes()[1] - b'0');
             let text = text_of(el);
             if !text.is_empty() {
+                if let Some(id) = heading_id(el) {
+                    md.anchors.push((text.clone(), id));
+                }
                 md.emit(&format!("{} {text}", "#".repeat(level)));
             }
         }
@@ -225,13 +325,24 @@ fn element(el: ElementRef<'_>, md: &mut Markdown) {
         }
         "table" => md.emit(&table(el)),
         "blockquote" => md.emit(&quote(el)),
-        _ if BLOCKS.contains(&name) => {
+        // un contenedor que no es de bloque pero trae un `pre` (pestañas de código de
+        // GeeksforGeeks: `<gfg-panel><code><div><pre>`): se recorre como bloque, para que el
+        // código no quede aplastado en una línea
+        _ if BLOCKS.contains(&name) || el.select(&PRE).next().is_some() => {
             md.flush();
             blocks(el, md);
             md.flush();
         }
         _ => inline_element(el, &mut md.run),
     }
+}
+
+/// El `id` de un título: el suyo o el de un elemento adentro (Wikipedia lo pone en un `span`).
+fn heading_id(el: ElementRef<'_>) -> Option<String> {
+    std::iter::once(el)
+        .chain(el.descendants().filter_map(ElementRef::wrap))
+        .find_map(|e| e.value().id())
+        .map(str::to_owned)
 }
 
 /// Texto en línea de `el`, con los espacios colapsados.
@@ -317,10 +428,12 @@ fn table(el: ElementRef<'_>) -> String {
 /// Bloque de código: texto tal cual, con el lenguaje de `class="language-x"` si lo tiene.
 fn fence(el: ElementRef<'_>) -> String {
     let code: String = el.text().collect();
+    // la clase puede estar en el `code` de adentro o en uno que envuelve al `pre`
     let language = el
         .select(&CODE)
-        .next()
-        .and_then(|code| code.value().attr("class"))
+        .chain(el.ancestors().filter_map(ElementRef::wrap))
+        .filter_map(|code| code.value().attr("class"))
+        .find(|classes| classes.contains("language-") || classes.contains("lang-"))
         .and_then(|classes| {
             classes
                 .split_whitespace()
@@ -497,5 +610,70 @@ curl -X POST"
         let page = extract(SPA);
         assert_eq!(page.title.as_deref(), Some("Dashboard"));
         assert!(page.markdown.is_empty());
+    }
+
+    #[test]
+    fn a_page_built_with_javascript_uses_its_embedded_data() {
+        let words = "The release adds speculative decoding with a draft model that proposes tokens";
+        let next = format!(
+            r#"<html><head><title>News</title></head><body><div id="root"></div>
+            <script id="__NEXT_DATA__" type="application/json">{{"props":{{"pageProps":{{
+            "id":"a1b2","url":"https://x.dev/n","body":"{words} and the target verifies them in a single pass. {words} once more."}}}}}}</script>
+            </body></html>"#
+        );
+        let md = extract(&next).markdown;
+        assert!(md.starts_with("# News"), "{md}");
+        assert!(md.contains("target verifies them"), "{md}");
+        assert!(
+            !md.contains("a1b2") && !md.contains("https://x.dev"),
+            "{md}"
+        );
+        // ld+json: el cuerpo del artículo, que puede venir en HTML
+        let ld = format!(
+            r#"<html><head><title>Post</title><script type="application/ld+json">
+            {{"@type":"NewsArticle","description":"short","articleBody":"<p>{words}.</p><p>{words} too.</p><p>{words} again.</p>"}}
+            </script></head><body><div id="app"></div></body></html>"#
+        );
+        let md = extract(&ld).markdown;
+        assert!(md.contains("again."), "{md}");
+        assert!(!md.contains("short"), "{md}");
+        assert!(!md.contains("<p>"), "{md}");
+        // sin datos, la descripción (si alcanza el mínimo de palabras)
+        let og = format!(
+            r#"<html><head><title>App</title><meta property="og:description" content="{words}, {words}, a long enough description of the whole page."></head><body></body></html>"#
+        );
+        assert!(extract(&og).markdown.contains("long enough description"));
+    }
+
+    #[test]
+    fn code_inside_unknown_containers_keeps_its_lines() {
+        let body = format!(
+            r#"<main><p>{}</p><gfg-tabs><gfg-tab>Python</gfg-tab><gfg-panel>
+            <code class="language-python3"><div class=highlight><pre><span>a</span> = [2, 3]
+<span>res</span> = [v ** 2 for v in a]
+</pre></div></code></gfg-panel></gfg-tabs></main>"#,
+            filler()
+        );
+        let md = extract(&page(&body)).markdown;
+        assert!(
+            md.contains("```python3\na = [2, 3]\nres = [v ** 2 for v in a]\n```"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn headings_keep_their_ids_as_anchors() {
+        let body = format!(
+            r#"<main><h2 id="install">Install</h2><p>{0}</p><h2><span id="Usage_notes">Usage notes</span></h2><p>{0}</p></main>"#,
+            filler()
+        );
+        let anchors = extract(&page(&body)).anchors;
+        assert_eq!(
+            anchors,
+            [
+                ("Install".to_owned(), "install".to_owned()),
+                ("Usage notes".to_owned(), "Usage_notes".to_owned())
+            ]
+        );
     }
 }

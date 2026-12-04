@@ -201,6 +201,7 @@ pub fn lines(
     max_lines: usize,
     tally: &Tally,
     try_names: &[String],
+    related: &[String],
 ) -> String {
     let matches = hits.iter().filter(|h| !h.context).count();
     if matches == 0 {
@@ -274,6 +275,19 @@ pub fn lines(
             plural(matches, "match", "matches"),
             plural(files.len(), "file", "files"),
         );
+        // anexo de definiciones que usa lo mostrado: entero o nada
+        let annex: String = related
+            .iter()
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
+            .collect();
+        if !annex.is_empty() && page.fits(&annex) {
+            page.body.push_str(&annex);
+        }
     }
     // etapa baja: el resto de las coincidencias, en el formato de la herramienta
     let rest: Vec<usize> = ranked

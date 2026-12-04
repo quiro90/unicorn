@@ -8,7 +8,7 @@ Todo queda **a nivel usuario** (`unicorn-web`, v0.3.1): sin permisos de administ
 
 `pwsh -File installer/scripts/build.ps1 [-Version vX.Y.Z] [-TargetDir …]`. El script:
 
-1. compila unicorn release (sin features: potion y la web siempre van; no hace falta CMake ni libclang);
+1. compila unicorn release (sin features: Blink y la web siempre van; no hace falta CMake ni libclang);
 2. copia `unicorn[.exe]` y `skills/unicorn/SKILL.md` a `installer/payload/`;
 3. genera `installer/dist/unicorn-installer[.exe]`.
 
@@ -25,15 +25,15 @@ El asistente, o los flags equivalentes, arman un `Plan` (`plan.go`, `wizard.go`)
 5. **API inteligentes** (opcional): casillas en orden Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, con el aviso de que el uso gratuito y la disponibilidad dependen de cada proveedor.
 6. **Motores de búsqueda de pago** (opcional): Brave Search y Perplexity Search. El WSM gratuito (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News) no se pregunta: siempre está.
 7. Por cada proveedor marcado: la indicación y la URL oficial (`providers.go`) y la clave con entrada oculta. Enter **conserva** la clave guardada o **reutiliza** la de la otra etapa de la misma cuenta (Brave, Perplexity); sin ninguna, confirma omitirlo.
-8. **Resumen y confirmación:** clientes con `hook + skill` o `skill`, perfiles, motor (potion) y la web (`WSM (…) · respuesta: … · búsqueda: …`). Nunca muestra claves.
+8. **Resumen y confirmación:** clientes con `hook + skill` o `skill`, perfiles, motor (`Blink (code 16M + multilingual 64M, ~318 MB)`) y la web (`WSM (…) · respuesta: … · búsqueda: …`). Nunca muestra claves.
 
 `install()` (`install.go`):
 
 1. layout `~/.unicorn/{bin,models,tmp}`;
-2. binario y **copia del instalador** en `~/.unicorn/bin/unicorn-installer[.exe]` (`binary.go::copySelf`; no se copia sobre sí misma);
+2. cierra el daemon de embeddings (`environment.stopEngine`: `<home>/bin/unicorn engine --stop`), porque en Windows un binario en uso no se puede pisar; después, binario y **copia del instalador** en `~/.unicorn/bin/unicorn-installer[.exe]` (`binary.go::copySelf`; no se copia sobre sí misma);
 3. `~/.unicorn/unicorn.toml`: solo `[ui] language` (el idioma elegido, para `unicorn stats`), conservando el resto del archivo;
 4. PATH de usuario: `HKCU\Environment` en Windows, una línea `# unicorn` en el rc del shell en Unix. `--no-path` lo omite;
-5. **potion siempre** (`models.go`);
+5. **los dos modelos Blink siempre** (`models.go`: `blink-code-16m` y `blink-multilingual-64m`);
 6. claves (ver abajo);
 7. skill en **todos** los clientes y hook en los que lo soportan, por perfil;
 8. registro; en una modificación, `pruneDeselected` quita la skill y los hooks registrados que esta vez no se escribieron (clientes o perfiles desmarcados).
@@ -52,7 +52,7 @@ El asistente, o los flags equivalentes, arman un `Plan` (`plan.go`, `wizard.go`)
 
 ## Modelos
 
-El catálogo embebido (`installer/models.json`) tiene solo potion (`potion-code-16m-v2`), con revisión fija de Hugging Face, size y sha256 por archivo.
+El catálogo embebido (`installer/models.json`) tiene los dos Blink (`blink-code-16M`, ~64 MB, y `blink-multilingual-64M`, ~268 MB con su tokenizador), con revisión fija de Hugging Face, size y sha256 por archivo. potion ya no se instala; una carpeta vieja en `~/.unicorn/models/` no se toca.
 
 - La descarga va a `<archivo>.part` y se renombra solo si el sha256 coincide.
 - Los archivos ya presentes y correctos se reutilizan.
@@ -91,13 +91,14 @@ Cada skill, archivo de hooks y clave queda en `~/.unicorn/installations.json` (`
 2. los grupos de unicorn de cada archivo de hooks (si el arreglo del evento queda vacío, se quita la clave);
 3. las claves del almacén;
 4. la entrada del PATH;
-5. `~/.unicorn` (binario, potion, configuración, índices temporales y la copia del instalador). En Windows, si corre la copia, borra el resto y programa el borrado de la carpeta con un `cmd` desacoplado (`selfremove_windows.go`).
+5. el daemon de embeddings (`unicorn engine --stop`) y `~/.unicorn` (binario, modelos Blink, configuración, índices temporales y la copia del instalador). En Windows, si corre la copia, borra el resto y programa el borrado de la carpeta con un `cmd` desacoplado (`selfremove_windows.go`).
 
 ## Sin verificar
 
 - El asistente TUI y la prueba a mano en Windows: instalar, modificar desde la copia (cambiar solo un proveedor), desinstalar.
 - El borrado real del PATH en el registro de Windows y el autoborrado de la copia.
 - `unicorn.exe` bloqueado por un cliente abierto.
+- Instalar encima y desinstalar con el daemon vivo en Windows (los tests usan un `stopEngine` inyectado).
 - Linux y macOS en una máquina real.
 - Los hooks en cada cliente real (Claude Code y Codex en Windows, como mínimo), y si Codex y Gemini en Windows los corren con PowerShell.
 

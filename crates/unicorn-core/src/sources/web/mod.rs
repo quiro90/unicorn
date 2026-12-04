@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 
-pub use reader::WebReader;
+pub use reader::{WebReader, html_document};
 
 use super::net::NetError;
 use super::{

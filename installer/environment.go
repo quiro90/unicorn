@@ -15,8 +15,11 @@ type environment struct {
 	payload  fs.FS  // contiene unicorn[.exe] y la plantilla de la skill
 	path     PathManager
 	getenv   func(string) string // os.Getenv; los tests lo reemplazan
-	// models descarga potion; en los tests se reemplaza para no usar la red.
+	// models descarga los modelos Blink; en los tests se reemplaza para no usar la red.
 	models func(home string, ui UI) error
+	// stopEngine cierra el daemon de embeddings de unicorn (`unicorn engine`) antes de pisar o
+	// borrar el binario; en los tests se reemplaza.
+	stopEngine func(home string)
 	// self es el ejecutable del instalador, que se copia a <home>/bin ("" en los tests).
 	self string
 }
@@ -32,7 +35,7 @@ func defaultEnvironment() (environment, error) {
 	}
 	self, _ := os.Executable()
 	return environment{home: home, userHome: userHome, payload: payloadRoot(), path: newPathManager(userHome),
-		getenv: os.Getenv, models: installModels, self: self}, nil
+		getenv: os.Getenv, models: installModels, stopEngine: stopEngine, self: self}, nil
 }
 
 // binDir es la carpeta del binario dentro de home.

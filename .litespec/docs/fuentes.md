@@ -11,14 +11,27 @@ Rumbo (`unicorn-web`, v0.3.1): ordenar, quitar ruido y resumir siempre, en local
   - **Con respuesta de API:** `-- answer (proveedor):`, el texto (hasta `answer_tokens`, 1.000) y sus citas numeradas; después `-- more from the web (N of M results read, motores):` con `answer_top` (1) resultado con extracto (`answer_content_tokens`, 300) y `answer_suggestions` (4) en una línea, sin repetir las URLs citadas.
   - **Sin API, o si todas fallan:** `-- high relevance (N of M results read, motores):` con `top` (3) resultados con extracto (`content_tokens`, 600 entre todos) y `-- low relevance:` con `suggestions` (5) en una línea; sin lectura, `-- M results (motores):`; vacío, `-- no results (motores)`.
   - Pie (`footer_tokens`, 50): `-- other sections: …`, `-- omitted: …` y `-- related:` (hasta 3 enlaces del mismo sitio que nombran la pregunta). Strikes como en local; al tope, `STOP:` al final.
-- **Página** (`web URL "pregunta"`): extractos por bloque (`run/extract.rs`): párrafos, listas, tablas y código enteros, puntuados con BM25, proximidad y cobertura de los términos; MMR evita repetir y los elegidos van en su orden original hasta `content_tokens`.
-- **Resumen extractivo (sin LLM):** `extract.rs` quita el ruido (menús, avisos de cookies, pies, líneas de enlaces: `is_noise`), parte en oraciones con su contexto (`sentences`, `focus`) y, **sin pregunta**, arma un índice de secciones con la primera idea de cada una (`outline`, `lead`) en lugar del principio de la página. Un modelo que resuma es una idea futura (ver [index.md](index.md)).
+- **Página** (`web URL ["pregunta"]`): la reducción de abajo. `web URL#ancla` lee solo esa sección (entera sin pregunta; con pregunta, lo que responde dentro de ella).
+- **Búsqueda:** un párrafo que ya salió en un resultado no se repite en los siguientes (`compose`).
 - **JSON:** una línea `clave: valor` por campo, sin URLs de API ni ids internos; si la pregunta nombra claves, solo esas.
+
+## Reducción de una página (`crates/unicorn-core/src/distill/`)
+
+Una versión reducida, limpia y **fiel**: texto original, en su orden, con su estructura y con el contexto necesario, aunque ese contexto no nombre la pregunta. No redacta ni altera datos (test: cada línea entregada, sin las marcas de Unicorn, está en la fuente). Sin LLM; un modelo que resuma es una idea futura (ver [index.md](index.md)).
+
+- **Formato y reducción separados:** cada extractor escribe **Markdown** (`Document.content`) más las anclas de la página (`Document.anchors`); `Doc::from_markdown` arma el `Doc` tipado (`Block {kind, text, path, anchor}`: párrafo, lista, tabla, código, cita, título, con la ruta de títulos). `distill/` no conoce HTML ni red: un formato nuevo (docx, PDF, punto 18) solo necesita su extractor a Markdown.
+- **Limpieza** (`clean.rs`): avisos cortos de relleno (cookies, suscripción, derechos, en inglés y español), notas de enlace ("See also:", "Main article:"), etiquetas sueltas de hasta 2 palabras ("Python" sobre una pestaña de código), secciones de referencias ("References", "External links"…) y listas de 6+ enlaces cortos; estas dos, salvo que nombren la pregunta (si no, por similitud se colaban).
+- **Puntaje** (`score.rs`, `mod.rs`): léxico normalizado (BM25 + proximidad + cobertura; 1 = el mejor bloque) + 0,6 × similitud calibrada del multilingüe (similitud / umbral alto) + 0,15 × **TextRank** (`rank.rs`, sobre el grafo de cosenos entre bloques). Sin palabras en común, un bloque necesita similitud calibrada ≥ 0,5. Una pregunta en español elige párrafos en inglés.
+- **Selección:** entra lo que llega al 35 % del mejor (corte por caída, `KNEE`) y cabe en el tope de `[web]`, que es el máximo: con poco relevante sale menos. Primero el mejor de cada tema (coseno ≥ 0,8), después los demás; nunca un repetido (coseno ≥ 0,95; sin vectores, solapamiento de tokens > 0,8). Un párrafo largo se recorta por oraciones con sus vecinas; tablas, listas y código van enteros.
+- **Contexto** (`context.rs`): un bloque que empieza refiriéndose a lo anterior ("This…", "However…", "Sin embargo…") trae la última oración del bloque anterior; un bloque de código, la oración que lo presenta; una sigla que el bloque usa sin definir (`HTTP`, `ETag`), la oración de la página que la define. Van como extracto (`… oración`).
+- **Reconstrucción:** orden original; cada sección con su ruta (sin el título de la página) y su ancla, `## Variants › Eager execution (#Eager_execution)`, para ampliar con `web URL#ancla`; `-- other sections:` con anclas. Si nada responde, el índice de secciones y la búsqueda cuenta como débil.
+- **Sin pregunta:** el comienzo de cada sección y, con lugar, lo más central por TextRank.
+- Medición (juego `bench/blink`): de 5/9 a 7/9 hechos en 4 páginas; ver [bench-dev/blink.md](bench-dev/blink.md#reducción-web-2026-12-04-paso-04).
 
 ## WSM: el motor de búsqueda propio (`run/web/online.rs::gather`)
 
 1. Busca en los motores registrados: los **gratuitos** en paralelo y los **de pago** de a uno (`sources/web/mod.rs::PaidChain`: el primero que trae resultados corta; si falla o viene vacío, el siguiente).
-2. Une por URL y ordena por relevancia (`by_relevance`): el orden de los motores, las palabras de la pregunta que aparecen y la similitud con **potion**. Un resultado sin ninguna palabra en común y con similitud baja (`UNRELATED_SIMILARITY`, 0,2) se descarta como ajeno; una coincidencia exacta nunca.
+2. Une por URL y ordena por relevancia (`by_relevance`): el orden de los motores, las palabras de la pregunta que aparecen y la similitud con **Blink multilingüe** (ver [semantica.md](semantica.md)). Un resultado sin ninguna palabra en común y con similitud baja (`UNRELATED_SIMILARITY`, 0,2) se descarta como ajeno; una coincidencia exacta nunca.
 3. Lee en paralelo las mejores páginas (las del top más 2 de repuesto, por si alguna no tiene texto) y arma los extractos.
 
 | Motor | Clave | Notas |
@@ -56,13 +69,13 @@ En orden, de a una: **Brave Answers → Google Gemini → Perplexity → OpenAI 
 
 | Módulo | Qué hace |
 |---|---|
-| `mod.rs` | trait `Source`; `Document {url, title, content, warnings, images, links, json}` |
+| `mod.rs` | trait `Source`; `Document {url, title, content, anchors, warnings, images, links, json}` (`url` conserva el `#ancla` pedido) |
 | `registry.rs`, `merge.rs`, `rank.rs` | registro, consulta en paralelo con timeout, RRF entre fuentes con dedup por URL, BM25F título (2) + descripción (1) |
-| `net.rs`, `robots.rs`, `guard.rs` | `ureq` + rustls: UA, limitador por fuente, backoff 429/`Retry-After`, tope de bytes, `robots.txt` (24 h) y bloqueo de direcciones internas; `post_json` para las API (caché por URL + hash del cuerpo, sin redirects) |
+| `net.rs`, `robots.rs`, `guard.rs` | `ureq` + rustls: UA, transcodificación a UTF-8 (BOM, `charset` del header o `<meta>`, `encoding_rs`), limitador por fuente, backoff 429/`Retry-After`, tope de bytes, `robots.txt` (24 h) y bloqueo de direcciones internas; `post_json` para las API (caché por URL + hash del cuerpo, sin redirects) |
 | `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL y salud de cada fuente (una desactivada vuelve sola tras 1 h) |
 | `keys.rs` | claves del almacén seguro |
 | `answers.rs` | la cadena de API inteligentes |
-| `extract.rs` | HTML → Markdown liviano; cuenta imágenes y junta los enlaces |
+| `extract.rs` | HTML → Markdown liviano con las anclas (`id`) de los títulos; código con su lenguaje aunque esté en contenedores desconocidos (pestañas); cuenta imágenes y junta los enlaces. Una página armada con JavaScript usa su JSON embebido (`ld+json`, `__NEXT_DATA__`) y, por último, `og:description` |
 | `web/` | un `Spec` por motor, `PaidChain` y `reader.rs` (lectura de una URL) |
 
 ## Claves

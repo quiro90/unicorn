@@ -46,7 +46,7 @@ func (plan Plan) summary() string {
 	if profiles := append(append([]string{}, plan.ClaudeProfiles...), plan.CodexProfiles...); len(profiles) > 0 {
 		fmt.Fprintf(&out, "  %-12s %s\n", text("Perfiles:", "Profiles:"), strings.Join(profiles, ", "))
 	}
-	fmt.Fprintf(&out, "  %-12s potion\n", text("Motor:", "Engine:"))
+	fmt.Fprintf(&out, "  %-12s Blink (code 16M + multilingual 64M, ~318 MB)\n", text("Motor:", "Engine:"))
 	fmt.Fprintf(&out, "  %-12s %s\n", text("Web:", "Web:"), plan.webSummary(text))
 	return out.String()
 }

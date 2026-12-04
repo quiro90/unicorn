@@ -1,4 +1,4 @@
-//! `unicorn admin index|status|eval`: mantenimiento. No está en la skill.
+//! `unicorn admin index|status|eval|page|similar`: mantenimiento. No está en la skill.
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -36,6 +36,11 @@ enum AdminCommand {
     Status(PathArgs),
     /// Mide la recuperación (Recall, Precision, MRR, nDCG) con un archivo de consultas.
     Eval(EvalArgs),
+    /// Resume una página HTML guardada como `web URL "pregunta"`, sin red (mediciones).
+    Page(PageArgs),
+    /// Similitud de una consulta con los candidatos léxicos de una ruta o con los bloques de una
+    /// página guardada (calibración de umbrales).
+    Similar(SimilarArgs),
     /// Estadísticas locales de uso, por proyecto o globales (`--all`); `--reset` las borra.
     Stats(crate::stats_view::StatsArgs),
 }
@@ -45,6 +50,33 @@ struct PathArgs {
     /// Raíz del proyecto.
     #[arg(default_value = ".")]
     path: PathBuf,
+}
+
+#[derive(clap::Args)]
+struct PageArgs {
+    /// Archivo HTML.
+    file: PathBuf,
+    /// Pregunta (vacía: resumen por secciones).
+    #[arg(default_value = "")]
+    question: String,
+    /// URL de la página (para los enlaces y la cabecera).
+    #[arg(long, default_value = "https://example.com/")]
+    url: String,
+}
+
+#[derive(clap::Args)]
+struct SimilarArgs {
+    /// Consulta (como `--words`).
+    query: String,
+    /// Raíz donde buscar los candidatos léxicos.
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Página HTML guardada: se miden sus bloques en lugar de los candidatos.
+    #[arg(long)]
+    page: Option<PathBuf>,
+    /// Candidatos léxicos que se miden.
+    #[arg(long, default_value_t = 90)]
+    candidates: usize,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -88,9 +120,6 @@ struct EvalArgs {
     /// Expansión con los mejores fragmentos de la primera pasada.
     #[arg(long)]
     prf: bool,
-    /// Carpeta de un modelo potion (por defecto, el instalado).
-    #[arg(long)]
-    embed_model: Option<PathBuf>,
 }
 
 pub fn run(a: AdminArgs) -> Result<String> {
@@ -99,6 +128,8 @@ pub fn run(a: AdminArgs) -> Result<String> {
         AdminCommand::Index(p) => index_cmd(&p.path, dir),
         AdminCommand::Status(p) => status_cmd(&p.path, dir),
         AdminCommand::Eval(e) => eval(e, dir),
+        AdminCommand::Page(p) => page_cmd(&p),
+        AdminCommand::Similar(a) => similar_cmd(&a),
         AdminCommand::Stats(s) => crate::stats_view::run(s),
     }
 }
@@ -130,7 +161,82 @@ fn status_cmd(path: &Path, index_dir: Option<&Path>) -> Result<String> {
         ),
     };
     out.push_str(&neural::semantic_status());
+    out.push_str(&neural::engine_status());
     Ok(out)
+}
+
+fn page_cmd(p: &PageArgs) -> Result<String> {
+    let html = std::fs::read_to_string(&p.file)
+        .with_context(|| format!("no se pudo leer {}", p.file.display()))?;
+    let cwd = std::env::current_dir()?;
+    let config = unicorn_core::config::Config::load(&cwd)?;
+    Ok(unicorn_core::run::web::saved_page(
+        &p.url,
+        html,
+        &p.question,
+        &config,
+    ))
+}
+
+/// Una línea `similitud<TAB>modelo<TAB>etiqueta` por texto, de mayor a menor. Los candidatos
+/// de una ruta van cada uno con el modelo de su tipo; los bloques de una página, con el de texto.
+fn similar_cmd(a: &SimilarArgs) -> Result<String> {
+    let rows: Vec<(Option<f32>, neural::Model, String)> = match &a.page {
+        Some(file) => {
+            let html = std::fs::read_to_string(file)
+                .with_context(|| format!("no se pudo leer {}", file.display()))?;
+            let blocks = unicorn_core::run::web::saved_page_blocks("https://example.com/", html);
+            let Some(sims) = neural::similarities(neural::Model::Text, &a.query, &blocks) else {
+                bail!("sin modelo de texto (falta o venció el tope)");
+            };
+            blocks
+                .iter()
+                .zip(sims)
+                .enumerate()
+                .map(|(i, (t, s))| {
+                    let head: String = t.chars().take(60).collect();
+                    let label = format!("block {i}: {}", head.replace('\n', " "));
+                    (s, neural::Model::Text, label)
+                })
+                .collect()
+        }
+        None => {
+            let mut q = Query::new(a.query.clone());
+            q.mode = Some(Mode::Text);
+            q.paths = vec![a.path.clone()];
+            q.limits.min_score = None;
+            let options = NeuralOptions {
+                lexical_only: true,
+                ..Default::default()
+            };
+            let ranked = neural::retrieve(&q, &options)?.ranked;
+            let candidates: Vec<_> = ranked
+                .into_iter()
+                .take(a.candidates)
+                .map(|r| r.candidate)
+                .collect();
+            neural::candidate_similarities(&a.query, &candidates)
+                .into_iter()
+                .zip(&candidates)
+                .map(|((m, s), c)| {
+                    let label = format!("{}:{}-{}", c.origin.path(), c.start_line(), c.end_line());
+                    (s, m, label)
+                })
+                .collect()
+        }
+    };
+    let mut rows: Vec<(f32, neural::Model, String)> = rows
+        .into_iter()
+        .filter_map(|(s, m, l)| s.map(|s| (s, m, l)))
+        .collect();
+    if rows.is_empty() {
+        bail!("sin similitudes (faltan los modelos o no hay candidatos)");
+    }
+    rows.sort_by(|x, y| y.0.total_cmp(&x.0));
+    Ok(rows
+        .iter()
+        .map(|(s, m, l)| format!("{s:.3}\t{}\t{l}\n", m.name()))
+        .collect())
 }
 
 fn ms_since(since: Instant) -> f64 {
@@ -153,9 +259,8 @@ fn eval(a: EvalArgs, index_dir: Option<&Path>) -> Result<String> {
     };
     let options = NeuralOptions {
         semantic_only: matches!(a.mode, Some(ModeArg::Semantic)),
-        // `text` es la línea de base léxica; `hybrid`, texto con potion
+        // `text` es la línea de base léxica; `hybrid`, texto con Blink
         lexical_only: matches!(a.mode, Some(ModeArg::Text)),
-        embed_model: a.embed_model.clone(),
         ..Default::default()
     };
     let mut reports = Vec::new();

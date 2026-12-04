@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,5 +116,28 @@ func TestVersionFlag(t *testing.T) {
 	}
 	if strings.TrimSpace(out.String()) != version {
 		t.Fatalf("--version imprimió %q", out.String())
+	}
+}
+
+func TestInstallAndUninstallStopTheEngineFirst(t *testing.T) {
+	env, _ := testEnvironment(t)
+	var calls []string
+	env.stopEngine = func(home string) {
+		_, err := os.Stat(filepath.Join(home, "bin", binaryName()))
+		calls = append(calls, fmt.Sprintf("%s binario=%v", home, err == nil))
+	}
+	if err := install(Plan{Lang: english}, env, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	// antes de escribir el binario: todavía no existe
+	if want := env.home + " binario=false"; len(calls) != 1 || calls[0] != want {
+		t.Fatalf("install: %v, se esperaba %q", calls, want)
+	}
+	if err := uninstall(env, &recordingUI{}, true); err != nil {
+		t.Fatal(err)
+	}
+	// antes de borrar <home>: el binario sigue ahí
+	if want := env.home + " binario=true"; len(calls) != 2 || calls[1] != want {
+		t.Fatalf("uninstall: %v, se esperaba %q", calls, want)
 	}
 }

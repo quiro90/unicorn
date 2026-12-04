@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// install ejecuta el plan: binario, copia del instalador, unicorn.toml, PATH, potion, claves y,
+// install ejecuta el plan: binario, copia del instalador, unicorn.toml, PATH, modelos Blink, claves y,
 // por cliente, la skill (installSkills) y el hook (installHooks). En una modificación quita
 // después la skill y los hooks de lo que se desmarcó.
 func install(plan Plan, env environment, ui UI) error {
@@ -17,6 +17,7 @@ func install(plan Plan, env environment, ui UI) error {
 		ui.Info(text("Actualizando la instalación existente.", "Updating the existing installation."))
 	}
 
+	env.stopEngine(env.home)
 	binPath, err := installBinary(env.home, env.payload)
 	if err != nil {
 		return err

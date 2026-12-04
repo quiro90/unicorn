@@ -14,10 +14,10 @@ func TestParseOptionsRejectsInvalidFlags(t *testing.T) {
 		"cliente":       {"--clients", "Claude Code,Nadie"},
 		"api":           {"--answers", "copilot"},
 		"etapa cruzada": {"--search", "gemini"},
-		"motor":         {"--engine", "potion"}, // ya no existe
-		"alcance":       {"--scope", "user"},    // ya no existe
-		"proyecto":      {"--project", "x"},     // ya no existe
-		"brave":         {"--brave"},            // ahora es --search brave
+		"motor":         {"--engine", "blink"}, // ya no existe
+		"alcance":       {"--scope", "user"},   // ya no existe
+		"proyecto":      {"--project", "x"},    // ya no existe
+		"brave":         {"--brave"},           // ahora es --search brave
 		"flag":          {"--nope"},
 		"posicionales":  {"sobra"},
 	}

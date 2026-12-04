@@ -30,7 +30,7 @@ pub use net::{Client, NetError, Page, Policy, SourceClient, user_agent};
 pub use registry::Registry;
 pub use store::{Cached, DISABLED_FOR, Health, MAX_TIMEOUTS, Store, definition_hash};
 pub use web::{
-    PAID as PAID_CHAIN, PaidChain, WebReader, WebSource, presets as web_presets,
+    PAID as PAID_CHAIN, PaidChain, WebReader, WebSource, html_document, presets as web_presets,
     register as register_web,
 };
 
@@ -64,6 +64,8 @@ pub struct Document {
     pub links: Vec<(String, String)>,
     /// El contenido vino como JSON (una línea `clave: valor` por campo).
     pub json: bool,
+    /// `id` de los títulos de la página: `(texto del título, id)`, para las anclas.
+    pub anchors: Vec<(String, String)>,
 }
 
 pub trait Source: Send + Sync {

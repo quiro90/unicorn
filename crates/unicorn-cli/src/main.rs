@@ -31,13 +31,19 @@ enum Command {
     Stats(stats_view::ViewArgs),
     /// Mantenimiento: índice, estado, evaluación y estadísticas (con borrado).
     Admin(admin::AdminArgs),
+    /// Daemon de embeddings (lo lanza unicorn solo; `--stop` lo cierra).
+    #[command(hide = true)]
+    Engine {
+        #[arg(long)]
+        stop: bool,
+    },
 }
 
-/// `stats` y `admin` (y la ayuda o la versión) los maneja clap; el resto es un comando conocido.
+/// `stats`, `admin` y `engine` (y la ayuda o la versión) los maneja clap; el resto es un comando conocido.
 fn is_own(first: Option<&str>) -> bool {
     matches!(
         first,
-        None | Some("stats" | "admin" | "help" | "-h" | "--help" | "-V" | "--version")
+        None | Some("stats" | "admin" | "engine" | "help" | "-h" | "--help" | "-V" | "--version")
     )
 }
 
@@ -46,6 +52,10 @@ fn run_own() -> Result<()> {
     match cli.command {
         Command::Stats(s) => print!("{}", stats_view::view(s)?),
         Command::Admin(a) => print!("{}", admin::run(a)?),
+        Command::Engine { stop: true } => {
+            unicorn_core::neural::stop_daemon();
+        }
+        Command::Engine { stop: false } => unicorn_core::neural::run_daemon()?,
     }
     Ok(())
 }

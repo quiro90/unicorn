@@ -62,9 +62,10 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 			binaryName():  {Data: []byte("binario falso")},
 			skillFileName: {Data: []byte(testSkill)},
 		},
-		path:   paths,
-		getenv: func(string) string { return "" },
-		models: func(string, UI) error { return nil },
+		path:       paths,
+		getenv:     func(string) string { return "" },
+		models:     func(string, UI) error { return nil },
+		stopEngine: func(string) {},
 	}, paths
 }
 

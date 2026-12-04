@@ -9,14 +9,14 @@ Unicorn es un **contextualizador optimizado para agentes de IA**: una CLI en Rus
 - **Qué hace:** reordena por relevancia, quita ruido, extrae las ideas principales y entrega lo mejor dentro de un tope de tokens. Así el agente gasta menos y necesita menos turnos para encontrar lo que busca.
 - **Búsqueda web:** tiene su propio motor (WSM: DuckDuckGo, Wikipedia, Stack Overflow y Hacker News, más motores de pago con clave). Opcionalmente consulta una cadena de API inteligentes de terceros que da una respuesta con fuentes.
 - **Cómo llega al agente:** con un **hook** (reescribe los comandos del agente y su web nativa) y con una **skill**, que se instala siempre.
-- **Sin LLM propios:** el resumen es extractivo y el motor semántico es potion, siempre activo.
+- **Sin LLM propios:** el resumen es extractivo y el motor semántico son dos modelos Blink (código y multilingüe), siempre activos, con un daemon (`unicorn engine`) que los deja cargados unos minutos.
 - **Instalador:** en Go, todo a nivel usuario (`~/.unicorn`).
 
 ## Mapa
 
 | Ruta | Qué hay |
 |---|---|
-| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `sources/` (red, motores, API, claves), índice, `neural.rs` (potion) |
+| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `sources/` (red, motores, API, claves), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`) |
 | `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `admin` |
 | `installer/` | Instalador Go (asistente, clientes y perfiles, hooks, skill, claves, desinstalación) |
 | `skills/unicorn/SKILL.md` | La skill; también es la guía que da el hook al iniciar sesión. Siempre LF y menos de 450 tokens (hay test) |

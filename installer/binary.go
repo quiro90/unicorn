@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 // installBinary copia el binario de unicorn a <home>/bin y devuelve su ruta.
@@ -26,6 +29,22 @@ func installBinary(home string, payload fs.FS) (string, error) {
 		return "", fmt.Errorf("no se pudo escribir %s: %w (si unicorn está en uso, cierra los clientes que usan unicorn y reintenta)", target, err)
 	}
 	return target, nil
+}
+
+// stopEngine le pide al binario instalado que cierre su daemon de embeddings: en Windows un
+// binario en uso no se puede pisar, y un daemon viejo seguiría sirviendo la versión anterior.
+// Sin binario o sin daemon no hace nada; un error se ignora (lo peor es el aviso de
+// installBinary).
+func stopEngine(home string) {
+	bin := filepath.Join(binDir(home), binaryName())
+	if _, err := os.Stat(bin); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, bin, "engine", "--stop").Run()
+	// el daemon termina de salir y suelta el ejecutable
+	time.Sleep(300 * time.Millisecond)
 }
 
 // installerName es el nombre de la copia del instalador en <home>/bin.

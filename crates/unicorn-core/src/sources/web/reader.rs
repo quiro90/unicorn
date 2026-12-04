@@ -61,31 +61,40 @@ impl WebReader {
             },
             None => convert(text, page.is_html()),
         };
-        let (title, content) = (extracted.title, extracted.markdown);
-        // una sola línea enorme no se puede recortar al presupuesto
-        let content = wrap_long_lines(&content);
         let warnings = match page.truncated {
             true => vec![format!("página truncada a {} bytes", page.body.len())],
             false => vec![],
         };
-        let mut links: Vec<(String, String)> = vec![];
-        for (text, href) in extracted.links {
-            if let Some(abs) = absolute_url(url, &href)
-                && abs != url
-                && !links.iter().any(|(_, u)| *u == abs)
-            {
-                links.push((text, abs));
-            }
+        Ok(document(url, extracted, is_json, warnings))
+    }
+}
+
+/// Una página HTML ya descargada (o guardada en disco) como documento, igual que `read`.
+pub fn html_document(url: &str, html: String) -> Document {
+    document(url, convert(html, true), false, vec![])
+}
+
+fn document(url: &str, extracted: Extracted, json: bool, warnings: Vec<String>) -> Document {
+    // una sola línea enorme no se puede recortar al presupuesto
+    let content = wrap_long_lines(&extracted.markdown);
+    let mut links: Vec<(String, String)> = vec![];
+    for (text, href) in extracted.links {
+        if let Some(abs) = absolute_url(url, &href)
+            && abs != url
+            && !links.iter().any(|(_, u)| *u == abs)
+        {
+            links.push((text, abs));
         }
-        Ok(Document {
-            url: url.to_owned(),
-            title,
-            content,
-            warnings,
-            images: extracted.images,
-            links,
-            json: is_json,
-        })
+    }
+    Document {
+        url: url.to_owned(),
+        title: extracted.title,
+        content,
+        warnings,
+        images: extracted.images,
+        links,
+        json,
+        anchors: extracted.anchors,
     }
 }
 
@@ -131,6 +140,7 @@ impl WebReader {
             images: extracted.images,
             links: vec![],
             json: false,
+            anchors: extracted.anchors,
         })
     }
 }

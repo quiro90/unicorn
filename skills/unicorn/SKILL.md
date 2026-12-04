@@ -10,7 +10,8 @@ Put `unicorn` in front of the usual tools, same flags: `unicorn <command> ... [-
 
 Web (instead of WebSearch / WebFetch):
   unicorn web "question"         answer with sources, best pages summarized
-  unicorn web URL ["question"]   only the parts that answer
+  unicorn web URL ["question"]   only the parts that answer, with their (#anchor)
+  unicorn web URL#anchor         that whole section
   unicorn curl URL · Invoke-WebRequest URL
 
 Output: `-- high relevance` (best fragments, with code), `-- low relevance`, then what was omitted.

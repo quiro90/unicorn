@@ -464,8 +464,8 @@ mod tests {
 
     #[test]
     fn the_prompt_asks_for_a_short_answer_in_the_question_language() {
-        let p = prompt("¿qué es potion?", 1000);
+        let p = prompt("¿qué es blink?", 1000);
         assert!(p.contains("at most 750 words") && p.contains("language of the question"));
-        assert!(p.ends_with("¿qué es potion?"));
+        assert!(p.ends_with("¿qué es blink?"));
     }
 }

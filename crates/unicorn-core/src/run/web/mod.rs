@@ -167,8 +167,9 @@ fn question(rest: &[String], words: &[String]) -> String {
         .join(" ")
 }
 
-pub use online::execute;
+pub use online::{execute, saved_page, saved_page_blocks};
 
+mod json;
 mod online;
 
 #[cfg(test)]

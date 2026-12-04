@@ -28,7 +28,7 @@ func testCatalog(content string) []model {
 	sum := sha256.Sum256([]byte(content))
 	return []model{
 		{
-			Name: modelPotion, Repo: "org/potion", Revision: "rev1", License: "MIT",
+			Name: modelBlinkCode, Repo: "org/blink", Revision: "rev1", License: "MIT",
 			Files: []modelFile{{Name: "model.bin", Remote: "remote.bin", Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}},
 		},
 	}
@@ -40,7 +40,7 @@ func countingServer(t *testing.T, body string) (modelDownloader, *atomic.Int32) 
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.URL.Path != "/org/potion/resolve/rev1/remote.bin" {
+		if r.URL.Path != "/org/blink/resolve/rev1/remote.bin" {
 			http.NotFound(w, r)
 			return
 		}
@@ -55,7 +55,7 @@ func TestLoadCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{modelPotion}
+	names := []string{modelBlinkCode, modelBlinkText}
 	if len(catalog) != len(names) {
 		t.Fatalf("catálogo con %d modelos, se esperaban %d", len(catalog), len(names))
 	}
@@ -80,7 +80,7 @@ func TestDownloadVerifiesAndWritesManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dir := filepath.Join(home, "models", modelPotion)
+	dir := filepath.Join(home, "models", modelBlinkCode)
 	data, err := os.ReadFile(filepath.Join(dir, "model.bin"))
 	if err != nil || string(data) != "contenido del modelo" {
 		t.Fatalf("archivo final incorrecto: %q, %v", data, err)
@@ -105,7 +105,7 @@ func TestDownloadWithWrongSHA256LeavesNothing(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "sha256 incorrecto") {
 		t.Fatalf("error = %v, se esperaba sha256 incorrecto", err)
 	}
-	entries, readErr := os.ReadDir(filepath.Join(home, "models", modelPotion))
+	entries, readErr := os.ReadDir(filepath.Join(home, "models", modelBlinkCode))
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
@@ -138,7 +138,7 @@ func TestDownloadReusesVerifiedFiles(t *testing.T) {
 func TestDownloadRepairsCorruptFile(t *testing.T) {
 	downloader, requests := countingServer(t, "contenido del modelo")
 	home := t.TempDir()
-	dir := filepath.Join(home, "models", modelPotion)
+	dir := filepath.Join(home, "models", modelBlinkCode)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

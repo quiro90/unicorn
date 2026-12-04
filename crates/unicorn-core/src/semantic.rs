@@ -1,6 +1,6 @@
 //! Reordenamiento semántico perezoso: solo los mejores candidatos léxicos se
 //! vectorizan, en un lote, con caché por hash del texto y un tope de tiempo.
-//! El motor (potion) se enchufa por el rasgo `EmbedEngine`.
+//! El motor (Blink) se enchufa por el rasgo `EmbedEngine`.
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -171,8 +171,11 @@ impl VectorCache {
 
 #[derive(Debug, Default)]
 pub struct Scored {
-    /// Coseno de cada candidato con la consulta; `None` si no llegó a vectorizarse.
+    /// Coseno de cada candidato con la consulta; `None` si no llegó a vectorizarse (o la
+    /// consulta está vacía).
     pub scores: Vec<Option<f32>>,
+    /// Vector de cada texto, de norma 1 (para comparar textos entre sí: TextRank, MMR).
+    pub vectors: Vec<Option<Vec<f32>>>,
     pub cached: usize,
     pub computed: usize,
     pub timed_out: bool,
@@ -243,6 +246,19 @@ pub fn score_texts(
         }
     }
     if out.timed_out {
+        out.scores = vec![None; texts.len()];
+        out.vectors = vec![None; texts.len()];
+        return Ok(out);
+    }
+    out.vectors = digests
+        .iter()
+        .map(|d| {
+            let v = vectors.get(d)?;
+            let n = norm(v);
+            (n.is_finite() && n > 0.0).then(|| v.iter().map(|x| x / n).collect())
+        })
+        .collect();
+    if query.trim().is_empty() {
         out.scores = vec![None; texts.len()];
         return Ok(out);
     }

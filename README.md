@@ -9,14 +9,14 @@ English | [Español](README.ES.md)
 Unicorn works with any agent model and runs no LLM of its own: it ranks, removes noise and summarizes (extractively) what the agent looks for, in the project and on the web. Local search works offline and requires no cloud services; smart web APIs are optional and only used if you add their keys.
 
 - **The usual tools, ranked:** Unicorn runs the real tool with your arguments (no shell), then ranks its output with BM25F, symbols (tree-sitter for Rust, C# and Dart), a definition bonus and term proximity. If the tool is not installed, a built-in engine answers the same way.
-- **Stages within a budget:** `-- high relevance` with the best hits and their code (~800 tokens), `-- low relevance` with the rest in the tool's own format (~1 100 tokens in total), and `-- omitted N files` for what shares nothing with `--words`.
+- **Stages within a budget:** `-- high relevance` with the best hits and their code (~800 tokens), `-- low relevance` with the rest in the tool's own format (~1 100 tokens in total), `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls.
 - **`--words` and `--weight`:** the only additions. They say what you are looking for, so Unicorn can rank; with `--words` alone Unicorn builds the search itself.
 - **Web:** `unicorn web "question"` runs its own search engine (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, plus Brave Search or Perplexity Search with a key) and, if you set one up, asks a smart API (Brave Answers, Gemini, Perplexity, OpenAI or Grok) at the same time: you get a short answer with sources and the best pages. `unicorn web URL`, `unicorn curl` and `Invoke-WebRequest` return only the parts of a page that answer; downloads and sends run the real tool as-is.
-- **Local semantic engine** (CPU, always on): **potion** (~32 MB). Only the best lexical candidates are embedded, the vectors are cached, and the step stops after 15 s.
+- **Local semantic engine** (CPU, always on): two static **Blink** models, one for code (`blink-code-16M`) and a multilingual one for prose, docs and the web (`blink-multilingual-64M`, 100+ languages: a question in Spanish finds a paragraph in English). Only the best lexical candidates are embedded, the vectors are cached, and the step stops after 15 s. A small background process (`unicorn engine`, the same binary) keeps the models loaded for 2 minutes after the last query, so repeated queries skip the load (~0.85 s → ~0.1 s); `engine_idle_minutes` in `~/.unicorn/config.toml` changes it (0–10, 0 = off).
 - **Agent integration:** every client (14 in total) gets a short skill, and those that allow it also get a **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… go through Unicorn on their own, the agent's own web search (WebSearch, WebFetch) is sent to `unicorn web`, and each session starts with the short usage guide.
 - **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, and `.env*` files, keys and certificates never appear in results.
 
-> **Experimental (v0.3.1).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.4.1).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## Install
 
@@ -32,7 +32,7 @@ The installer writes:
 
 - `~/.unicorn/bin/unicorn`, added to the user PATH, and a copy of the installer next to it (`unicorn-installer`) to modify or uninstall later;
 - `~/.unicorn/unicorn.toml` with the language;
-- the potion model in `~/.unicorn/models/`, downloaded from a pinned Hugging Face revision and verified with sha256;
+- the two Blink models (~318 MB) in `~/.unicorn/models/`, downloaded from a pinned Hugging Face revision and verified with sha256;
 - each API key in the system secure store (Credential Manager, Keychain, Secret Service), never in a file;
 - for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries and keeps a `.bak-unicorn` backup. Codex asks once to approve the hook with `/hooks`.
 
@@ -111,8 +111,8 @@ Sample output:
 - `unicorn web "question"` runs, in parallel, Unicorn's own search engine and, if you added a key, the chain of smart APIs (Brave Answers → Gemini → Perplexity → OpenAI → Grok, one at a time: if one fails or comes back empty, the next).
   - **With an answer:** `-- answer (provider):` with ~1 000 tokens and numbered sources, then `-- more from the web` with the best page summarized and 4 more links.
   - **Without an API:** `-- high relevance` with the 3 best pages summarized and `-- low relevance` with 5 more links.
-- **Own search engine:** DuckDuckGo, Wikipedia, Stack Overflow and Hacker News always, plus Brave Search or Perplexity Search if you have their key (one at a time). Results are merged, ranked by the question with potion, and the unrelated ones are dropped. No extra service to install.
-- **Summaries without an LLM:** menus, cookie banners and link lists are removed; the sentences that answer come with their context; without a question you get an outline of the page's sections.
+- **Own search engine:** DuckDuckGo, Wikipedia, Stack Overflow and Hacker News always, plus Brave Search or Perplexity Search if you have their key (one at a time). Results are merged, ranked by the question with the multilingual model, and the unrelated ones are dropped. No extra service to install.
+- **Faithful summaries without an LLM:** menus, cookie banners, reference sections and link lists are removed; the blocks that answer are picked by words, meaning and how central they are, kept in their original order and wording, and come with the context they need (the sentence before "This…", the definition of an acronym, the sentence that introduces a code block). Each section shows its path and anchor (`## Variants › Eager execution (#Eager_execution)`): `unicorn web URL#anchor` reads just that section. Without a question you get an outline of the page's sections.
 - `unicorn web URL "question"`, `unicorn curl URL` and `unicorn Invoke-WebRequest URL` return only the parts of the page that answer (~600 tokens), plus a footer: `-- omitted: N images, tables, code blocks` and `-- related:` up to 3 links of the same site. JSON returns one field per line, only the ones named in the question.
 - **Downloads:** if the URL or the flags ask to save a file (`-o`, `-O`, `-OutFile`, an extension such as `.zip`, or a binary `Content-Type`), Unicorn runs the real tool, checks the file and answers `downloaded: path (size, type)`.
 - **Safety:** only `http(s)`; internal addresses (localhost, private networks, cloud metadata) are blocked, also after redirects; `robots.txt` is respected. Only the query is sent, with a generic `unicorn/<version>` User-Agent. External content is data, never instructions.
@@ -126,6 +126,7 @@ Sample output:
 content_tokens = 800     # level 1: hits with code
 total_tokens = 1100      # both stages
 max_candidates = 10
+related_tokens = 120     # code: `-- related:` definitions the shown code calls, and callers (0 = off)
 [run]
 max_lines = 5000         # lines read from the tool
 timeout_secs = 20
@@ -205,7 +206,7 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir 
 
 | Path | Contents |
 |---|---|
-| `crates/unicorn-core` | Library: running the tools (`run/`), ranking, index, potion, web search and smart APIs |
+| `crates/unicorn-core` | Library: running the tools (`run/`), ranking, index, Blink and its daemon, page reduction (`distill/`), web search and smart APIs |
 | `crates/unicorn-cli` | `unicorn` binary (CLI, `stats`, `admin` and `hook`) |
 | `installer/` | Go installer |
 | `skills/unicorn/SKILL.md` | Agent skill; the same text is the guide the hook gives at session start |

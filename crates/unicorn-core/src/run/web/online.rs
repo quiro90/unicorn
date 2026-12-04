@@ -1,11 +1,13 @@
 //! Lo que sale a la red: búsquedas, lectura de páginas y descargas.
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use super::json::json_fields;
 use super::*;
+use crate::distill::{self, Doc, Picked, pick_with, question_terms};
 use crate::model::{Query, normalize_url};
 use crate::neural::NeuralOptions;
 use crate::run::exec;
-use crate::run::extract::{Picked, json_fields, pick_with, question_terms};
 use crate::run::strikes::{self, Status};
 use crate::run::words::fold;
 use crate::sources::{
@@ -153,17 +155,28 @@ fn summarize(doc: &Document, q: &str, tokens: usize) -> (Vec<String>, Picked) {
             return (vec![lines.join("\n")], picked);
         }
     }
-    // con 2 o más palabras de la pregunta, el motor semántico (si está) suma párrafos que
-    // dicen lo mismo con otras palabras
-    let conceptual = terms.len() >= 2;
-    let picked = pick_with(&doc.content, &terms, tokens, |texts| {
-        if conceptual {
-            crate::neural::similarities(q, texts)
-        } else {
-            None
+    let mut page = Doc::from_markdown(&doc.content, &doc.anchors);
+    // `web URL#ancla`: solo esa sección (entera, o lo que responde a la pregunta)
+    if let Some(section) = fragment(&doc.url).and_then(|a| distill::section(&page, a)) {
+        if terms.is_empty() {
+            let picked = distill::whole(&section, tokens);
+            return (picked.text.clone(), picked);
         }
+        page = section;
+    }
+    // Blink multilingüe: la similitud con la pregunta (también en otro idioma) y los vectores
+    // de los bloques (temas, repetidos e importancia general)
+    let picked = pick_with(&page, &terms, tokens, |texts| {
+        crate::neural::embed(crate::neural::Model::Text, q, texts)
     });
     (picked.text.clone(), picked)
+}
+
+/// El ancla de una URL (`…#install` → `install`).
+fn fragment(url: &str) -> Option<&str> {
+    url.split_once('#')
+        .map(|(_, f)| f)
+        .filter(|f| !f.is_empty())
 }
 
 /// Hasta `RELATED` enlaces del mismo sitio cuyo texto o ruta nombra la pregunta.
@@ -237,7 +250,11 @@ fn footer(lines: Vec<String>, footer_tokens: usize) -> String {
 
 fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
     let reader = WebReader::new(store(), &config.web);
-    let doc = reader.read(url)?;
+    let mut doc = reader.read(url)?;
+    // el lector baja la página sin el ancla; la reducción la usa para leer solo esa sección
+    if let Some(anchor) = fragment(url) {
+        doc.url = format!("{}#{anchor}", doc.url);
+    }
     let limits = &config.web.limits;
     let (text, picked) = summarize(&doc, q, limits.content_tokens);
     let status = if q.trim().is_empty() || picked.answered {
@@ -247,6 +264,30 @@ fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
     };
     let tally = strikes::record(cwd, status, &config.strikes);
     Ok(page(&doc, q, &text, &picked, &tally, limits.footer_tokens))
+}
+
+/// Una página guardada en disco, resumida como `web URL "pregunta"` pero sin red ni strikes:
+/// para medir la extracción con páginas fijas (`unicorn admin page`).
+pub fn saved_page(url: &str, html: String, q: &str, config: &Config) -> String {
+    let doc = crate::sources::html_document(url, html);
+    let limits = &config.web.limits;
+    let (text, picked) = summarize(&doc, q, limits.content_tokens);
+    let tally = strikes::Tally {
+        status: Status::Ok,
+        streak: 0,
+        limit: 0,
+    };
+    page(&doc, q, &text, &picked, &tally, limits.footer_tokens)
+}
+
+/// Los bloques de una página guardada, tal como los puntúa la extracción (calibración).
+pub fn saved_page_blocks(url: &str, html: String) -> Vec<String> {
+    let doc = crate::sources::html_document(url, html);
+    Doc::from_markdown(&doc.content, &doc.anchors)
+        .blocks
+        .into_iter()
+        .map(|b| b.text)
+        .collect()
 }
 
 /// La página de `web URL` ya resumida: cabecera, extractos, avisos y pie.
@@ -291,7 +332,7 @@ fn page(
     out
 }
 
-/// Similitud con potion por debajo de la cual un resultado que no comparte ninguna palabra con
+/// Similitud (Blink multilingüe) por debajo de la cual un resultado que no comparte ninguna palabra con
 /// la pregunta se descarta como ajeno.
 const UNRELATED_SIMILARITY: f32 = 0.2;
 /// Páginas de más que se intentan leer por si alguna no tiene texto.
@@ -330,7 +371,7 @@ struct Gathered {
 }
 
 /// Motor web propio: busca en los motores registrados (gratuitos en paralelo; los de pago, de
-/// a uno), une por URL, ordena por relevancia con potion y léxico, descarta lo ajeno y lee las
+/// a uno), une por URL, ordena por relevancia con Blink y léxico, descarta lo ajeno y lee las
 /// `reads` mejores páginas en paralelo.
 fn gather(q: &str, reads: usize, config: &Config) -> Result<Gathered> {
     let store = store();
@@ -370,7 +411,7 @@ fn gather(q: &str, reads: usize, config: &Config) -> Result<Gathered> {
             }
         })
         .collect();
-    let sims = crate::neural::similarities(q, &hit_texts(&hits));
+    let sims = crate::neural::similarities(crate::neural::Model::Text, q, &hit_texts(&hits));
     let hits = by_relevance(q, hits, sims);
 
     let reader = WebReader::new(Arc::clone(&store), &config.web);
@@ -455,6 +496,8 @@ fn compose(
         foot: vec![],
     };
     let mut shown: Vec<&str> = vec![];
+    // un párrafo que ya salió en un resultado anterior no se repite en los siguientes
+    let mut seen: HashSet<String> = HashSet::new();
     for hit in hits {
         if out.read >= top {
             break;
@@ -469,7 +512,11 @@ fn compose(
             tokens / (top + 1)
         };
         let (text, picked) = summarize(doc, q, share.max(1));
-        if text.is_empty() {
+        let text: Vec<String> = text
+            .into_iter()
+            .filter(|t| t.starts_with("## ") || seen.insert(fold(t).split_whitespace().collect()))
+            .collect();
+        if text.iter().all(|t| t.starts_with("## ")) {
             continue;
         }
         out.answered |= picked.answered;
@@ -509,7 +556,7 @@ fn compose(
 }
 
 /// Ordena por relevancia a la pregunta: el orden de los motores, las palabras de la pregunta
-/// que aparecen y, si está potion, la similitud. Sin ninguna palabra en común y con similitud
+/// que aparecen y, si está el modelo, la similitud. Sin ninguna palabra en común y con similitud
 /// baja, el resultado es ajeno y se descarta; una coincidencia exacta nunca se descarta.
 fn by_relevance(q: &str, hits: Vec<Hit>, sims: Option<Vec<Option<f32>>>) -> Vec<Hit> {
     if hits.is_empty() {
@@ -790,6 +837,7 @@ mod tests {
             images: e.images,
             links,
             json: false,
+            anchors: e.anchors,
         }
     }
 
@@ -841,11 +889,13 @@ mod tests {
         Document {
             url: url.to_owned(),
             title: None,
-            content: "Speculative decoding uses a draft model to propose tokens.".into(),
+            // cada página dice algo distinto: un párrafo repetido no se muestra dos veces
+            content: format!("Speculative decoding uses a draft model to propose tokens ({url})."),
             warnings: vec![],
             images: 0,
             links: vec![],
             json: false,
+            anchors: vec![],
         }
     }
 
@@ -854,6 +904,20 @@ mod tests {
         let hits: Vec<Hit> = (0..12).map(|n| hit(n, "speculative decoding")).collect();
         let docs = hits.iter().map(|h| page_doc(&h.url)).collect();
         (hits, docs)
+    }
+
+    #[test]
+    fn a_paragraph_already_shown_is_not_repeated_in_the_next_result() {
+        let hits: Vec<Hit> = (0..2).map(|n| hit(n, "speculative decoding")).collect();
+        let mut docs: Vec<Document> = hits.iter().map(|h| page_doc(&h.url)).collect();
+        let shared = "Speculative decoding verifies draft tokens in one pass of the large model.";
+        for d in &mut docs {
+            d.content = format!("{}\n\n{shared}", d.content);
+        }
+        let read: Vec<(String, Document)> = hits.iter().map(|h| h.url.clone()).zip(docs).collect();
+        let out = compose("speculative decoding", &hits, &read, 2, 0, 600);
+        assert_eq!(out.read, 2);
+        assert_eq!(out.top.matches(shared).count(), 1, "{}", out.top);
     }
 
     #[test]
@@ -926,13 +990,13 @@ mod tests {
             hit(2, "llama.cpp b4521 release notes"),
             hit(3, "gardening tips"),
         ];
-        // potion: la receta y la jardinería no se parecen a la pregunta; la 2.ª, poco, pero
+        // Blink: la receta y la jardinería no se parecen a la pregunta; la 2.ª, poco, pero
         // nombra la versión exacta
         let sims = Some(vec![Some(0.05), Some(0.1), Some(0.6)]);
         let ranked = by_relevance("llama.cpp b4521", hits, sims);
         let titles: Vec<&str> = ranked.iter().map(|h| h.title.as_str()).collect();
         assert_eq!(titles, ["llama.cpp b4521 release notes", "gardening tips"]);
-        // sin potion no se descarta nada: solo se ordena
+        // sin modelo no se descarta nada: solo se ordena
         let hits = vec![hit(1, "cooking pasta"), hit(2, "llama.cpp b4521")];
         let ranked = by_relevance("llama.cpp b4521", hits, None);
         assert_eq!(ranked.len(), 2);

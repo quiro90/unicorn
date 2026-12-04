@@ -5,6 +5,8 @@ pub mod container;
 pub mod context;
 pub mod corpus;
 pub mod definition;
+pub mod distill;
+pub mod engine;
 pub mod eval;
 pub mod expand;
 pub mod files;

@@ -332,7 +332,7 @@ fn engine(files: &[String], intent: &Intent, cwd: &Path) -> Engine {
     };
     q.index_dir = std::env::var_os("UNICORN_INDEX_DIR").map(PathBuf::from);
     q.limits.min_score = None;
-    // potion reordena por ventanas, solo si `--words` trae palabras conceptuales y con ellas
+    // Blink reordena por ventanas, solo si `--words` trae palabras conceptuales y con ellas
     // como consulta
     let options = crate::neural::NeuralOptions {
         lexical_only: !intent.conceptual(),

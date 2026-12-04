@@ -559,7 +559,8 @@ fn read_raw(response: ureq::http::Response<ureq::Body>, max_bytes: usize) -> std
     let retry_after = header("retry-after")
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(Duration::from_secs);
-    let content_type = header("content-type").map(|v| {
+    let declared = header("content-type").map(str::to_owned);
+    let content_type = declared.as_deref().map(|v| {
         let mime = v.split(';').next().unwrap_or_default();
         mime.trim().to_ascii_lowercase()
     });
@@ -572,6 +573,7 @@ fn read_raw(response: ureq::http::Response<ureq::Body>, max_bytes: usize) -> std
         .read_to_end(&mut body)?;
     let truncated = body.len() > max_bytes;
     body.truncate(max_bytes);
+    let body = to_utf8(body, declared.as_deref(), content_type.as_deref());
     Ok(Raw {
         status,
         retry_after,
@@ -582,6 +584,53 @@ fn read_raw(response: ureq::http::Response<ureq::Body>, max_bytes: usize) -> std
             content_type,
         },
     })
+}
+
+/// Texto en otra codificación (Latin-1, Windows-1252, Shift_JIS…) pasado a UTF-8 al leerlo:
+/// así todo lo demás (caché incluida) trabaja con UTF-8. La codificación sale del
+/// `Content-Type` o, en HTML, del `<meta charset>` del comienzo; sin ninguna, se deja tal cual.
+/// Lo que no es texto (una descarga) no se toca.
+pub(crate) fn to_utf8(body: Vec<u8>, content_type: Option<&str>, mime: Option<&str>) -> Vec<u8> {
+    let textual = mime.is_none_or(|m| {
+        m.starts_with("text/") || m.contains("xml") || m.contains("json") || m.contains("html")
+    });
+    if !textual {
+        return body;
+    }
+    let label = content_type
+        .and_then(charset_param)
+        .or_else(|| meta_charset(&body[..body.len().min(META_SNIFF)]));
+    let encoding = encoding_rs::Encoding::for_bom(&body)
+        .map(|(e, _)| e)
+        .or_else(|| label.and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes())));
+    match encoding {
+        Some(e) if e != encoding_rs::UTF_8 => e.decode(&body).0.into_owned().into_bytes(),
+        _ => body,
+    }
+}
+
+/// Bytes del comienzo donde se busca el `<meta charset>` (los navegadores miran 1024).
+const META_SNIFF: usize = 2048;
+
+/// `charset=x` de un `Content-Type`.
+fn charset_param(content_type: &str) -> Option<String> {
+    content_type.split(';').skip(1).find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        (k.trim().eq_ignore_ascii_case("charset"))
+            .then(|| v.trim().trim_matches(['"', '\'']).to_owned())
+    })
+}
+
+/// `<meta charset="x">` o `<meta http-equiv="Content-Type" content="…; charset=x">`.
+fn meta_charset(head: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let at = text.find("charset=")? + "charset=".len();
+    let value: String = text[at..]
+        .trim_start_matches(['"', '\''])
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+        .collect();
+    (!value.is_empty()).then_some(value)
 }
 
 impl Page {
@@ -609,4 +658,37 @@ fn origin_of(uri: &Uri) -> Result<String, NetError> {
     let scheme = guard::check_url(uri)?;
     let authority = uri.authority().map_or("", |a| a.as_str());
     Ok(format!("{scheme}://{authority}"))
+}
+
+#[cfg(test)]
+mod charset_tests {
+    use super::to_utf8;
+
+    #[test]
+    fn other_encodings_become_utf8() {
+        // "canción" en Windows-1252, declarado en el header
+        let latin = b"canci\xf3n".to_vec();
+        let out = to_utf8(
+            latin.clone(),
+            Some("text/html; charset=windows-1252"),
+            Some("text/html"),
+        );
+        assert_eq!(String::from_utf8(out).unwrap(), "canción");
+        // declarado en el <meta> de la página
+        let mut page = b"<html><head><meta charset=\"iso-8859-1\"></head><body>".to_vec();
+        page.extend_from_slice(&latin);
+        let out = String::from_utf8(to_utf8(page, Some("text/html"), Some("text/html"))).unwrap();
+        assert!(out.ends_with("canción"), "{out}");
+        // UTF-8 o sin declarar: tal cual; una descarga no se toca
+        let utf8 = "canción".as_bytes().to_vec();
+        assert_eq!(
+            to_utf8(
+                utf8.clone(),
+                Some("text/plain; charset=utf-8"),
+                Some("text/plain")
+            ),
+            utf8
+        );
+        assert_eq!(to_utf8(latin.clone(), None, Some("application/zip")), latin);
+    }
 }

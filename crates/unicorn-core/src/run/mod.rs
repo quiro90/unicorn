@@ -10,12 +10,11 @@ pub(crate) use analyze::is_code;
 mod args;
 mod builtin;
 mod exec;
-// extracción de párrafos: solo la usa el lector web
-mod extract;
 mod found;
 mod glob;
 mod page;
 mod real;
+mod related;
 mod split;
 mod strikes;
 #[cfg(test)]
@@ -368,15 +367,30 @@ impl Paging<'_> {
         } else {
             vec![]
         };
+        let limits = &self.config.output;
+        let annex = if status == Status::Ok {
+            let top = &ranked.units[..ranked.units.len().min(limits.max_candidates)];
+            related::annex(
+                top,
+                hits,
+                intent,
+                self.cwd,
+                limits.related_tokens,
+                |q, texts| crate::neural::similarities(crate::neural::Model::Code, q, texts),
+            )
+        } else {
+            vec![]
+        };
         page::lines(
             self.out,
             hits,
             &ranked,
             intent,
-            &self.config.output,
+            limits,
             self.config.run.max_lines,
             &tally,
             &names,
+            &annex,
         )
     }
 

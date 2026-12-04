@@ -18,8 +18,9 @@ import (
 const (
 	huggingFaceURL = "https://huggingface.co"
 
-	// modelPotion es el único modelo: el motor semántico de unicorn (neural.rs POTION_DIR).
-	modelPotion = "potion-code-16m-v2"
+	// Los dos modelos Blink del motor semántico (neural.rs Model::dir_name): código y texto.
+	modelBlinkCode = "blink-code-16m"
+	modelBlinkText = "blink-multilingual-64m"
 
 	bytesPerMB = 1 << 20
 )
@@ -82,7 +83,7 @@ func (f modelFile) remoteName() string {
 	return f.Name
 }
 
-// installModels descarga y verifica potion en <home>/models (si ya está, no hace nada).
+// installModels descarga y verifica los modelos Blink en <home>/models (si ya está, no hace nada).
 func installModels(home string, ui UI) error {
 	catalog, err := loadCatalog()
 	if err != nil {
