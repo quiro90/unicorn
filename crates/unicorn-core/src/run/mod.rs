@@ -202,6 +202,16 @@ fn words_search(tool: Tool, argv: &[String], words: &[String], cwd: &Path) -> Op
     // igual en rg, grep y Select-String sin escapes.
     let mut base: Vec<String> = vec![];
     for w in words.iter().flat_map(|w| w.split([' ', ','])) {
+        // En chino, japonés o tailandés no hay espacios: una pregunta entera llega como una sola
+        // "palabra" y nunca coincide. Ahí van sus palabras, como las parte el tokenizador.
+        if crate::tokenize::has_unspaced(w) {
+            for part in crate::tokenize::tokenize(&words::fold(w)) {
+                if part.chars().count() >= 2 && !base.contains(&part) {
+                    base.push(part);
+                }
+            }
+            continue;
+        }
         let w: String = words::fold(w)
             .chars()
             .map(|c| {
@@ -628,5 +638,20 @@ mod tests {
         // con patrón no se toca
         assert!(words_search(Tool::Rg, &s(&["decode", "src"]), &words, &cwd).is_none());
         assert!(words_search(Tool::Rg, &s(&["-e", "x"]), &words, &cwd).is_none());
+    }
+
+    #[test]
+    fn words_without_spaces_are_split_into_the_pattern() {
+        let cwd = std::env::current_dir().unwrap();
+        // una pregunta en japonés no tiene espacios: van sus palabras, también las de 2 letras
+        let words = s(&["認証に失敗したときはどうなる"]);
+        let v = words_search(Tool::Rg, &s(&["src"]), &words, &cwd).unwrap();
+        assert!(
+            v.contains(&"認証".to_string()) && v.contains(&"失敗".to_string()),
+            "{v:?}"
+        );
+        assert!(!v.contains(&words[0]), "{v:?}");
+        let v = words_search(Tool::Rg, &s(&["src"]), &s(&["京都"]), &cwd).unwrap();
+        assert_eq!(&v[..3], &s(&["-i", "-e", "京都"])[..]);
     }
 }

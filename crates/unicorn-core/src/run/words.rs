@@ -1,32 +1,82 @@
 //! Qué busca la IA: los términos del patrón, `--words` y `--weight`, normalizados como el
 //! tokenizador (minúsculas, sin acentos, identificadores partidos).
-use crate::tokenize::{is_stopword, split_identifier};
+// `unicode-normalization-alignments` y `unicode_categories` ya vienen con `tokenizers`: usarlas
+// no agrega código al binario. La API es la de `unicode-normalization`.
+use unicode_categories::UnicodeCategories;
+use unicode_normalization_alignments::UnicodeNormalization;
 
-/// Minúsculas y sin acentos (`Búsqueda` → `busqueda`).
+use crate::tokenize::{is_searchable, is_stopword, is_word_char, split_words};
+
+/// Forma comparable de un texto en cualquier escritura: compatibilidad Unicode (`ＡＰＩ` → `api`,
+/// ligaduras), minúsculas, sin acentos latinos, griegos ni cirílicos (`Búsqueda` → `busqueda`) y
+/// árabe sin vocales cortas ni variantes de alef (`أَلِف` → `الف`).
 pub fn fold(s: &str) -> String {
-    s.chars()
-        .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            'á' | 'à' | 'â' | 'ä' | 'ã' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' => 'u',
-            'ñ' => 'n',
-            'ç' => 'c',
-            c => c,
-        })
-        .collect()
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut strips_marks = false;
+    let mut recompose = false;
+    for original in s.chars() {
+        // la mayoría del texto es ASCII aunque la línea no lo sea: sin descomponer, es rápido
+        if original.is_ascii() {
+            out.push(original.to_ascii_lowercase());
+            strips_marks = original.is_ascii_alphabetic();
+            continue;
+        }
+        for c in std::iter::once(original)
+            .nfkd()
+            .map(|(c, _)| c)
+            .flat_map(char::to_lowercase)
+        {
+            if c.is_mark_nonspacing() || c.is_mark_spacing_combining() {
+                // Solo las marcas que son acentos. En japonés (`が`), devanagari o tailandés la
+                // marca es parte de la letra y quitarla cambia la palabra.
+                if strips_marks || is_arabic_vowel_mark(c) {
+                    continue;
+                }
+                recompose = true;
+            } else {
+                strips_marks = has_accent_marks(c);
+                recompose |= is_hangul_jamo(c);
+            }
+            match c {
+                'ـ' => {}
+                'ة' => out.push('ه'),
+                'ى' => out.push('ي'),
+                c => out.push(c),
+            }
+        }
+    }
+    if !recompose {
+        return out;
+    }
+    // recompone hangul, kana con dakuten y lo que la descomposición separó
+    out.nfc().map(|(c, _)| c).collect()
+}
+
+fn is_hangul_jamo(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF)
+}
+
+/// Letra latina, griega o cirílica: sus marcas combinantes son acentos que se pueden quitar.
+fn has_accent_marks(c: char) -> bool {
+    matches!(c as u32, 0x41..=0x24F | 0x370..=0x52F | 0x1E00..=0x1FFF)
+}
+
+/// Harakat y hamza combinante del árabe (`َ ُ ِ ّ ْ ٔ`): se escriben o no según el texto.
+fn is_arabic_vowel_mark(c: char) -> bool {
+    matches!(c as u32, 0x64B..=0x65F | 0x670)
 }
 
 /// Palabras normalizadas de una lista (`pageBytes` → page, bytes), sin repetir.
 pub fn normalize(words: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for w in words {
-        let raw = w.split(|c: char| !c.is_alphanumeric() && c != '_');
-        for t in raw.flat_map(split_identifier) {
+        // partir antes de `fold`, que pasa a minúsculas y borraría el corte de `pageBytes`
+        for t in w.split(|c| !is_word_char(c)).flat_map(split_words) {
             let t = fold(&t);
-            if t.chars().count() >= 2 && !is_stopword(&t) && !out.contains(&t) {
+            if is_searchable(&t) && !out.contains(&t) {
                 out.push(t);
             }
         }
@@ -111,6 +161,22 @@ mod tests {
             normalize(&["Búsqueda".into(), "pageBytes".into()]),
             ["busqueda", "page", "bytes"]
         );
+    }
+
+    #[test]
+    fn fold_compares_any_script() {
+        assert_eq!(fold("Sesión ÑANDÚ"), "sesion nandu");
+        assert_eq!(fold("ＡＰＩ ｶﾀｶﾅ"), "api カタカナ");
+        assert_eq!(fold("Ärger Ελληνικά Ёлка"), "arger ελληνικα елка");
+        // la marca es parte de la letra: no se quita
+        assert_eq!(fold("が ぱ"), "が ぱ");
+        assert_eq!(fold("सेटिंग्स"), "सेटिंग्स");
+        assert_eq!(fold("ภาษาไทย"), "ภาษาไทย");
+        assert_eq!(fold("사용자가"), "사용자가");
+        // árabe con o sin harakat, alef con hamza, tatweel y ta marbuta
+        assert_eq!(fold("الْمُسْتَخْدِمُ"), fold("المستخدم"));
+        assert_eq!(fold("أحمد إلى آخر"), "احمد الي اخر");
+        assert_eq!(fold("مكتبـــة"), "مكتبه");
     }
 
     #[test]

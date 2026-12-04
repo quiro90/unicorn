@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags, params};
 
 /// Versión del esquema; si no coincide, el índice se reconstruye entero.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Tope de memoria mapeada para leer el índice (1 GiB; solo se mapea lo que ocupa el archivo).
 const MMAP_BYTES: i64 = 1 << 30;

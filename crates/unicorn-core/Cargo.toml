@@ -35,6 +35,13 @@ keyring-core = "1"
 # Canal local del daemon de embeddings (named pipe en Windows, socket Unix en el resto).
 interprocess = "2"
 encoding_rs = "0.8"
+# Normalización y categorías Unicode para comparar texto en cualquier escritura. Son las mismas
+# versiones que ya trae `tokenizers`: no suman código al binario.
+unicode-normalization-alignments = "0.1.12"
+unicode_categories = "0.1.1"
+# Palabras de las escrituras sin espacios (chino, japonés, tailandés…): diccionario y LSTM de
+# ICU4X compilados adentro (+2,4 MB). Ganó contra bigramas propios en unicorn-multilingue.
+icu_segmenter = "2.4.0"
 
 [target.'cfg(windows)'.dependencies]
 # Solo para que el daemon no herede la salida de quien lo lanza (`engine::spawn_daemon`).

@@ -1,0 +1,649 @@
+{
+ "about": "Juego de unicorn-multilingue (paso 00). Corpus en bench/work/multilingue (fetch.py + fixtures/). `python bench/multilingue/run.py --label base`. kw = palabras clave como las escribe un agente; nl = pregunta natural. La evidencia es un fragmento del texto.",
+ "local": [
+  {
+   "id": "ja-kw1",
+   "lang": "ja",
+   "kind": "kw",
+   "words": "衝突 連鎖法",
+   "evidence": {
+    "path": "docs/ja-hash.md",
+    "text": "ポインタでつなぐ方式を連鎖法と呼ぶ"
+   }
+  },
+  {
+   "id": "ja-kw2",
+   "lang": "ja",
+   "kind": "kw",
+   "words": "字句解析 トークン",
+   "evidence": {
+    "path": "docs/ja-compiler.md",
+    "text": "字句解析部）がソースコードを読み込みトークンに分解"
+   }
+  },
+  {
+   "id": "ja-nl1",
+   "lang": "ja",
+   "kind": "nl",
+   "words": "異なるキーが同じハッシュ値になったらどうなる",
+   "evidence": {
+    "path": "docs/ja-hash.md",
+    "text": "同じハッシュ値になることを衝突"
+   }
+  },
+  {
+   "id": "ja-nl2",
+   "lang": "ja",
+   "kind": "nl",
+   "words": "コンパイラはソースコードをどうやってトークンに分解するのか",
+   "evidence": {
+    "path": "docs/ja-compiler.md",
+    "text": "字句解析部）がソースコードを読み込みトークンに分解"
+   }
+  },
+  {
+   "id": "zh-kw1",
+   "lang": "zh",
+   "kind": "kw",
+   "words": "冲突 链表",
+   "evidence": {
+    "path": "docs/zh-hash.md",
+    "text": "单独链表法"
+   }
+  },
+  {
+   "id": "zh-kw2",
+   "lang": "zh",
+   "kind": "kw",
+   "words": "预处理器 链接器",
+   "evidence": {
+    "path": "docs/zh-compiler.md",
+    "text": "预处理器（preprocessor）→ 编译器"
+   }
+  },
+  {
+   "id": "zh-nl1",
+   "lang": "zh",
+   "kind": "nl",
+   "words": "不同的关键字得到同一个散列地址会怎样",
+   "evidence": {
+    "path": "docs/zh-hash.md",
+    "text": "这种现象称为冲突"
+   }
+  },
+  {
+   "id": "zh-nl2",
+   "lang": "zh",
+   "kind": "nl",
+   "words": "源代码变成可执行文件要经过哪些步骤",
+   "evidence": {
+    "path": "docs/zh-compiler.md",
+    "text": "预处理器（preprocessor）→ 编译器"
+   }
+  },
+  {
+   "id": "ko-kw1",
+   "lang": "ko",
+   "kind": "kw",
+   "words": "해시 충돌 체이닝",
+   "evidence": {
+    "path": "docs/ko-hash.md",
+    "text": "해시 충돌을 처리하는 일반적인"
+   }
+  },
+  {
+   "id": "ko-kw2",
+   "lang": "ko",
+   "kind": "kw",
+   "words": "렉서 스캐너 토큰",
+   "evidence": {
+    "path": "docs/ko-compiler.md",
+    "text": "스캐너는 토큰 시퀀스를 구성하고"
+   }
+  },
+  {
+   "id": "ko-nl1",
+   "lang": "ko",
+   "kind": "nl",
+   "words": "해시 함수가 서로 다른 키에 같은 인덱스를 만들면 어떻게 처리하나요",
+   "evidence": {
+    "path": "docs/ko-hash.md",
+    "text": "해시 충돌을 처리하는 일반적인"
+   }
+  },
+  {
+   "id": "ko-nl2",
+   "lang": "ko",
+   "kind": "nl",
+   "words": "스캐너는 문자 시퀀스를 어떻게 토큰으로 바꾸나요",
+   "evidence": {
+    "path": "docs/ko-compiler.md",
+    "text": "스캐너는 토큰 시퀀스를 구성하고"
+   }
+  },
+  {
+   "id": "th-kw1",
+   "lang": "th",
+   "kind": "kw",
+   "words": "การชนกัน ตารางแฮช",
+   "evidence": {
+    "path": "docs/th-hash.md",
+    "text": "การชนกัน (collision) เกิดจาก"
+   }
+  },
+  {
+   "id": "th-kw2",
+   "lang": "th",
+   "kind": "kw",
+   "words": "Separate Chaining รายการ",
+   "evidence": {
+    "path": "docs/th-hash.md",
+    "text": "Separate Chaining คือการใช้รายการ"
+   }
+  },
+  {
+   "id": "th-nl1",
+   "lang": "th",
+   "kind": "nl",
+   "words": "จะเกิดอะไรขึ้นเมื่อสมาชิกสองตัวมีผลของฟังก์ชันแฮชตรงกัน",
+   "evidence": {
+    "path": "docs/th-hash.md",
+    "text": "การชนกัน (collision) เกิดจาก"
+   }
+  },
+  {
+   "id": "th-nl2",
+   "lang": "th",
+   "kind": "nl",
+   "words": "คอมไพเลอร์ที่สมบูรณ์ตัวแรกคืออะไร",
+   "evidence": {
+    "path": "docs/th-compiler.md",
+    "text": "คอมไพเลอร์ที่สมบูรณ์ตัวแรก"
+   }
+  },
+  {
+   "id": "ar-kw1",
+   "lang": "ar",
+   "kind": "kw",
+   "words": "السلسلة التشابكات",
+   "evidence": {
+    "path": "docs/ar-hash.md",
+    "text": "في طريقة السلسلة (chaining)"
+   }
+  },
+  {
+   "id": "ar-kw2",
+   "lang": "ar",
+   "kind": "kw",
+   "words": "الرموز الكود المصدري",
+   "evidence": {
+    "path": "docs/ar-compiler.md",
+    "text": "يُقرَأ الكود المصدري ويُقسَّم إلى مجموعة من الرموز"
+   }
+  },
+  {
+   "id": "ar-nl1",
+   "lang": "ar",
+   "kind": "nl",
+   "words": "ماذا يحدث عندما يكون لمفتاحين نفس قيمة الهاش",
+   "evidence": {
+    "path": "docs/ar-hash.md",
+    "text": "مشكلة من نوع اخر تظهر في الهاش"
+   }
+  },
+  {
+   "id": "ar-nl2",
+   "lang": "ar",
+   "kind": "nl",
+   "words": "كيف يقسم المترجم الكود المصدري إلى رموز",
+   "evidence": {
+    "path": "docs/ar-compiler.md",
+    "text": "يُقرَأ الكود المصدري ويُقسَّم إلى مجموعة من الرموز"
+   }
+  },
+  {
+   "id": "hi-kw1",
+   "lang": "hi",
+   "kind": "kw",
+   "words": "हैश टकराव",
+   "evidence": {
+    "path": "docs/hi-hash.md",
+    "text": "हैश टकराव व्यावहारिक रूप से अपरिहार्य"
+   }
+  },
+  {
+   "id": "hi-kw2",
+   "lang": "hi",
+   "kind": "kw",
+   "words": "FORTRAN कम्पाइलर",
+   "evidence": {
+    "path": "docs/hi-compiler.md",
+    "text": "IBM में FORTRAN भाषा का विकास"
+   }
+  },
+  {
+   "id": "hi-nl1",
+   "lang": "hi",
+   "kind": "nl",
+   "words": "जब दो कुंजियों का हैश एक जैसा हो तो क्या होता है",
+   "evidence": {
+    "path": "docs/hi-hash.md",
+    "text": "हैश टकराव व्यावहारिक रूप से अपरिहार्य"
+   }
+  },
+  {
+   "id": "hi-nl2",
+   "lang": "hi",
+   "kind": "nl",
+   "words": "पहली उच्च स्तरीय प्रोग्रामन भाषा कौन सी थी",
+   "evidence": {
+    "path": "docs/hi-compiler.md",
+    "text": "IBM में FORTRAN भाषा का विकास"
+   }
+  },
+  {
+   "id": "it-kw1",
+   "lang": "it",
+   "kind": "kw",
+   "words": "collisioni concatenazione",
+   "evidence": {
+    "path": "docs/it-hash.md",
+    "text": "Hash con concatenazione (o con lista di trabocco)"
+   }
+  },
+  {
+   "id": "it-kw2",
+   "lang": "it",
+   "kind": "kw",
+   "words": "analisi lessicale token",
+   "evidence": {
+    "path": "docs/it-compiler.md",
+    "text": "Analisi lessicale: attraverso un analizzatore lessicale"
+   }
+  },
+  {
+   "id": "it-nl1",
+   "lang": "it",
+   "kind": "nl",
+   "words": "cosa succede quando chiavi diverse vengono trasformate nello stesso indirizzo",
+   "evidence": {
+    "path": "docs/it-hash.md",
+    "text": "chiavi diverse dovrebbero essere trasformate in indirizzi differenti"
+   }
+  },
+  {
+   "id": "it-nl2",
+   "lang": "it",
+   "kind": "nl",
+   "words": "come divide il compilatore il codice sorgente",
+   "evidence": {
+    "path": "docs/it-compiler.md",
+    "text": "Analisi lessicale: attraverso un analizzatore lessicale"
+   }
+  },
+  {
+   "id": "de-kw1",
+   "lang": "de",
+   "kind": "kw",
+   "words": "Kollision Verkettung",
+   "evidence": {
+    "path": "docs/de-hash.md",
+    "text": "Oft wird die Verkettung durch eine lineare Liste"
+   }
+  },
+  {
+   "id": "de-kw2",
+   "lang": "de",
+   "kind": "kw",
+   "words": "lexikalische Analyse Tokens",
+   "evidence": {
+    "path": "docs/de-compiler.md",
+    "text": "Die lexikalische Analyse zerteilt den eingelesenen Quelltext"
+   }
+  },
+  {
+   "id": "de-nl1",
+   "lang": "de",
+   "kind": "nl",
+   "words": "was passiert wenn zwei unterschiedliche Schlüssel denselben Hashwert haben",
+   "evidence": {
+    "path": "docs/de-hash.md",
+    "text": "zwei unterschiedliche Schlüssel können zum selben Hashwert"
+   }
+  },
+  {
+   "id": "de-nl2",
+   "lang": "de",
+   "kind": "nl",
+   "words": "wie zerlegt der Compiler den Quelltext",
+   "evidence": {
+    "path": "docs/de-compiler.md",
+    "text": "Die lexikalische Analyse zerteilt den eingelesenen Quelltext"
+   }
+  },
+  {
+   "id": "ru-kw1",
+   "lang": "ru",
+   "kind": "kw",
+   "words": "коллизии цепочки",
+   "evidence": {
+    "path": "docs/ru-hash.md",
+    "text": "Разрешение коллизий при помощи цепочек"
+   }
+  },
+  {
+   "id": "ru-kw2",
+   "lang": "ru",
+   "kind": "kw",
+   "words": "лексический анализ лексемы",
+   "evidence": {
+    "path": "docs/ru-compiler.md",
+    "text": "Лексический анализ. На этом этапе"
+   }
+  },
+  {
+   "id": "ru-nl1",
+   "lang": "ru",
+   "kind": "nl",
+   "words": "что происходит когда для различных ключей получается одно хеш-значение",
+   "evidence": {
+    "path": "docs/ru-hash.md",
+    "text": "называется коллизией"
+   }
+  },
+  {
+   "id": "ru-nl2",
+   "lang": "ru",
+   "kind": "nl",
+   "words": "как компилятор преобразует символы исходного файла",
+   "evidence": {
+    "path": "docs/ru-compiler.md",
+    "text": "Лексический анализ. На этом этапе"
+   }
+  },
+  {
+   "id": "es-kw1",
+   "lang": "es",
+   "kind": "kw",
+   "words": "colisiones encadenamiento",
+   "evidence": {
+    "path": "docs/es-hash.md",
+    "text": "las más populares son encadenamiento y direccionamiento abierto"
+   }
+  },
+  {
+   "id": "es-kw2",
+   "lang": "es",
+   "kind": "kw",
+   "words": "analizador front-end árbol de derivación",
+   "evidence": {
+    "path": "docs/es-compiler.md",
+    "text": "Analizador o front-end: es la parte que analiza el código fuente"
+   }
+  },
+  {
+   "id": "es-nl1",
+   "lang": "es",
+   "kind": "nl",
+   "words": "qué pasa si en la posición de la tabla ya había otro elemento",
+   "evidence": {
+    "path": "docs/es-hash.md",
+    "text": "se ha producido una colisión"
+   }
+  },
+  {
+   "id": "es-nl2",
+   "lang": "es",
+   "kind": "nl",
+   "words": "qué hace el analizador con el código fuente",
+   "evidence": {
+    "path": "docs/es-compiler.md",
+    "text": "Analizador o front-end: es la parte que analiza el código fuente"
+   }
+  },
+  {
+   "id": "en-kw1",
+   "lang": "en",
+   "kind": "kw",
+   "words": "hash collisions separate chaining",
+   "evidence": {
+    "path": "docs/en-hash.md",
+    "text": "Hash collisions, where the hash function generates the same"
+   }
+  },
+  {
+   "id": "en-kw2",
+   "lang": "en",
+   "kind": "kw",
+   "words": "lexical analysis phases",
+   "evidence": {
+    "path": "docs/en-compiler.md",
+    "text": "often called phases: preprocessing, lexical analysis"
+   }
+  },
+  {
+   "id": "en-nl1",
+   "lang": "en",
+   "kind": "nl",
+   "words": "what happens when the hash function generates the same index for two keys",
+   "evidence": {
+    "path": "docs/en-hash.md",
+    "text": "Hash collisions, where the hash function generates the same"
+   }
+  },
+  {
+   "id": "en-nl2",
+   "lang": "en",
+   "kind": "nl",
+   "words": "which phases does a compiler perform",
+   "evidence": {
+    "path": "docs/en-compiler.md",
+    "text": "often called phases: preprocessing, lexical analysis"
+   }
+  },
+  {
+   "id": "hard-kw1",
+   "lang": "hard",
+   "kind": "kw",
+   "words": "京都 寺院",
+   "evidence": {
+    "path": "fixtures/kyoto.md",
+    "text": "京都の寺院や庭園"
+   },
+   "not_first": {
+    "path": "fixtures/tokyo.md"
+   },
+   "note": "京都 está dentro de 東京都"
+  },
+  {
+   "id": "hard-kw2",
+   "lang": "hard",
+   "kind": "kw",
+   "words": "京都",
+   "evidence": {
+    "path": "fixtures/kyoto.md",
+    "text": "京都は千年以上"
+   },
+   "not_first": {
+    "path": "fixtures/tokyo.md"
+   },
+   "note": "京都 está dentro de 東京都"
+  },
+  {
+   "id": "hard-kw3",
+   "lang": "hard",
+   "kind": "kw",
+   "words": "認証 失敗",
+   "evidence": {
+    "path": "fixtures/auth.rs",
+    "text": "ユーザー認証が失敗した場合"
+   },
+   "note": "código con comentarios en japonés"
+  },
+  {
+   "id": "hard-nl1",
+   "lang": "hard",
+   "kind": "nl",
+   "words": "認証に失敗したときはどうなる",
+   "evidence": {
+    "path": "fixtures/auth.rs",
+    "text": "ユーザー認証が失敗した場合"
+   },
+   "note": "código con comentarios en japonés"
+  },
+  {
+   "id": "hard-kw4",
+   "lang": "hard",
+   "kind": "kw",
+   "words": "사용자 세션",
+   "evidence": {
+    "path": "fixtures/sesion-ko.md",
+    "text": "사용자가 로그인하면"
+   },
+   "note": "partícula pegada"
+  },
+  {
+   "id": "hard-kw5",
+   "lang": "hard",
+   "kind": "kw",
+   "words": "सेटिंग्स पोर्ट",
+   "evidence": {
+    "path": "fixtures/settings-hi.md",
+    "text": "सेटिंग्स फ़ाइल में पोर्ट"
+   },
+   "note": "virama"
+  },
+  {
+   "id": "hard-kw6",
+   "lang": "hard",
+   "kind": "kw",
+   "words": "データベース 接続",
+   "evidence": {
+    "path": "fixtures/notas-mixtas.md",
+    "text": "データベースへの接続が切れた"
+   },
+   "note": "documento mixto"
+  }
+ ],
+ "pages": [
+  {
+   "id": "ja-page",
+   "lang": "ja",
+   "file": "pages/ja-hash.html",
+   "url": "https://ja.wikipedia.org/",
+   "question": "ハッシュの衝突はどう処理する？",
+   "facts": [
+    "連鎖法",
+    "開番地法"
+   ]
+  },
+  {
+   "id": "zh-page",
+   "lang": "zh",
+   "file": "pages/zh-hash.html",
+   "url": "https://zh.wikipedia.org/",
+   "question": "如何处理散列冲突？",
+   "facts": [
+    "开放定址法",
+    "链表"
+   ]
+  },
+  {
+   "id": "ko-page",
+   "lang": "ko",
+   "file": "pages/ko-hash.html",
+   "url": "https://ko.wikipedia.org/",
+   "question": "해시 충돌은 어떻게 처리하나요?",
+   "facts": [
+    "체이닝",
+    "개방 주소"
+   ]
+  },
+  {
+   "id": "th-page",
+   "lang": "th",
+   "file": "pages/th-hash.html",
+   "url": "https://th.wikipedia.org/",
+   "question": "การชนกันในตารางแฮชแก้อย่างไร",
+   "facts": [
+    "Separate Chaining",
+    "Open Addressing"
+   ]
+  },
+  {
+   "id": "ar-page",
+   "lang": "ar",
+   "file": "pages/ar-hash.html",
+   "url": "https://ar.wikipedia.org/",
+   "question": "كيف يتم حل التصادم في جدول التلبيد؟",
+   "facts": [
+    "السلسلة"
+   ]
+  },
+  {
+   "id": "hi-page",
+   "lang": "hi",
+   "file": "pages/hi-hash.html",
+   "url": "https://hi.wikipedia.org/",
+   "question": "हैश टकराव को कैसे सुलझाया जाता है?",
+   "facts": [
+    "चाइनिंग"
+   ]
+  },
+  {
+   "id": "it-page",
+   "lang": "it",
+   "file": "pages/it-hash.html",
+   "url": "https://it.wikipedia.org/",
+   "question": "come si gestiscono le collisioni?",
+   "facts": [
+    "concatenazione",
+    "indirizzamento aperto"
+   ]
+  },
+  {
+   "id": "de-page",
+   "lang": "de",
+   "file": "pages/de-hash.html",
+   "url": "https://de.wikipedia.org/",
+   "question": "wie werden Kollisionen aufgelöst?",
+   "facts": [
+    "Verkettung",
+    "offene"
+   ]
+  },
+  {
+   "id": "ru-page",
+   "lang": "ru",
+   "file": "pages/ru-hash.html",
+   "url": "https://ru.wikipedia.org/",
+   "question": "как разрешаются коллизии?",
+   "facts": [
+    "цепоч",
+    "открыт"
+   ]
+  },
+  {
+   "id": "es-page",
+   "lang": "es",
+   "file": "pages/es-hash.html",
+   "url": "https://es.wikipedia.org/",
+   "question": "¿cómo se resuelven las colisiones?",
+   "facts": [
+    "encadenamiento",
+    "direccionamiento abierto"
+   ]
+  },
+  {
+   "id": "en-page",
+   "lang": "en",
+   "file": "pages/en-hash.html",
+   "url": "https://en.wikipedia.org/",
+   "question": "how are hash collisions resolved?",
+   "facts": [
+    "separate chaining",
+    "open addressing"
+   ]
+  }
+ ]
+}
