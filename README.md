@@ -4,19 +4,32 @@ English | [Español](README.ES.md)
 
 🦄 **Less tokens. More context. A little magic.**
 
-**Unicorn** (Unified Navigation, Indexing, Context Optimization & Retrieval Network) is a command-line tool written in Rust. It helps AI coding agents make the most of their token budget: the agent keeps using the tools it already knows (`rg`, `grep`, `find`, `cat`, `sed`, `Select-String`, `curl`…) with `unicorn` in front, and gets the results **ranked by relevance**, with the code around the best ones and a fixed limit on how much text comes back.
+**Unicorn** (Unified Navigation, Indexing, Context Optimization & Retrieval Network) is a **search, context, and memory engine for AI agents**. It gives the agent what matters from three places, **your code**, **the web** and **what was already discussed**, within a token budget, so it spends fewer tokens and fewer turns finding it.
 
-Unicorn works with any agent model and runs no LLM of its own: it ranks, removes noise and summarizes (extractively) what the agent looks for, in the project and on the web. Local search works offline and requires no cloud services; smart web APIs are optional and only used if you add their keys.
+Agents explore a project with familiar tools such as `rg`, `find`, and `cat`. Unicorn ranks the results and returns the code and definitions that help explain them, within a token budget. On the web, it finds sources and selects the passages that answer the question.
+
+Unicorn keeps two local memories for each project. **File memory** learns which files change together or are used together and suggests other files to check. Optional **session memory** turns Claude Code and Codex conversations into notes by topic. With `unicorn recall "topic"`, an agent can pick up decisions, proposals, and open items when it resumes work.
 
 - **The usual tools, ranked:** Unicorn runs the real tool with your arguments (no shell), then ranks its output with BM25F, symbols (tree-sitter for Rust, C# and Dart), a definition bonus and term proximity. If the tool is not installed, a built-in engine answers the same way.
-- **Stages within a budget:** `-- high relevance` with the best hits and their code (~800 tokens), `-- low relevance` with the rest in the tool's own format (~1 100 tokens in total), `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls.
+- **Stages within a budget:** `-- high relevance` with the best hits and their code (~800 tokens), `-- low relevance` with the rest in the tool's own format (~1 100 tokens in total), `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls. When file memory finds a relevant relationship, `-- often used with:` suggests other files to check.
 - **`--words` and `--weight`:** the only additions. They say what you are looking for, so Unicorn can rank; with `--words` alone Unicorn builds the search itself.
 - **Web:** `unicorn web "question"` runs its own search engine (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, plus Brave Search or Perplexity Search with a key) and, if you set one up, asks a smart API (Brave Answers, Gemini, Perplexity, OpenAI or Grok) at the same time: you get a short answer with sources and the best pages. `unicorn web URL`, `unicorn curl` and `Invoke-WebRequest` return only the parts of a page that answer; downloads and sends run the real tool as-is.
-- **Local semantic engine** (CPU, always on): two static **Blink** models, one for code (`blink-code-16M`) and a multilingual one for prose, docs and the web (`blink-multilingual-64M`, 100+ languages: a question in Spanish finds a paragraph in English). Only the best lexical candidates are embedded, the vectors are cached, and the step stops after 15 s. A small background process (`unicorn engine`, the same binary) keeps the models loaded for 2 minutes after the last query, so repeated queries skip the load (~0.85 s → ~0.1 s); `engine_idle_minutes` in `~/.unicorn/config.toml` changes it (0–10, 0 = off).
-- **Agent integration:** every client (14 in total) gets a short skill, and those that allow it also get a **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… go through Unicorn on their own, the agent's own web search (WebSearch, WebFetch) is sent to `unicorn web`, and each session starts with the short usage guide.
-- **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, and `.env*` files, keys and certificates never appear in results.
+- **Agent integration:** every client (14 in total) gets a short skill, and those that allow it also get a **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… go through Unicorn on their own, the agent's own web search (WebSearch, WebFetch) is sent to `unicorn web`, and each session starts with the short usage guide (plus, with session memory on, the project's open topics).
+- **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, `.env*` files, keys and certificates never appear in results, and session memory masks secrets (API keys, tokens, `Bearer …`, passwords, private keys) before the local model reads a conversation. Unicorn only goes online when the agent runs `unicorn web`, `curl`, `wget` or `Invoke-WebRequest`; local search and both memories never leave your machine.
 
-> **Experimental (v0.5.1).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.5.2).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+
+## How Unicorn uses models
+
+- **No LLM:** search, ranking, page reduction and file memory use lexical ranking (BM25F, tree-sitter, TextRank) and two static embedding models.
+- **Local LLM:** only session memory, in the background and opt-in.
+- **Third-party LLMs:** only the optional smart web APIs, with your keys.
+
+Local search works offline. Lexical ranking selects candidates and two Blink embedding models refine their order by meaning. `blink-code-16M` handles code and `blink-multilingual-64M` handles text in over 100 languages. Unicorn caches the vectors. By default, the semantic step has a 15-second limit and `unicorn engine` keeps the models in memory for 2 minutes after the last query. The `engine_idle_minutes` setting in `~/.unicorn/config.toml` controls that interval (0–10, 0 disables the daemon).
+
+File memory uses Git and usage records to relate paths. When conversations are ready to process, session memory runs **Gemma 4 E4B** (`Q5_K_M`) locally with **`llama-server`** (~5.1 GB model, downloaded and calibrated by the Manager when you turn it on). Gemma writes the notes in the background. Unicorn groups them using Blink and tags. `recall` searches the saved notes without running the LLM.
+
+The web reader selects passages from each source and preserves their wording and order. If you configure an answer API, `unicorn web` also sends it the web query and displays its answer with sources.
 
 ## Install
 
@@ -33,11 +46,12 @@ The Manager writes:
 - `~/.unicorn/bin/unicorn`, added to the user PATH, and a copy of the Manager next to it (`unicorn-manager`);
 - `~/.unicorn/unicorn.toml` with the language;
 - the two Blink models (~318 MB) in `~/.unicorn/models/`, downloaded from a pinned Hugging Face revision and verified with sha256;
+- with session memory on, `llama-server` in `~/.unicorn/llama/` (or one you already have), the Gemma model in `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` in `unicorn.toml` and a scheduled task (Task Scheduler, systemd user timer or LaunchAgent) that processes conversations every 15 minutes by default;
 - each API key in the system secure store (Credential Manager, Keychain, Secret Service), never in a file;
 - for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries and keeps a `.bak-unicorn` backup. Codex asks once to approve the hook with `/hooks`;
 - optionally, a shortcut: Start menu (Windows), `~/.local/share/applications` (Linux) or `~/Applications` (macOS).
 
-Opening it again (the copy in `~/.unicorn/bin` or the shortcut) shows the manager: overview, agents, API services, statistics (from `~/.unicorn/stats.json`), models, settings (language, PATH, shortcut, reapply, diagnostics) and uninstall. Memories and updates are shown greyed out: they are not available yet.
+Use the Manager to configure agents, API services, models, and settings, view statistics, run diagnostics, or uninstall Unicorn. Under **Memories → File relations**, you can explore relationships or exclude projects. Under **Memories → Sessions**, you can enable session memory, calibrate the local model, schedule processing, and browse notes by project and topic. [Manager guide (Spanish)](.litespec/docs/instalador.md)
 
 ## Usage
 
@@ -47,10 +61,11 @@ unicorn <command the agent already knows> ... [--words "..."] [--weight "..."]
 
 | Group | Commands |
 |---|---|
-| Search | `unicorn rg ...` · `unicorn grep ...` · PowerShell `unicorn Select-String ...` |
-| Files | `unicorn find ...` · `unicorn ls ...` · PowerShell `unicorn Get-ChildItem ...` |
+| Search | `unicorn rg ...` · `unicorn grep ...` · `unicorn git grep ...` · PowerShell `unicorn Select-String ...` · `unicorn findstr ...` |
+| Files | `unicorn find ...` · `unicorn fd ...` · `unicorn ls ...` · `unicorn tree ...` · PowerShell `unicorn Get-ChildItem ...` |
 | Read | `unicorn cat ...` · `head` · `tail` · `sed ...` · PowerShell `unicorn Get-Content ...`; also `FILE:A-B` (a range) and `FILE#name` (a whole definition by name) |
-| Web | `unicorn web "question"` · `unicorn web URL ["question"]` · `unicorn curl ...` · `unicorn Invoke-WebRequest ...` (`iwr`) |
+| Web | `unicorn web "question"` · `unicorn web URL ["question"]` · `unicorn curl ...` · `unicorn wget ...` · `unicorn Invoke-WebRequest ...` (`iwr`) |
+| Session memory | `unicorn recall "topic"` (this project) · `--project PATH` · `--all` (every project) · `--history` (also superseded lines). [CLI reference (Spanish)](.litespec/docs/cli.md) |
 
 ```
 unicorn rg -n -i "k1|bm25" crates/ --words "bm25 k1 b parameters"   # the tool finds the lines, the words rank them
@@ -61,6 +76,7 @@ unicorn cat src/layer.rs --words "opacity"                         # only the pa
 unicorn cat src/layer.rs#set_opacity                               # one definition by name
 unicorn web "serde rename field on derive"                         # an answer with sources (if an API is set up) and the best pages
 unicorn web https://docs.rs/serde "derive rename field"            # only the parts of the page that answer
+unicorn recall "search ranking"                                    # project decisions and open items on this topic
 unicorn admin index                                                # optional index (admin status, admin eval)
 unicorn stats                                                      # local usage stats, all projects (or one: unicorn stats PATH)
 ```
@@ -86,8 +102,8 @@ Sample output:
 - **Code before docs:** when the pattern is a regex or an identifier, code files go first. With plain words nothing changes.
 - **Stages:** a short message opens each one. `-- high relevance (K of N matches in F files):` with `[n] path:a-b symbol` and its lines (`N:` match, `N-` context); `-- low relevance:` with `path:line:text`; then `-- omitted N files with no relation to --words` (from 2; a single unrelated file goes last instead) and `-- N more matches in F files (narrow with -g, a path or --words)`. Counts (`-c`) open with the summed total. No pipes or redirections: the headers already give the totals.
 - **Relation and omission:** a file relates if it shares a `--words` word, a synonym or its root (`decoding` = `decode`), a `--weight` zone or word, or a high semantic similarity. Files that relate go first; with 2 or more that do not, those are omitted and counted. If nothing relates, nothing is omitted.
-- **Strikes:** after 2 empty or 3 weak results in a row, the output ends with `STOP: no useful results in N searches; answer with what you have or change the approach`; a weak search also gets `TRY:` with real names from the results. The count lives in a temporary file and resets after a good result or 10 minutes without calls; it is the only thing Unicorn remembers between calls.
-- **Nothing is blocked:** Unicorn is a search tool and does not handle permissions; the agent asks the user when it should. What is not a read (`sed -i`, `find -delete/-exec`, `rg --pre`, `curl -d/--json`) runs the real tool as-is and comes back unranked under `-- <tool> ran as-is:`. Only `tail -f` is refused, because it never ends.
+- **Strikes:** after 2 empty or 3 weak results in a row, the output ends with `STOP: no useful results in N searches; answer with what you have or change the approach`; a weak search also gets `TRY:` with real names from the results. The count lives in a temporary file and resets after a good result or 10 minutes without calls.
+- **Nothing is blocked:** Unicorn does not handle permissions; the agent's own permission rules apply. What is not a read (`sed -i`, `find -delete/-exec`, `rg --pre`, `curl -d/--json`) runs the real tool as-is and comes back unranked under `-- <tool> ran as-is:`. Only `tail -f` is refused, because it never ends.
 - **Linux, macOS and Windows:** Unicorn only adds flags that GNU and BSD tools share (`grep --null`, not `-Z`).
 
 ### Web
@@ -103,7 +119,7 @@ Sample output:
 
 ### Configuration
 
-`~/.unicorn/unicorn.toml`, with `.unicorn/unicorn.toml` per project taking priority, field by field. Everything is optional:
+`~/.unicorn/unicorn.toml` holds the user settings. `.unicorn/unicorn.toml` provides per-project overrides. `[sessions]` belongs exclusively in the user file. All fields are optional.
 
 ```toml
 [output]
@@ -131,6 +147,16 @@ answer_suggestions = 4
 answer_content_tokens = 300
 [web.models]
 openai = "gpt-6.2-astra" # model of each smart API (default: a fast one with web search)
+[memory]
+relations_mb = 300       # file memory cap (300–1024)
+[sessions]               # session memory, user file only (written by the Manager)
+enabled = true
+server = "/path/to/llama-server"
+model = "/path/to/gemma-4-E4B-it-Q5_K_M.gguf"
+args = "-ngl 99 -ub 256 -fa off"   # flags chosen by calibration
+budget_mb = 500          # sessions.db cap (300–3072)
+max_blocks = 20          # per run
+max_minutes = 30
 [ui]
 language = "en"          # language of `unicorn stats` (written by the Manager; default: the OS language); the AI always reads English
 ```
@@ -143,12 +169,12 @@ Keys live in the system secure store (Credential Manager, Keychain, Secret Servi
 
 ```json
 {"hooks": {
-  "PreToolUse": [{"matcher": "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch", "hooks": [{"type": "command", "command": "unicorn hook pre-tool --agent claude"}]}],
+  "PreToolUse": [{"matcher": "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": "unicorn hook pre-tool --agent claude"}]}],
   "SessionStart": [{"hooks": [{"type": "command", "command": "unicorn hook session-start --agent claude"}]}]
 }}
 ```
 
-`--agent` is `claude`, `codex`, `qwen`, `qoder`, `devin` or `gemini`. Only a simple read is rewritten (no pipes, `&&` or redirections, no writes); the hook never blocks a command, and in Claude Code your permission rules still apply. In Claude Code, `Grep` and `Glob` are refused with the `unicorn rg` command that replaces them, and `WebSearch`/`WebFetch` with the matching `unicorn web` command (in Gemini CLI, `google_web_search` and `web_fetch`).
+`--agent` is `claude`, `codex`, `qwen`, `qoder`, `devin` or `gemini`. Only a simple read is rewritten (no writes; besides `cd DIR &&`, a trailing `2>/dev/null` and one `| head`, no pipes, `&&` or redirections); the hook never blocks a command, and in Claude Code your permission rules still apply. In Claude Code, `Grep` and `Glob` are refused with the `unicorn rg` command that replaces them, and `WebSearch`/`WebFetch` with the matching `unicorn web` command (in Gemini CLI, `google_web_search` and `web_fetch`). `Edit`, `Write`, `MultiEdit` and `NotebookEdit` pass unchanged: the hook only notes the edited files for file memory.
 
 **Skill by hand:** copy `skills/unicorn/SKILL.md` to `.claude/skills/unicorn/`, or to your client's skills folder.
 
@@ -170,7 +196,7 @@ cd installer/frontend && npm ci && npm run build   # the Manager embeds frontend
 cd installer && go test ./... && go vet ./...
 
 # Unicorn Manager for this system (unicorn + skill embedded)
-pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir target]
+pwsh -File installer/scripts/build.ps1 [-Version vX.Y.Z] [-Package] [-TargetDir target]
 ```
 
 `build.ps1` writes `installer/dist/unicorn-manager[.exe]` (Wails 3; on Linux it needs `libgtk-4-dev` and `libwebkitgtk-6.0-dev`). With `-Package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`. `installer/payload/` and `installer/dist/` are not versioned.
@@ -181,8 +207,8 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir 
 - **Releasing:** bump the version in `Cargo.toml`, commit, then tag and push:
 
   ```
-  git tag v0.3.1
-  git push origin v0.3.1
+  git tag vX.Y.Z
+  git push origin vX.Y.Z
   ```
 - **CI** (`.github/workflows/release.yml`):
   - **Every push and PR:** `cargo fmt`, `clippy -D warnings`, `cargo test`, `go vet` and `go test`, on Windows, Linux and macOS.
@@ -192,8 +218,8 @@ pwsh -File installer/scripts/build.ps1 [-Version v0.3.1] [-Package] [-TargetDir 
 
 | Path | Contents |
 |---|---|
-| `crates/unicorn-core` | Library: running the tools (`run/`), ranking, index, Blink and its daemon, page reduction (`distill/`), web search and smart APIs |
-| `crates/unicorn-cli` | `unicorn` binary (CLI, `stats`, `admin` and `hook`) |
+| `crates/unicorn-core` | Library: running the tools (`run/`), ranking, index, Blink and its daemon, page reduction (`distill/`), web search and smart APIs, file memory and session memory |
+| `crates/unicorn-cli` | `unicorn` binary (CLI, `recall`, `stats`, `admin` and `hook`) |
 | `installer/` | Unicorn Manager: Go + Wails 3, Svelte frontend in `installer/frontend/` |
 | `skills/unicorn/SKILL.md` | Agent skill; the same text is the guide the hook gives at session start |
 | `bench/` | Portable agent benchmark kit ([README](bench/README.md)) |

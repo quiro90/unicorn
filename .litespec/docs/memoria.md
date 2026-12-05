@@ -1,10 +1,15 @@
 # Memorias
 
-Dos memorias locales en `~/.unicorn/memory/`: la **de archivos** (siempre activa, sin LLM) y la **de sesiones** (opcional, con un LLM local en segundo plano).
+Unicorn guarda las dos memorias por proyecto en `~/.unicorn/memory/`.
+
+| Memoria | Qué aprende | Cuándo se actualiza | Cómo la usa el agente |
+|---|---|---|---|
+| Archivos (siempre activa) | Qué archivos se usan o cambian juntos y cuáles se abren tras una búsqueda | Al integrar eventos de uso y al explorar historiales y commits, sin LLM | Una búsqueda puede sugerir rutas en `-- often used with:`. |
+| Sesiones (opcional) | Decisiones, propuestas, tareas y pendientes de conversaciones de Claude Code y Codex | Una tarea en segundo plano procesa bloques de conversación y guarda notas por tema | `unicorn recall "tema"` recupera notas. Al iniciar una sesión, el hook puede señalar temas pendientes. |
 
 # Memoria de archivos
 
-Unicorn recuerda qué archivos **se usan juntos** y en qué archivo **terminan las búsquedas**. Cuando una búsqueda tiene que ver, agrega una línea al pie: `-- often used with: a.rs, b.ts`. Siempre activa: no se apaga, se vacía. No usa LLM ni guarda texto de conversaciones, solo rutas relativas, pesos, contadores y huellas de palabras (hashes, como `stats.json`). La memoria de sesiones va [más abajo](#memoria-de-sesiones).
+Siempre activa: no se apaga, se vacía (o se excluye un proyecto) desde el Manager. No usa LLM ni guarda texto de conversaciones: solo rutas relativas, pesos, contadores y huellas de palabras (hashes, como `stats.json`).
 
 ## Dónde y qué
 
@@ -32,7 +37,7 @@ Proceso aparte, uno a la vez, con prioridad baja (lo lanza el Manager desprendid
 
 - **Eventos:** después de responder, el CLI anota los archivos que mostró una búsqueda (con su huella y lo sugerido) y los que leyó una lectura (`cat`, `head`, `sed -n`…). El hook de Claude Code anota `Edit`, `Write`, `MultiEdit` y `NotebookEdit` sin cambiar nada; `Read` no, porque el proceso del hook cuesta ~85 ms por llamada en Windows (las lecturas se aprenden de la exploración y de `unicorn cat`). Nunca se abre la base.
 - **Integración** (`events.rs`): la hace el daemon `unicorn engine` al cerrarse por inactividad (si no hay exploración) y la exploración al empezar. Renombra el registro antes de leerlo y lo borra después de guardar. Eventos del mismo proyecto a menos de 10 minutos son un período: los archivos abiertos o editados se relacionan; una búsqueda termina en lo que mostró y después se abrió (o en lo primero que se abrió); una sugerencia no seguida suma `ignored`.
-- **Línea** (`suggest.rs`, solo búsquedas `rg`/`grep`/`Select-String` con resultado bueno, después de `-- related:`): candidatos de búsquedas parecidas (usadas 2 veces o más) y vecinos de los 3 primeros archivos mostrados (vistos en 2 commits o turnos y puntaje ≥ 1). Se descartan los que no existen, ya están en la salida o en `-- related:`, o se sugirieron en el proyecto en los últimos 10 minutos (`tmp/memory-shown.json`). **Verificación:** el candidato tiene que compartir `--words`/`--weight` (o, sin ellas, una palabra del patrón de 3 letras o más) en su ruta o en sus primeros 4 KB (primero la ruta); se comprueban como mucho 6. Hasta 3 archivos. La base se abre **solo lectura** (una conexión de escritura creaba y borraba el WAL en cada consulta) con espera de 20 ms; en WAL la lectura no espera a quien escribe. Si algo falla, no hay línea.
+- **Línea** (`suggest.rs`, solo búsquedas `rg`/`grep`/`Select-String` con resultado bueno, después de `-- related:`): candidatos de búsquedas parecidas (usadas 2 veces o más) y vecinos de los 3 primeros archivos mostrados (vistos en 2 commits o turnos y puntaje ≥ 1). Se descartan los que no existen, ya están en la salida o en `-- related:`, o se sugirieron en el proyecto en los últimos 10 minutos (`tmp/memory-shown.json`). **Verificación:** el candidato tiene que compartir `--words`/`--weight` (o, sin ellas, una palabra del patrón de 3 letras o más) en su ruta o en sus primeros 4 KB (primero la ruta); se comprueban como mucho 6. Hasta 3 archivos. La base se abre **solo lectura** (una conexión de escritura crea y borra el WAL en cada consulta) con espera de 20 ms; en WAL la lectura no espera a quien escribe. Si algo falla, no hay línea.
 
 ## Manager
 
@@ -44,28 +49,28 @@ El Manager no abre la base: usa `unicorn memory status|list|forget|exclude` (JSO
 
 # Memoria de sesiones
 
-Opcional (`[sessions] enabled`, la activa el Manager). Un LLM local, **Gemma 4 E4B Q5_K_M** con `llama-server` (llama.cpp), lee en segundo plano los historiales de Claude Code y Codex y escribe lo que se decidió, propuso, hizo, descartó o quedó pendiente, en Markdown por tema. En caliente no hay LLM: `unicorn recall "tema"` lee lo guardado. Diseño y mediciones en el [spec](../specs/2612041421-unicorn-memoria-sesiones/spec.md) (paso 00).
+El Manager activa `[sessions] enabled` en la configuración del usuario. **Gemma 4 E4B** (`Q5_K_M`) se ejecuta localmente con `llama-server` (llama.cpp) y redacta notas en Markdown a partir de bloques de conversación. Unicorn agrupa las notas por tema con Blink y etiquetas, y guarda su fecha y sesión de origen. `unicorn recall "tema"` busca en esa base sin ejecutar Gemma. Todo queda en el equipo: `llama-server` escucha solo en 127.0.0.1, en un puerto libre.
 
 ## Corrida (`unicorn memory sessions`, la lanza la tarea programada)
 
 `sessions/run.rs`: una a la vez (`sessions.lock` con PID). Sale enseguida si está apagada, si faltan `server` o `model` (`disabled`), con batería < 30 % o RAM libre < modelo + 1 GB (`skipped`), o si no hay nada listo (`idle`, < 1 s).
 
-1. **Explorar** (`history.rs read_lines`, `transcript.rs`): por historial, tamaño, fecha y hash del comienzo; se lee desde el offset guardado. Los mensajes ya vistos (hash de rol, fecha y texto) se saltean: los historiales se releen al reanudar. Se quitan herramientas, razonamiento y bloques `<system-reminder>` y similares.
+1. **Explorar** (`history.rs read_lines`, `transcript.rs`): por historial, tamaño, fecha y hash del comienzo; se lee desde el offset guardado. Los mensajes ya vistos (hash de rol, fecha y texto) se saltean: los historiales se releen al reanudar. Se quitan herramientas, razonamiento y bloques `<system-reminder>` y similares. **Secretos** (`redact.rs`): antes de armar bloques, cada mensaje nuevo pasa por `redact`, que reemplaza por `[secret]` claves privadas, prefijos de claves conocidas (`sk-`, `ghp_`, `github_pat_`, `glpat-`, `xox?-`, `AKIA`, `AIza`, `hf_`), `Bearer …` y asignaciones a algo llamado `key`, `token`, `secret` o `password`. Prefiere tapar de más: ni el modelo ni la base ven el secreto.
 2. **Bloques** (`block.rs`): hasta 6.000 palabras. Un bloque está listo si la sesión lleva 10 min quieta, si junta 6.000 palabras (solo bloques completos) o si lo pendiente tiene más de 4 h.
 3. **Lote:** hasta 20 bloques o 30 min, del historial más reciente al más viejo y en orden dentro de cada uno. `llama-server` se levanta una vez por corrida con prioridad baja (`server.rs`: `BELOW_NORMAL` en Windows, `nice` en Unix), `-c 16384`, `-np 1` y los `args` calibrados.
-4. **Extraer** (`pipeline.rs`, `extract.rs`): las respuestas largas de la IA (> 300 palabras) se acortan con `distill` (el mismo extractor que la web): comienzo y cierre enteros y, del medio, lo relevante al mensaje del usuario. El texto del usuario no se toca. El modelo responde `# tema`, `- idea` (una línea por idea, con su estado) y `Tags:`, o `nothing`. Los fragmentos entre backticks se comprueban contra la entrada: los que no aparecen quedan marcados `unverified`. Un reintento si el pedido falla; dos bloques fallidos seguidos cortan la corrida.
+4. **Extraer** (`pipeline.rs`, `extract.rs`): las respuestas largas de la IA (> 300 palabras) se acortan con `distill` (el mismo extractor que la web): comienzo y cierre enteros y, del medio, lo relevante al mensaje del usuario. El texto del usuario no se acorta. El modelo responde `# tema`, `- idea` (una línea por idea, con su estado) y `Tags:`, o `nothing`. Los fragmentos entre backticks se comprueban contra la entrada: los que no aparecen quedan marcados `unverified`. Un reintento si el pedido falla; dos bloques fallidos seguidos cortan la corrida.
 5. **Guardar** (`topics.rs`, una transacción por bloque): la nota se une al tema del proyecto con puntaje 0,7·coseno Blink + 0,3·tags compartidos ≥ 0,5; si no, tema nuevo. Una línea nueva reemplaza a una vieja del mismo tema con coseno ≥ 0,85 (la vieja queda marcada `replaced`). Se avanza el offset solo con el bloque guardado.
 
 ## Base (`memory/sessions.db`, `store.rs`)
 
 SQLite como la de archivos. Tablas `projects`, `sources` (offset y hash por historial), `seen` (hashes de mensajes), `topics` (título, tags, vector), `notes` (agente, sesión, fecha, fragmentos sin respaldo), `lines` (texto, vector, `replaced`), `events` (interés) y `state` (reloj del proyecto, última corrida, pendientes). `sessions-events.jsonl`: los temas que mostró `recall`, que la corrida integra como `retrieved` o `used`.
 
-**Interés** por tema: trabajado 3, ampliado 2, usado 1,5, mostrado 0,3 (tope 1), uno por tipo y sesión, con vida media de 200 bloques del reloj del proyecto. Piso 1 si una línea vigente dice decidido o pendiente. **Tope** `[sessions] budget_mb` (500, entre 300 y 3072): al pasar el 90 % se borran primero las líneas reemplazadas y después los temas de menor interés (los sin piso primero) hasta el 75 %.
+**Interés** por tema: trabajado 3, ampliado 2, usado 1,5, mostrado 0,3 (tope 1), uno por tipo y sesión, con vida media de 200 bloques del reloj del proyecto. Piso 1 si una línea vigente dice decidido o pendiente (`topics::mentions`: alguna palabra empieza con una marca como `decid`, `pendient` o `falt`; por palabra, no por subcadena, para que «búsqueda» no cuente como «queda»). **Tope** `[sessions] budget_mb` (500, entre 300 y 3072): al pasar el 90 % se borran primero las líneas reemplazadas y después los temas de menor interés (los sin piso primero) hasta el 75 %.
 
 ## En caliente
 
 - `unicorn recall "tema" [--project R | --all] [--history]` (`recall.rs`): hasta 3 temas con puntaje ≥ 0,35 (léxico ≥ 0,5 sin Blink), tope 600 tokens; cada línea con fecha y marcas `(replaced)` y `(unverified)`. Es una pista: el agente verifica en el código.
-- **Línea de inicio** (hook, `SessionStart`): si está activada y el proyecto tiene temas con algo decidido o pendiente, `-- session memory: open items in "X"; run unicorn recall "<topic>"`.
+- **Línea de inicio** (hook, `SessionStart`): si está activada y alguno de los 50 temas más recientes del proyecto tiene algo **pendiente** (no basta lo decidido), hasta 3 títulos: `-- session memory: open items in "X"; run unicorn recall "<topic>"`.
 
 ## Manager y medición
 
@@ -73,5 +78,4 @@ El Manager usa `unicorn memory sessions-status|sessions-list|sessions-topic|sess
 
 ## Sin verificar
 
-- La corrida completa con la tarea programada en Linux y macOS, y una semana de uso real (paso 07 del spec).
-- MLX con `mlx-lm` en macOS: no está; macOS usa la build Metal de llama.cpp.
+- La ejecución completa de la tarea programada en Linux y macOS, la evaluación con el código final y una semana de uso real. [Plan de medición](../specs/2612041421-unicorn-memoria-sesiones/07-medicion-docs.md)

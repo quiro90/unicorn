@@ -4,7 +4,7 @@
 
 ## Flujo
 
-1. `main.rs` atiende `hook` sin clap (siempre sale con 0); manda a clap `stats`, `admin`, `memory` (oculto, para el Manager), `engine` (oculto), `--help` y `--version`; todo lo demás va a `unicorn_core::run::execute_measured`.
+1. `main.rs` atiende `hook` sin clap (siempre sale con 0); manda a clap `stats`, `recall`, `admin`, `memory` (oculto, para el Manager), `engine` (oculto), `--help` y `--version`; todo lo demás va a `unicorn_core::run::execute_measured`.
 2. `Tool::recognize` (lista blanca) reconoce la herramienta; se quitan `--words` y `--weight`.
 3. Se ejecuta la herramienta real sin shell (`run/exec.rs`, `run/real.rs`) o, si no está, el respaldo interno; lo que no es lectura pasa tal cual.
 4. `run/analyze.rs` ordena la salida con el motor ([busqueda.md](busqueda.md), [semantica.md](semantica.md)).
@@ -18,7 +18,7 @@
 - `fd`, `tree`, `git grep` y `findstr` no tienen respaldo interno: sin el programa, `-- error: … is not installed`. Escrituras que corren tal cual (`is_direct`): `fd -x/-X`, `tree -o`, `git grep -O`.
 - **Lectura:** `cat`, `head`, `tail`, `sed`, `Get-Content` (`gc`, `type`); atajos `ARCHIVO:A-B` y `ARCHIVO#nombre` (definición por nombre, ruta `symbol` del motor).
 - **Web:** `web "pregunta"`, `web URL ["pregunta"]` y `curl`/`wget`/`Invoke-WebRequest` (`iwr`) con captura propia. Unicorn decide consulta o URL; la IA no elige fuentes ni API ([fuentes.md](fuentes.md)).
-- **Memoria de sesiones:** `unicorn recall "tema" [--project R | --all] [--history]` ([memoria.md](memoria.md#memoria-de-sesiones)); `memory sessions*` es para la tarea programada y el Manager.
+- **Memoria de sesiones.** `unicorn recall "tema" [--project R | --all] [--history]` busca notas guardadas sin ejecutar el LLM. La tarea programada y el Manager usan los subcomandos `memory sessions*`. [Memoria de sesiones](memoria.md#memoria-de-sesiones)
 - **Mantenimiento:** `unicorn admin index|status|eval|stats|similar|page|memory-eval|sessions-eval` (`--index-dir` oculto, o `UNICORN_INDEX_DIR`). `sessions-eval` mide la [memoria de sesiones](memoria.md#memoria-de-sesiones) con sesiones reales. `eval` acepta `--mode` (`text` es la línea de base sin motor), `--no-index`, `--stem`, `--no-synonyms`, `--prf`, `--no-proximity`. `similar` y `page` sirven para calibrar. `unicorn engine [--stop]` es el daemon de embeddings; `admin status` muestra su línea `ENGINE:`.
 - **Estadísticas:** `unicorn stats [RUTA] [--all]`: sin ruta, todos los proyectos. No borra (eso es `admin stats --reset`).
 - **Documentación de uso:** un solo texto, `skills/unicorn/SKILL.md`. Rust lo incluye (`run::guide()`, sin el frontmatter) como guía de `session-start`; el Manager lo instala como skill en todos los clientes. Su `description` es una orden (usarlo siempre en vez de rg, grep, curl, WebSearch y WebFetch); la sección Web no nombra fuentes ni API. Test: `run::tests::every_command_in_the_skill_is_whitelisted` (cada comando nombrado está en la lista blanca y viceversa; cuerpo < 450 tokens).
@@ -31,7 +31,7 @@
 
 - Proceso directo sin shell, `stdin` nulo, tope de líneas (`[run] max_lines`, 5000) y de tiempo (`timeout_secs`, 20).
 - Solo se agregan flags que existen en GNU y BSD: `rg -n --no-heading --with-filename --null`, `grep -H -n --null` (no `-Z`: en macOS es descomprimir). Los flags de la IA pasan tal cual; una diferencia de BSD le llega como error de la herramienta.
-- **Windows:** se saltea `System32` al buscar el programa (su `find` no es el de Unix), salvo para `curl` (`exec::locate_any`: el `curl.exe` real de Windows vive ahí) y se pasa `MSYS=noglob`/`CYGWIN=noglob` (Git para Windows expandía `l*`). PowerShell va por `pwsh -NoProfile -NonInteractive -Command` (`exec::powershell`, `exec::ps_args`) con valores entre comillas simples y nombres de parámetro validados; los casos simples van al motor interno.
+- **Windows:** se saltea `System32` al buscar el programa (su `find` no es el de Unix), salvo para `curl` (`exec::locate_any`: el `curl.exe` real de Windows vive ahí) y se pasa `MSYS=noglob`/`CYGWIN=noglob` (Git para Windows expande `l*`). PowerShell va por `pwsh -NoProfile -NonInteractive -Command` (`exec::powershell`, `exec::ps_args`) con valores entre comillas simples y nombres de parámetro validados; los casos simples van al motor interno.
 - **Unix:** el programa del `PATH` tiene que ser ejecutable.
 - **Respaldo interno** (`run/builtin/`, con `ignore` y `regex`) si la herramienta no está: mismas formas de salida; un flag desconocido sale como `NOTE: -x ignored (built-in rg)`, nunca como error. `run/tests_tools.rs` compara herramienta real y respaldo.
 - **Sin bloqueos:** Unicorn no maneja permisos (lo decide el agente). Solo se rechaza `tail -f` (`tool::refusal`: nunca termina).
@@ -64,7 +64,7 @@ Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de
 - `strikes.json` en `~/.unicorn/tmp/`, por proyecto (`stats::project_root`). `[strikes] empty = 2`, `weak = 3`; vuelve a cero con un resultado bueno o tras 10 minutos sin llamadas.
 - Solo suman entre consultas parecidas (`stats::similar`: comparte al menos la mitad de la huella con la anterior), así dos agentes que buscan cosas distintas no se suman.
 - Débil = nada con relación o la mejor cobertura de `--words` de los 3 primeros < 0,5. Un error o una ejecución directa no cuentan.
-- Nunca bloquean y no se muestra el contador: solo `STOP:` al llegar al tope (MiniMax reintentaba ~20 veces la misma búsqueda).
+- Nunca bloquean y no se muestra el contador: solo `STOP:` al llegar al tope (sin `STOP:`, un modelo chico repite la misma búsqueda decenas de veces).
 
 ## `unicorn.toml` (`config.rs`)
 

@@ -20,6 +20,15 @@ pub const LADDER: [&[&str]; 4] = [
     &["-ngl", "99", "-ub", "64", "-fa", "off"],
     &["-ngl", "0"],
 ];
+/// El escalón que sigue a `args` en la escalera; `None` si `args` no es un escalón (flags
+/// elegidos a mano) o ya es el último.
+pub fn below(args: &[String]) -> Option<Vec<String>> {
+    let i = LADDER.iter().position(|rung| rung.iter().eq(args.iter()))?;
+    LADDER
+        .get(i + 1)
+        .map(|rung| rung.iter().map(|a| a.to_string()).collect())
+}
+
 /// Palabras de la entrada de prueba: lo que suele recibir el modelo por bloque, ya acortado.
 const PROBE_WORDS: usize = 3_000;
 /// Tokens que escribe la prueba: alcanza para medir la escritura.
@@ -159,6 +168,16 @@ mod tests {
                 .chosen
                 .is_none()
         );
+    }
+
+    #[test]
+    fn below_follows_the_ladder_and_leaves_custom_flags_alone() {
+        let owned = |r: &[&str]| r.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(below(&owned(LADDER[0])), Some(owned(LADDER[1])));
+        assert_eq!(below(&owned(LADDER[2])), Some(owned(LADDER[3])));
+        assert_eq!(below(&owned(LADDER[3])), None);
+        assert_eq!(below(&owned(&["-ngl", "20"])), None);
+        assert_eq!(below(&[]), None);
     }
 
     #[test]

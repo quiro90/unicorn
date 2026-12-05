@@ -15,7 +15,7 @@ Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario
 | `bin/unicorn-manager[.exe]` | copia del Manager, para modificar o desinstalar | Manager (`copySelf`) | acceso directo |
 | `bin/unicorn-manager.png` | ícono del `.desktop` (solo Linux) | Manager | escritorio |
 | `models/<modelo>/` + `manifest.json` | los dos Blink, con revisión, tamaños y sha256 | Manager (`models.go`) | `neural.rs` |
-| `unicorn.toml` | configuración de usuario (`[output]`, `[run]`, `[strikes]`, `[web]`, `[memory]`, `[ui]`) | la persona; el Manager `[ui] language`, `[memory] relations_mb` y `[sessions]` | `config.rs`, Manager |
+| `unicorn.toml` | configuración de usuario (`[output]`, `[run]`, `[strikes]`, `[web]`, `[memory]`, `[sessions]`, `[ui]`) | la persona; el Manager `[ui] language`, `[memory] relations_mb` y `[sessions]` | `config.rs`, Manager |
 | `config.toml` | **otro archivo**: ajustes del motor semántico (`semantic_candidates`, `semantic_timeout_s`, `engine_idle_minutes`); se busca junto a `bin/` del binario en uso | la persona (opcional) | `neural.rs` |
 | `stats.json` | estadísticas por proyecto (`v: 1`), sin texto | CLI (`stats::record`) | `unicorn stats`, Manager (solo lectura) |
 | `installations.json` | registro del Manager: skill, hooks, claves (solo el id) y acceso directo | Manager | Manager |

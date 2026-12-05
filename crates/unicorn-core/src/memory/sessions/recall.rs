@@ -351,6 +351,21 @@ mod tests {
     #[test]
     fn the_start_line_names_topics_with_open_items_only() {
         let tmp = fixture("sess-recall-start");
+        // «queda» y «todo» dentro de otras palabras no son pendientes
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            let line = ["Mejoramos la búsqueda de todos los métodos."];
+            save(
+                c,
+                p,
+                note("Búsqueda", &line, [-1.0, 0.0], "2026-12-05T12:00:00Z"),
+                JOIN,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
         assert_eq!(
             start_line(&tmp, "/r").unwrap(),
             "-- session memory: open items in \"Interfaz\"; run unicorn recall \"<topic>\""

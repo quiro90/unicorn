@@ -248,6 +248,7 @@ fn run_sessions(dir: &Path) -> Result<sessions_run::Summary> {
         home: &home,
         embed: &embed,
         start: &sessions_run::start_llama,
+        save_args: &unicorn_core::config::save_sessions_args,
         now: unicorn_core::walk::unix_now(),
         free_ram: sessions_run::free_ram(),
         battery: sessions_run::battery(),

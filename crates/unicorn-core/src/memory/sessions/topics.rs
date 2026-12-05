@@ -31,22 +31,15 @@ const MAX_TAGS: usize = 12;
 /// Tags que junta un tema como mucho.
 const MAX_TOPIC_TAGS: usize = 30;
 
-/// Palabras (sin tildes ni mayúsculas) de una línea que sigue importando: una decisión o
-/// algo pendiente, en los idiomas en que suelen escribir los modelos.
-const KEEP_MARKERS: [&str; 10] = [
-    "decid",
-    "eligi",
-    "acord",
-    "pendiente",
-    "pending",
-    "queda",
-    "falta",
-    "chose",
-    "agreed",
-    "todo",
+/// Comienzos de palabra (sin tildes ni mayúsculas) de una línea que sigue importando: una
+/// decisión o algo pendiente, en los idiomas en que suelen escribir los modelos. Son prefijos
+/// para que entren conjugaciones y plurales («decidimos», «pendientes», «faltan»). No van
+/// `queda` («quedó resuelto»; «queda pendiente» ya entra) ni `todo` («todo anda»).
+const KEEP_MARKERS: [&str; 9] = [
+    "decid", "eligi", "elegi", "acord", "chose", "agreed", "pendient", "pending", "falt",
 ];
 /// Las que marcan algo pendiente (la línea de inicio solo avisa de esto).
-pub const OPEN_MARKERS: [&str; 5] = ["pendiente", "pending", "queda", "falta", "todo"];
+pub const OPEN_MARKERS: [&str; 3] = ["pendient", "pending", "falt"];
 
 /// Qué le pasó a un tema; cada tipo cuenta una vez por tema y sesión.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,10 +212,12 @@ pub fn has_floor(c: &Connection, topic: i64) -> Result<bool> {
         .any(|l| mentions(l, &KEEP_MARKERS)))
 }
 
-/// `true` si `text` contiene alguna de las marcas (sin tildes ni mayúsculas).
+/// `true` si alguna palabra de `text` (sin tildes ni mayúsculas) empieza con una de las marcas.
+/// Por palabra y no por subcadena: `queda` no debe encontrarse en «búsqueda».
 pub fn mentions(text: &str, markers: &[&str]) -> bool {
-    let folded = fold(text);
-    markers.iter().any(|m| folded.contains(m))
+    fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| markers.iter().any(|m| word.starts_with(m)))
 }
 
 /// Líneas vigentes (no reemplazadas) de un tema, de la nota más nueva a la más vieja.
@@ -573,6 +568,28 @@ mod tests {
         );
         let other = s.write(|c| save(c, p, other, JOIN)).unwrap();
         assert_ne!(other.topic, first.topic);
+    }
+
+    #[test]
+    fn markers_match_the_start_of_a_word_not_any_substring() {
+        for yes in [
+            "Se decidió `SQLite`.",
+            "Quedan pendientes los tests.",
+            "Falta medir el tope.",
+            "We chose egui.",
+        ] {
+            assert!(mentions(yes, &KEEP_MARKERS), "{yes}");
+        }
+        for no in [
+            "Mejorar la búsqueda.",
+            "Todos los métodos andan.",
+            "Quedó resuelto.",
+            "Se propuso `Redis`.",
+        ] {
+            assert!(!mentions(no, &KEEP_MARKERS), "{no}");
+        }
+        assert!(mentions("Quedan pendientes los tests.", &OPEN_MARKERS));
+        assert!(!mentions("Se decidió `SQLite`.", &OPEN_MARKERS));
     }
 
     #[test]

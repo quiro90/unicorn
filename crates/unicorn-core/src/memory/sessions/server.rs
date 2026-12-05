@@ -78,23 +78,12 @@ impl Server {
     }
 
     fn wait_ready(&mut self) -> Result<()> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .proxy(None)
-            .timeout_global(Some(Duration::from_secs(2)))
-            .build()
-            .into();
-        let url = format!("{}/health", self.base);
         let started = Instant::now();
         while started.elapsed() < START_TIMEOUT {
             if let Some(status) = self.child.try_wait()? {
                 bail!("llama-server terminó ({status}):\n{}", tail(&self.log));
             }
-            if agent
-                .get(&url)
-                .call()
-                .is_ok_and(|r| r.status().as_u16() == 200)
-            {
+            if healthy(&self.base) {
                 return Ok(());
             }
             std::thread::sleep(POLL);
@@ -112,6 +101,20 @@ impl Server {
     pub fn peak_ram_mib(&self) -> Option<f64> {
         peak_ram_bytes(&self.child).map(|b| b as f64 / (1024.0 * 1024.0))
     }
+}
+
+/// `true` si el servidor en `base` contesta `/health` con 200.
+pub fn healthy(base: &str) -> bool {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build()
+        .into();
+    agent
+        .get(format!("{base}/health"))
+        .call()
+        .is_ok_and(|r| r.status().as_u16() == 200)
 }
 
 #[cfg(windows)]

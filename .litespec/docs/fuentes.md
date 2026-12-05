@@ -1,8 +1,8 @@
 # Web
 
-Principio: Unicorn **nunca** sale a la red por su cuenta. Solo `unicorn web …` y la captura de `curl`/`wget`/`Invoke-WebRequest` (`iwr`) van a la red; la búsqueda local nunca. Unicorn no corre ningún LLM: las API inteligentes son servicios de terceros que la persona elige en el instalador.
+Principio: Unicorn **nunca** sale a la red por su cuenta. Solo `unicorn web …` y la captura de `curl`/`wget`/`Invoke-WebRequest` (`iwr`), siempre a pedido del agente, van a la red; la búsqueda local y las dos memorias nunca (el `llama-server` de la memoria de sesiones escucha solo en 127.0.0.1). La web no usa LLM propio: Unicorn selecciona pasajes del texto original, y las API inteligentes son servicios de terceros que la persona elige en el instalador.
 
-Igual que en local: ordenar, quitar ruido y resumir siempre. El hook manda la búsqueda web nativa del agente (WebSearch/WebFetch de Claude Code, `google_web_search`/`web_fetch` de Gemini CLI) a `unicorn web`.
+El hook dirige a `unicorn web` las búsquedas y lecturas web nativas de los clientes compatibles. [Hook](hook.md)
 
 ## Flujo: `unicorn web` (`crates/unicorn-core/src/run/web/`)
 

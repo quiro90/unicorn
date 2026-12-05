@@ -36,7 +36,7 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-
 .nav button:hover { background: #ffffff8c }
 .nav button.active { background: #bdf2e3; color: #096c59; box-shadow: inset 0 0 0 1px #b0ecdd; font-weight: 700 }
 .nav button.active:before { content: ''; position: absolute; left: 0; width: 3px; height: 23px; border-radius: 0 4px 4px 0; background: #22b89c }
-.nav .soon, .soon-tag { font-size: 10px; background: #e4eee9; border-radius: 5px; padding: 2px 5px; margin-left: auto; color: #6e827c; font-weight: 650 }
+.soon-tag { font-size: 10px; background: #e4eee9; border-radius: 5px; padding: 2px 5px; margin-left: auto; color: #6e827c; font-weight: 650 }
 .spacer { flex: 1 }
 .local { border: 1px solid #deeee8; background: #edf9f6; border-radius: 15px; padding: 13px; margin: 16px 0 4px; display: flex; gap: 10px; align-items: center }
 .local strong { font-size: 12px; display: block }
@@ -189,7 +189,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums }
 .dark .notice { background: #173d35; color: #a8f0dc; border-color: #376e60 }
 .dark .notice.error { background: #3c1e22; color: #f2a5aa; border-color: #6b3038 }
 .dark .tag, .dark .tile-icon { background: #315d51; color: #a6e8d5 }
-.dark .tag.neutral, .dark .nav .soon, .dark .soon-tag { background: #343b3d; color: #d0dcd8 }
+.dark .tag.neutral, .dark .soon-tag { background: #343b3d; color: #d0dcd8 }
 .dark .tag.warn { background: #4a3c1c; color: #f1d08b }
 .dark .nav-label { color: #a0b3ae }
 .dark .btn.primary { color: #0a3b31 }

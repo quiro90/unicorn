@@ -571,6 +571,35 @@ impl Config {
     }
 }
 
+/// Cambia `[sessions] args` en el `unicorn.toml` del usuario (lo usa la corrida al bajar un
+/// escalón de la calibración). El resto del archivo se conserva; los comentarios no, como cuando
+/// lo escribe el Manager.
+pub fn save_sessions_args(args: &[String]) -> Result<()> {
+    let dir = user_dir().context("no user folder")?;
+    save_sessions_args_in(&dir, args)
+}
+
+fn save_sessions_args_in(dir: &Path, args: &[String]) -> Result<()> {
+    let path = dir.join(FILE);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut table: toml::Table =
+        toml::from_str(&text).with_context(|| format!("{} inválido", path.display()))?;
+    let sessions = table
+        .entry("sessions")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let toml::Value::Table(sessions) = sessions else {
+        bail!("[sessions] de {} no es una tabla", path.display());
+    };
+    let args = args.iter().cloned().map(toml::Value::String).collect();
+    sessions.insert("args".into(), toml::Value::Array(args));
+    std::fs::create_dir_all(dir)?;
+    // renombrar es atómico: un corte no deja el archivo a medias
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, toml::to_string(&table)?)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
 /// Carpeta de usuario con `unicorn.toml`: la redirigida por `UNICORN_HOME`, la instalación
 /// o `~/.unicorn`.
 fn user_dir() -> Option<PathBuf> {
@@ -712,6 +741,26 @@ mod tests {
         for bad in ["[sessions]\nbudget_mb = 299", "[sessions]\nmax_blocks = 0"] {
             assert!(Config::parse(Some(bad), None, None).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn saving_sessions_args_keeps_the_rest_of_the_user_file() {
+        let dir = crate::test_util::TempPath::new("cfg-save-args");
+        std::fs::create_dir_all(&*dir).unwrap();
+        let file = dir.join(FILE);
+        std::fs::write(&file, "[web]\nlanguage = \"es\"\n[sessions]\nenabled = true\nargs = [\"-ub\", \"256\"]\n").unwrap();
+        let lower: Vec<String> = ["-ub", "128"].map(String::from).to_vec();
+        save_sessions_args_in(&dir, &lower).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let cfg = Config::parse(Some(&text), None, None).unwrap();
+        assert_eq!(cfg.sessions.args, lower);
+        assert!(cfg.sessions.enabled);
+        assert_eq!(cfg.web.language, "es");
+        // sin archivo, lo crea
+        let empty = crate::test_util::TempPath::new("cfg-save-args-new");
+        save_sessions_args_in(&empty, &lower).unwrap();
+        let text = std::fs::read_to_string(empty.join(FILE)).unwrap();
+        assert_eq!(Config::parse(Some(&text), None, None).unwrap().sessions.args, lower);
     }
 
     #[test]

@@ -33,7 +33,8 @@ const IDLE: u64 = 10 * 60;
 const MAX_PENDING_AGE: u64 = 4 * 60 * 60;
 /// Si `recall` mostró un tema y esta cantidad de segundos después se amplió, se usó.
 const USED_WINDOW: u64 = 30 * 60;
-/// Bloques fallidos seguidos tras los que el lote se corta (el servidor se habrá caído).
+/// Bloques fallidos seguidos tras los que el lote se corta (el servidor no responde y no hay
+/// escalón más bajo al que pasar).
 const MAX_FAILED_IN_A_ROW: usize = 2;
 /// Margen de RAM libre por encima del tamaño del modelo.
 const RAM_MARGIN: u64 = 1 << 30;
@@ -56,6 +57,9 @@ pub struct Summary {
     /// Bloques listos que quedaron para la próxima corrida.
     pub pending: usize,
     pub cleaned: usize,
+    /// Flags del escalón al que bajó porque `llama-server` se cayó (también quedan en
+    /// `[sessions] args` y en el estado `stepped_down`).
+    pub stepped_down: Option<Vec<String>>,
     pub started: u64,
     pub finished: u64,
 }
@@ -67,6 +71,8 @@ pub struct Deps<'a> {
     pub embed: Embed<'a>,
     /// Levanta el modelo: la URL del servidor y, si es propio, el proceso a cerrar.
     pub start: &'a dyn Fn(&Sessions, &Path) -> Result<Backend>,
+    /// Guarda los flags de un escalón más bajo en `[sessions] args` del usuario.
+    pub save_args: &'a dyn Fn(&[String]) -> Result<()>,
     /// Segundos Unix de ahora.
     pub now: u64,
     pub free_ram: Option<u64>,
@@ -78,6 +84,17 @@ pub struct Deps<'a> {
 pub struct Backend {
     pub base: String,
     pub server: Option<super::server::Server>,
+}
+
+impl Backend {
+    /// `true` si el servidor se cayó: el proceso propio terminó o, si no es propio, ya no
+    /// contesta `/health`.
+    fn crashed(&mut self) -> bool {
+        match &mut self.server {
+            Some(server) => !server.alive(),
+            None => !super::server::healthy(&self.base),
+        }
+    }
 }
 
 /// `llama-server` de la configuración, con los flags de la calibración.
@@ -398,7 +415,8 @@ pub fn agent_name(agent: Agent) -> &'static str {
 
 // ---- proceso ----
 
-/// Procesa los bloques listos hasta los topes, con el modelo levantado una sola vez.
+/// Procesa los bloques listos hasta los topes, con el modelo levantado una sola vez. Si
+/// `llama-server` se cae, baja un escalón de la calibración y reintenta el bloque.
 fn process(
     dir: &Path,
     cfg: &Sessions,
@@ -407,13 +425,8 @@ fn process(
     ready: &[Ready],
     summary: &mut Summary,
 ) -> Result<()> {
-    let backend = (deps.start)(cfg, dir)?;
-    let chat = Chat::new(
-        &backend.base,
-        "local",
-        pipeline::MAX_TOKENS,
-        pipeline::TIMEOUT,
-    );
+    let mut cfg = cfg.clone();
+    let mut backend = (deps.start)(&cfg, dir)?;
     let started = Instant::now();
     let deadline = Duration::from_secs(cfg.max_minutes * 60);
     let mut failed_in_a_row = 0;
@@ -426,7 +439,28 @@ fn process(
                 agent: agent_name(r.source.agent),
                 session: &r.session,
             };
-            let extracted = pipeline::extract_block(block, &origin, &chat, deps.embed, true);
+            let extracted = loop {
+                let chat = Chat::new(
+                    &backend.base,
+                    "local",
+                    pipeline::MAX_TOKENS,
+                    pipeline::TIMEOUT,
+                );
+                let extracted = pipeline::extract_block(block, &origin, &chat, deps.embed, true);
+                if extracted.error.is_none() || !backend.crashed() {
+                    break extracted;
+                }
+                // el proceso caído ya no tiene nada que cerrar: se reemplaza por el del escalón
+                match step_down(dir, &mut cfg, deps, store)? {
+                    Some(lower) => backend = lower,
+                    None => {
+                        // sin escalón más bajo, lo que queda espera a la próxima corrida
+                        summary.failed += 1;
+                        break 'sources;
+                    }
+                }
+                summary.stepped_down = Some(cfg.args.clone());
+            };
             if extracted.error.is_some() {
                 summary.failed += 1;
                 failed_in_a_row += 1;
@@ -461,6 +495,27 @@ fn process(
     }
     drop(backend);
     Ok(())
+}
+
+/// Pasa al siguiente escalón de la calibración que levante: lo guarda en `[sessions] args`, lo
+/// anota en el estado y devuelve el servidor nuevo. `None` si los flags no son de la escalera
+/// (los eligió la persona: no se tocan) o ya no hay escalón más bajo.
+fn step_down(
+    dir: &Path,
+    cfg: &mut Sessions,
+    deps: &Deps,
+    store: &mut Store,
+) -> Result<Option<Backend>> {
+    while let Some(lower) = super::calibrate::below(&cfg.args) {
+        cfg.args = lower;
+        (deps.save_args)(&cfg.args)?;
+        let note = serde_json::json!({"args": cfg.args, "at": deps.now}).to_string();
+        store.write(|c| store::set_state(c, "stepped_down", &note))?;
+        if let Ok(backend) = (deps.start)(cfg, dir) {
+            return Ok(Some(backend));
+        }
+    }
+    Ok(None)
 }
 
 /// Guarda un bloque entero en una transacción: sus notas, los mensajes vistos y el offset.
@@ -639,6 +694,7 @@ mod tests {
             home,
             embed: &|_, _| None,
             start,
+            save_args: &|_| panic!("no tenía que cambiar los flags"),
             // una hora después: la sesión de prueba ya está quieta
             now: crate::walk::unix_now() + 3600,
             free_ram: None,
@@ -753,6 +809,68 @@ mod tests {
         };
         let retried = run(&dir, &cfg, &deps(&home, &ok)).unwrap();
         assert_eq!((retried.blocks, retried.notes), (1, 0));
+    }
+
+    #[test]
+    fn a_crashed_server_steps_down_saves_the_flags_and_retries_the_block() {
+        use super::super::calibrate::LADDER;
+        use std::sync::Mutex;
+        let owned = |r: &[&str]| r.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let tmp = TempPath::new("sess-run-step");
+        history(&tmp);
+        let home = tmp.join("home");
+        let dir = tmp.join("memory");
+        let mut cfg = config(&tmp);
+        cfg.args = owned(LADDER[0]);
+        let (alive, _) = fake_server(vec![completion("nothing")]);
+        // con `-ub 256` el servidor se cae (nadie escucha); con `-ub 128` responde
+        let started = Mutex::new(Vec::new());
+        let start = |c: &Sessions, _: &Path| -> Result<Backend> {
+            started.lock().unwrap().push(c.args.clone());
+            let base = if c.args == owned(LADDER[0]) {
+                "http://127.0.0.1:9".to_string()
+            } else {
+                alive.clone()
+            };
+            Ok(Backend { base, server: None })
+        };
+        let saved = Mutex::new(Vec::new());
+        let save = |a: &[String]| -> Result<()> {
+            saved.lock().unwrap().push(a.to_vec());
+            Ok(())
+        };
+        let mut d = deps(&home, &start);
+        d.save_args = &save;
+        let summary = run(&dir, &cfg, &d).unwrap();
+        assert_eq!((summary.blocks, summary.failed), (1, 0));
+        assert_eq!(summary.stepped_down, Some(owned(LADDER[1])));
+        assert_eq!(*saved.lock().unwrap(), vec![owned(LADDER[1])]);
+        assert_eq!(
+            *started.lock().unwrap(),
+            vec![owned(LADDER[0]), owned(LADDER[1])]
+        );
+        let store = Store::open(&dir.join(DB)).unwrap();
+        let note = store::state(store.conn(), "stepped_down").unwrap().unwrap();
+        assert!(note.contains("\"128\""), "{note}");
+    }
+
+    #[test]
+    fn on_the_last_rung_a_crash_leaves_the_block_for_later() {
+        use super::super::calibrate::LADDER;
+        let tmp = TempPath::new("sess-run-last-rung");
+        history(&tmp);
+        let home = tmp.join("home");
+        let mut cfg = config(&tmp);
+        cfg.args = LADDER[3].iter().map(|a| a.to_string()).collect();
+        let start = |_: &Sessions, _: &Path| -> Result<Backend> {
+            Ok(Backend {
+                base: "http://127.0.0.1:9".into(),
+                server: None,
+            })
+        };
+        let summary = run(&tmp.join("memory"), &cfg, &deps(&home, &start)).unwrap();
+        assert_eq!((summary.blocks, summary.failed, summary.pending), (0, 1, 0));
+        assert_eq!(summary.stepped_down, None);
     }
 
     #[test]

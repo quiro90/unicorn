@@ -29,7 +29,7 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
 - **Escrituras sin espacios:** chino, japonés, tailandés, laosiano, jemer y birmano se parten con ICU4X (`tokenize::segment`). Un kanji suelto es palabra; lo que es solo hiragana no. `--words` sin patrón usa esas palabras desde 2 caracteres (`run/mod.rs::words_search`).
   - Stopwords en una sola lista, sin detectar idioma: inglés, español, chino, tailandés, coreano, italiano, alemán, ruso, árabe e hindi.
   - `fold` (`tokenize.rs`, con `fold_tokens` y `squeeze`): NFKC, quita acentos solo en latín, griego y cirílico; en árabe saca harakat, tatweel y variantes de alef. El índice y `retrieve` no lo usan (el regex de candidatos corre sobre el texto crudo).
-  - Descartado con medición: bigramas, coincidencia parcial, cortar oraciones en `。！？؟।` y los stemmers de `rust-stemmers` ([bench/dev/multilingue.md](../../bench/dev/multilingue.md)).
+  - No se usan (miden peor): bigramas, coincidencia parcial, cortar oraciones en `。！？؟।` y los stemmers de `rust-stemmers` ([bench/dev/multilingue.md](../../bench/dev/multilingue.md)).
 - **Scoring:**
   - BM25F por campos (name 3, signature 2, doc 1.5, body 1, path 0.5; k1 1.2, b 0.75), más cobertura IDF (0.70) y bonos de nombre (0.15) y ruta (0.05).
   - Bono de definición (0.3) o declaración (0.1) si el fragmento define un identificador de la consulta y ya es de relevancia media.
@@ -39,5 +39,5 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
 - **Definición protegida** (`rank_lines`, `Intent::set_exact`): si la IA escribió un único patrón que es un identificador completo (no armado con `--words`, ni regex con alternativas, `-v` o `-f`), la línea de un archivo omitido que lo declara con valor o cuerpo (`definition::pattern` + `has_body`) vuelve como bloque de una línea detrás del mejor resultado. Una sola, solo si no hay otra visible, con la sensibilidad a mayúsculas de la herramienta (`builtin::single_pattern`). `OLD_TTL_SECS` no es `TTL_SECS`.
 - **Expansión** (`expand.rs`): sinónimos (`synonyms.rs`) activos; `--stem` y `--prf` solo en `admin eval`.
 - **Índice** (`index/`): opcional, `.unicorn/index.db` (SQLite, esquema 6), FTS5 trigram para preseleccionar archivos, incremental; lo desactualizado se lee del disco; con otra versión, la superficie lee en directo. `UNICORN_INDEX_DIR` lo mueve.
-- **Relaciones de código** (`run/related.rs`): solo el anexo `-- related:` ([cli.md](cli.md)); 35–75 ms con plazo de 400 ms. **No toca el ranking:** el grafo como señal se midió peor.
+- **Relaciones de código** (`run/related.rs`): solo el anexo `-- related:` ([cli.md](cli.md)); 35–75 ms con plazo de 400 ms. **No toca el ranking:** el grafo como señal mide peor.
 - **Sin juicio de vigencia:** Unicorn no decide si un doc está desactualizado.

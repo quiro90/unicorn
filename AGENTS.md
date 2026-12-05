@@ -4,31 +4,37 @@ Independientemente del idioma en que te comuniques, todo lo que lee la IA desde 
 
 ## Qué es
 
-Unicorn es un **contextualizador optimizado para agentes de IA**: una CLI en Rust que se pone delante de las herramientas que el agente ya usa (`rg`, `grep`, `find`, `cat`, `sed`, `Select-String`, `curl`, etc.).
+Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**. Le da al agente lo que importa de tres lugares: **el código**, **la web** y **lo que ya se habló**. Su CLI en Rust recibe los comandos que el agente ya usa (`rg`, `find`, `cat`, `curl`…) y entrega lo mejor dentro de un presupuesto de tokens, así el agente gasta menos y necesita menos turnos para encontrar lo que busca.
 
-- **Qué hace:** reordena por relevancia, quita ruido, extrae las ideas principales y entrega lo mejor dentro de un tope de tokens. Así el agente gasta menos y necesita menos turnos para encontrar lo que busca.
-- **Búsqueda web:** tiene su propio motor (WSM: DuckDuckGo, Wikipedia, Stack Overflow y Hacker News, más motores de pago con clave). Opcionalmente consulta una cadena de API inteligentes de terceros que da una respuesta con fuentes.
-- **Cómo llega al agente:** con un **hook** (reescribe los comandos del agente y su web nativa) y con una **skill**, que se instala siempre.
-- **Sin LLM en caliente:** el resumen es extractivo y el motor semántico son dos modelos Blink (código y multilingüe), siempre activos, con un daemon (`unicorn engine`) que los deja cargados unos minutos. La memoria de sesiones, opcional, usa un modelo local (Gemma 4 E4B con `llama-server`) en segundo plano; `unicorn recall` solo lee lo guardado.
-- **Instalador:** en Go, todo a nivel usuario (`~/.unicorn`).
+- **Búsqueda y lectura.** El ranking léxico selecciona candidatos. Dos modelos de embeddings Blink afinan el orden por significado, uno para código y otro multilingüe para texto; un daemon (`unicorn engine`) los deja cargados unos minutos. El lector de páginas extrae pasajes del original.
+- **Web.** El motor propio (WSM) combina DuckDuckGo, Wikipedia, Stack Overflow y Hacker News con motores opcionales de pago y, si hay clave, una cadena de API inteligentes que responde con fuentes.
+- **Memoria de archivos.** Siempre activa. Relaciona archivos por cambios en Git y por uso, sin LLM. Una búsqueda puede sugerir rutas pertinentes en `-- often used with:`.
+- **Memoria de sesiones.** Opcional. Gemma 4 E4B redacta notas de conversaciones de Claude Code y Codex en segundo plano con `llama-server` local. Unicorn las agrupa por proyecto y tema. `unicorn recall "tema"` consulta lo guardado sin ejecutar el LLM.
+- **Integración.** Unicorn Manager (Go + Wails) instala todo a nivel usuario en `~/.unicorn`. Cada cliente seleccionado recibe la skill y, si lo admite, el hook, que reescribe sus comandos y su web nativa.
+- **Qué usa LLM y qué no:**
+  - Sin LLM: búsqueda, ranking, reducción de páginas y memoria de archivos (ranking léxico, tree-sitter, TextRank y los embeddings estáticos Blink).
+  - LLM local: solo la memoria de sesiones, opcional y en segundo plano (Gemma 4 E4B con `llama-server`).
+  - LLM de terceros: solo las API inteligentes de la web, opcionales y con clave.
 
 ## Mapa
 
 | Ruta | Qué hay |
 |---|---|
 | `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `sources/` (red, motores, API, claves), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos; `memory/sessions/`, memoria de sesiones) |
-| `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `admin`, `memory` (oculto, para el Manager) |
+| `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `recall`, `admin`, `memory` (oculto, para el Manager) |
 | `installer/` | Unicorn Manager: Go + Wails 3 (servicio, clientes y perfiles, hooks, skill, claves, memorias con `llama-server` y tarea programada, estadísticas, acceso directo, desinstalación) con frontend Svelte en `installer/frontend/` (bindings TS versionados) y diseño de referencia en `installer/design/` |
 | `skills/unicorn/SKILL.md` | La skill; también es la guía que da el hook al iniciar sesión. Siempre LF y menos de 450 tokens (hay test) |
 | `.litespec/docs/` | **Documentación viva**: empezá por [index.md](.litespec/docs/index.md) (recorrido, notas y pendientes) |
 | `.litespec/specs/`, `.litespec/archived/` | Specs en curso y cerrados |
 | `bench/` | Kit de medición con agentes; `bench/dev/` guarda las mediciones de desarrollo (`*.local.*` es privado y no se versiona) |
 
-Las notas de `.litespec/docs/` son: [cli](.litespec/docs/cli.md) (superficie, salida por etapas, `unicorn.toml`), [hook](.litespec/docs/hook.md), [memoria](.litespec/docs/memoria.md), [busqueda](.litespec/docs/busqueda.md), [fuentes](.litespec/docs/fuentes.md) (web), [reduccion](.litespec/docs/reduccion.md) (páginas), [semantica](.litespec/docs/semantica.md), [instalador](.litespec/docs/instalador.md), [estado](.litespec/docs/estado.md) (qué archivos deja Unicorn y quién los usa) y [benchmarks](.litespec/docs/benchmarks.md). Cada nota: flujo, reglas y excepciones, dónde está el código y lo sin verificar; sin historia (está en `archived/` y git).
+Las notas de `.litespec/docs/` son: [cli](.litespec/docs/cli.md) (superficie, salida por etapas, `unicorn.toml`), [hook](.litespec/docs/hook.md), [memoria](.litespec/docs/memoria.md), [busqueda](.litespec/docs/busqueda.md), [fuentes](.litespec/docs/fuentes.md) (web), [reduccion](.litespec/docs/reduccion.md) (páginas), [semantica](.litespec/docs/semantica.md), [instalador](.litespec/docs/instalador.md), [estado](.litespec/docs/estado.md) (qué archivos deja Unicorn y quién los usa) y [benchmarks](.litespec/docs/benchmarks.md). Cada nota identifica el flujo, sus límites y el código que lo implementa.
 
 ## Cómo se trabaja: LiteSpec
 
 Todo cambio que no sea trivial pasa por un spec en `.litespec/specs/<fecha>-<nombre>/`: `spec.md` con el objetivo, los pasos (`NN-*.md`) y una tabla de estados. Las skills `litespec-*` guían cada fase: explore, propose, apply, verify, modify y archive. **Docs al día:** se actualizan en el mismo cambio, no después (siempre lo mínimo funcional).
+
+La documentación viva describe en presente qué hace el sistema, cuándo y con qué límites. Las decisiones históricas van en los specs archivados. Las mediciones pendientes se identifican como pendientes.
 
 ## Reglas de código
 

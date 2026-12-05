@@ -13,11 +13,11 @@ Los instala siempre el Manager: ~63 MB y ~255 MB, ~318 MB en total (MB de 1.048.
 
 En la superficie de herramientas (`run/analyze.rs::engine`):
 
-1. **Solo con palabras conceptuales:** corre si `--words` trae al menos 2 palabras que no son identificadores (sin `_`, sin CamelCase, solo letras, 3+ letras). Con nombres de código o regex el léxico ya acierta y el modelo solo sumaba espera (`NeuralOptions::lexical_only`).
+1. **Solo con palabras conceptuales:** corre si `--words` trae al menos 2 palabras que no son identificadores (sin `_`, sin CamelCase, solo letras, 3+ letras). Con nombres de código o regex el léxico ya acierta y el modelo solo suma espera (`NeuralOptions::lexical_only`).
 2. **Consulta:** las palabras de `--words` en el orden en que las escribió la IA (`NeuralOptions::semantic_query`), no la bolsa de términos del léxico.
 3. **Ventanas** (`apply_embeddings`): se vectorizan los 30 mejores candidatos léxicos, cada grupo con su modelo; si no hay suficientes de similitud alta (sobre el umbral de su modelo) para llenar la etapa alta (`max_candidates`), los 30 siguientes, hasta 3 ventanas (`MAX_WINDOWS`, 90 candidatos). Corta antes si vence el plazo. `admin eval` sigue con una sola ventana (`fill: None`).
 4. **Texto de cada candidato** (`semantic::candidate_text`): ruta, símbolo, firma y la primera línea más las líneas alrededor de los términos que coincidieron (±1, hasta 320 caracteres); sin coincidencias en el cuerpo, las 2 primeras líneas. Hasta 256 tokens con code y 512 con multilingual (`Model::max_tokens`).
-5. **Dos modelos, una lista:** los candidatos se ordenan por **similitud / umbral alto de su modelo** (`by_similarity`), nunca por coseno crudo (cada modelo tiene su escala). Se probó RRF entre los dos y se descartó: un README flojo quedaba a la par del mejor código. Esa lista se combina con el léxico por RRF. Los fragmentos sobre el umbral alto (`Retrieved::similar`) cuentan como relación: no se omiten aunque no compartan palabras.
+5. **Dos modelos, una lista:** los candidatos se ordenan por **similitud / umbral alto de su modelo** (`by_similarity`), nunca por coseno crudo (cada modelo tiene su escala). No se usa RRF entre los dos: deja un README flojo a la par del mejor código. Esa lista se combina con el léxico por RRF. Los fragmentos sobre el umbral alto (`Retrieved::similar`) cuentan como relación: no se omiten aunque no compartan palabras.
 6. **Web:** con 2+ palabras en la pregunta, el multilingüe da la similitud de los bloques al reducir una página (`distill::pick_with`) y el WSM ordena y descarta resultados ajenos con ella (`online.rs::by_relevance`, `UNRELATED_SIMILARITY` 0,2; ver [fuentes.md](fuentes.md)). Una pregunta en español encuentra párrafos en inglés.
 7. **Relaciones de código** (`run/related.rs`): code decide si una definición llamada por lo mostrado entra al anexo `-- related:` sin compartir palabras con la consulta (ver [cli.md](cli.md)).
 
@@ -25,7 +25,7 @@ En la superficie de herramientas (`run/analyze.rs::engine`):
 
 - **Sin índice de vectores:** una búsqueda debe tardar segundos. Con Blink no se midió cuánto tarda indexar un repo (pendiente "recall semántico" en [index.md](index.md)).
 - **Límite que esto deja:** la vía semántica solo reordena lo que el léxico ya encontró; si el archivo decisivo no está entre los primeros candidatos léxicos, el agente tiene que reformular con palabras del código ([benchmarks.md](benchmarks.md)).
-- **Carga del multilingüe:** 4,4 s → ~0,7 s quitando del tokenizador los ~30.000 tokens agregados no especiales (CJK y kana, `neural::without_added_words`); en texto latino las similitudes son idénticas.
+- **Carga del multilingüe:** ~0,7 s, porque el tokenizador se carga sin los ~30.000 tokens agregados no especiales (CJK y kana, `neural::without_added_words`); en texto latino las similitudes son idénticas.
 - **Caché:** `semantic.db` junto al índice o, sin índice, en `~/.unicorn/tmp/` (`index::temp_state_dir`), con clave xxh3 del texto + modelo + dimensión. Es del cliente: el daemon solo calcula vectores.
 - **Tope:** 15 s. Si se alcanza en la primera ventana, la búsqueda cae a léxico y avisa `SEMANTIC: timeout`.
 

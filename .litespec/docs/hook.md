@@ -21,7 +21,7 @@ El agente llama a `unicorn hook pre-tool|session-start --agent claude|codex|qwen
   | Qwen | `grep_search` (`pattern`, `path`, `glob`) | `unicorn rg -n …` |
   | Qwen | `glob`, `list_directory` | `unicorn rg --files -g …`, `unicorn ls …` |
 
-  - El motivo de la búsqueda de contenido sugiere `--words` sin escribir un valor de ejemplo (la IA copiaba `"..."`).
+  - El motivo de la búsqueda de contenido sugiere `--words` sin escribir un valor de ejemplo (la IA copia el `"..."` de un ejemplo).
   - Sin patrón: nada.
   - Qoder y Devin quedan solo con la skill: sus campos no están documentados (paso 00 de [unicorn-captar-herramientas](../archived/2612050527-unicorn-captar-herramientas/00-formatos.md)).
 - `Edit`, `Write`, `MultiEdit` y `NotebookEdit` (Claude Code) solo se anotan como eventos de memoria.

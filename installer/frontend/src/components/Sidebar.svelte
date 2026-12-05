@@ -36,7 +36,7 @@
       {@const [icon, es, en] = nav[id]}
       <button type="button" class:active={app.page === id} aria-current={app.page === id ? 'page' : undefined}
         title={`Ctrl+${i + 1}`} onclick={() => (app.page = id)}>
-        <Icon name={icon} /><span>{app.t(es, en)}</span>{#if id === 'memory'}<span class="soon">{app.t('Próx.', 'Soon')}</span>{/if}
+        <Icon name={icon} /><span>{app.t(es, en)}</span>
       </button>
     {/each}
   </nav>

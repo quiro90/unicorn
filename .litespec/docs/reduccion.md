@@ -1,6 +1,8 @@
 # Reducción de una página (`crates/unicorn-core/src/distill/`)
 
-Una versión reducida, limpia y **fiel**: texto original, en su orden, con su estructura y con el contexto necesario, aunque ese contexto no nombre la pregunta. No redacta ni altera datos (test: cada línea entregada, sin las marcas de Unicorn, está en la fuente). Sin LLM. La usan `web URL` y los resultados que lee `web "pregunta"` ([fuentes.md](fuentes.md)); el prototipo de memoria de sesiones la usa para acortar respuestas largas.
+El extractor selecciona los pasajes relevantes y conserva su texto, orden y estructura con el contexto necesario para entenderlos. Cada línea de contenido procede de la fuente. La selección combina ranking léxico, embeddings y centralidad sin invocar un LLM.
+
+El lector usa el extractor al abrir una URL y al leer los resultados de una búsqueda web. La memoria de sesiones también lo usa para acortar respuestas largas del asistente antes de que Gemma redacte las notas. [Fuentes](fuentes.md) · [Memoria de sesiones](memoria.md#memoria-de-sesiones)
 
 ## Flujo
 
@@ -12,7 +14,7 @@ Una versión reducida, limpia y **fiel**: texto original, en su orden, con su es
   - secciones de referencias ("References", "External links"…);
   - listas de 6+ enlaces cortos.
 
-  Las dos últimas se quedan si nombran la pregunta; sin esa excepción se colaban por similitud.
+  Las dos últimas se quedan si nombran la pregunta; sin esa excepción se cuelan por similitud.
 - **Puntaje** (`score.rs`, `mod.rs`): léxico normalizado (BM25 + proximidad + cobertura; 1 = el mejor bloque) + 0,6 × similitud calibrada del multilingüe (similitud / umbral alto) + 0,15 × **TextRank** (`rank.rs`, sobre el grafo de cosenos entre bloques). Los tokens de cada bloque se calculan una vez por página. Sin palabras en común, un bloque necesita similitud calibrada ≥ 0,5. Una pregunta en español elige párrafos en inglés.
 - **Selección:** entra lo que llega al 35 % del mejor (`KNEE`) y cabe en el tope de `[web]`, que es un máximo: con poco relevante sale menos. Primero el mejor de cada tema (coseno ≥ 0,8), después los demás. Nunca entra un repetido (coseno ≥ 0,95; sin vectores, solapamiento de tokens > 0,8).
   - Un párrafo largo se parte en ventanas de oraciones enteras (hasta un tercio del tope) **antes** del motor.

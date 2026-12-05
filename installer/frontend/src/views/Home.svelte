@@ -75,8 +75,8 @@
     <div class="body"><h3>{app.t('Acceso directo al Manager', 'Manager shortcut')}</h3><p>{app.t('En el menú del sistema.', 'In the system menu.')}</p></div>
     <Toggle on={app.state?.shortcut ?? false} label={app.t('Acceso directo', 'Shortcut')} onchange={setShortcut} />
   </div>
-  <div class="listrow soon-box" aria-disabled="true">
+  <button type="button" class="listrow button" onclick={() => (app.page = 'memory')}>
     <span class="tile-icon"><Icon name="brain" /></span>
-    <div class="body"><h3>{app.t('Memorias', 'Memories')}</h3><p>{app.t('Próximamente', 'Soon')}</p></div>
-  </div>
+    <div class="body"><h3>{app.t('Memorias', 'Memories')}</h3><p>{app.t('Relaciones de archivos y notas de sesiones.', 'File relations and session notes.')}</p></div><Icon name="chevron" />
+  </button>
 </div>

@@ -1,8 +1,14 @@
 # Unicorn: documentación viva
 
-Unicorn es una CLI en Rust que se pone delante de las herramientas que el agente de IA ya usa (`rg`, `grep`, `find`, `cat`, `curl`…): corre la herramienta real, ordena la salida por relevancia, quita ruido y entrega lo mejor dentro de un tope de tokens, en local y en la web. Sin LLM en caliente: el resumen es extractivo y el motor semántico son dos modelos Blink, con un daemon que los deja cargados unos minutos; la memoria de sesiones, opcional, usa un modelo local en segundo plano. Llega al agente con un hook y una skill que instala Unicorn Manager (Go + Wails), todo a nivel usuario en `~/.unicorn`.
+Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le da al agente lo que importa del código, de la web y de lo que ya se habló, con menos tokens y menos turnos. La CLI en Rust entrega los resultados de las herramientas del agente dentro de un presupuesto de tokens. Unicorn Manager instala la CLI y los modelos a nivel usuario, agrega la skill a cada cliente seleccionado y configura los hooks disponibles. [Instalador](instalador.md) · [Hook](hook.md)
 
-**Recorrido:** el Manager instala binario, modelos, claves, skill y hooks ([instalador](instalador.md)) → al iniciar la sesión, el hook da la guía; antes de cada comando de terminal, lo reescribe a `unicorn <comando>` ([hook](hook.md), [cli](cli.md)) → Unicorn corre la herramienta, ordena ([busqueda](busqueda.md), [semantica](semantica.md)), suma la memoria de archivos y, si está activada, la de sesiones con `unicorn recall` ([memoria](memoria.md)) y entrega por etapas; `unicorn web` hace lo mismo con la red ([fuentes](fuentes.md), [reduccion](reduccion.md)).
+- **Explorar el proyecto.** Unicorn ejecuta la herramienta, selecciona candidatos con el ranking léxico y usa Blink para ordenar por significado. Una búsqueda puede sugerir archivos que cambian o se usan juntos en `-- often used with:`. [Búsqueda](busqueda.md) · [Semántica](semantica.md) · [CLI](cli.md)
+- **Consultar la web.** El buscador reúne fuentes y el lector selecciona pasajes con su texto y orden originales. Si hay una API de respuestas configurada, recibe la consulta web y aporta una respuesta con fuentes. [Fuentes](fuentes.md) · [Reducción](reduccion.md)
+- **Retomar un tema.** La memoria de sesiones opcional procesa conversaciones de Claude Code y Codex en segundo plano con Gemma 4 E4B y `llama-server` local. El agente consulta las notas con `unicorn recall "tema"`. Al iniciar una sesión, el hook puede señalar temas pendientes del proyecto. [Memorias](memoria.md)
+
+**Qué usa LLM:** nada en la búsqueda, el ranking, la reducción de páginas ni la memoria de archivos (léxico, tree-sitter, TextRank y Blink); un LLM local solo en la memoria de sesiones (Gemma 4 E4B con `llama-server`, en segundo plano); LLM de terceros solo en las API inteligentes de la web, opcionales y con clave.
+
+**Recorrido:** el Manager instala binario, modelos, claves, skill y hooks ([instalador](instalador.md)) → al iniciar la sesión, el hook da la guía y los temas abiertos; antes de cada comando, lo reescribe a `unicorn <comando>` ([hook](hook.md), [cli](cli.md)) → Unicorn corre la herramienta, ordena ([busqueda](busqueda.md), [semantica](semantica.md)), suma `-- often used with:` de la memoria de archivos y entrega por etapas; `unicorn web` hace lo mismo con la red ([fuentes](fuentes.md), [reduccion](reduccion.md)) → en segundo plano, la memoria de sesiones convierte las conversaciones en notas que el agente consulta con `unicorn recall` ([memoria](memoria.md)).
 
 | Nota | Para qué sirve |
 |---|---|
@@ -30,5 +36,6 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 - **Sugerencias `TRY:` con flags** (`--exclude` al llegar al límite, patrón repetido en muchas carpetas), solo desde señales objetivas.
 - **`defs` para docs:** dónde se define cada identificador que nombra un doc entregado (para código lo cubre `-- related:`).
 - **Binarios, documentos y web** (en espera de medir el ahorro real): extensiones como sinónimos, metadatos en `find`/`ls`, aviso de binarios en texto, lectura de docx/xlsx/pptx/zip nombrados, PDF con `pdftotext`/`rga`, `alt`/`figcaption` y `/llms.txt` en la web.
-- **Un modelo que resuma** páginas y documentos, si alguno corre local, rápido y sin GPU.
+- **Gemma para documentos largos:** comparar con el extractor si el LLM local de la memoria de sesiones resume mejor páginas y documentos, y a qué costo de tiempo.
+- **Otros motores para la memoria de sesiones:** un proveedor online u otros modelos locales además de Gemma con `llama-server`.
 - **Prueba a mano en Windows** del Manager y de los hooks en cada cliente (ver "Sin verificar" en cada nota).
