@@ -22,6 +22,15 @@
 //! [memory]
 //! relations_mb = 300    # tope de la memoria de archivos (entre 300 y 1024)
 //!
+//! [sessions]            # memoria de sesiones; solo en el archivo del usuario
+//! enabled = false
+//! server = "~/.unicorn/llama/llama-server"
+//! model = "~/.unicorn/models/gemma-4-E4B-it-Q5_K_M.gguf"
+//! args = ["-ngl", "99", "-ub", "256"]   # los deja la calibración del Manager
+//! budget_mb = 500       # tope de sessions.db (entre 300 y 3072)
+//! max_blocks = 20       # por corrida
+//! max_minutes = 30
+//!
 //! [web]
 //! language = "es-AR"
 //! candidates = 10
@@ -124,6 +133,39 @@ impl Default for Memory {
     }
 }
 
+/// Memoria de sesiones (`sessions`): opcional, la activa y la calibra el Manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sessions {
+    pub enabled: bool,
+    /// `llama-server` y el modelo GGUF que usa.
+    pub server: Option<PathBuf>,
+    pub model: Option<PathBuf>,
+    /// Flags de `llama-server` (los que dejó la calibración o los que eligió la persona).
+    pub args: Vec<String>,
+    /// Tope de `memory/sessions.db` en MB.
+    pub budget_mb: u64,
+    /// Bloques y minutos como mucho por corrida: lo que no entra queda para la próxima.
+    pub max_blocks: usize,
+    pub max_minutes: u64,
+}
+
+/// Rango permitido de `sessions.budget_mb`.
+pub const SESSIONS_MB: std::ops::RangeInclusive<u64> = 300..=3072;
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server: None,
+            model: None,
+            args: vec![],
+            budget_mb: 500,
+            max_blocks: 20,
+            max_minutes: 30,
+        }
+    }
+}
+
 /// Límites por fuente web.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebLimits {
@@ -214,6 +256,7 @@ pub struct Config {
     pub web: WebConfig,
     pub ui: Ui,
     pub memory: Memory,
+    pub sessions: Sessions,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -268,6 +311,18 @@ struct RawMemory {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawSessions {
+    enabled: Option<bool>,
+    server: Option<PathBuf>,
+    model: Option<PathBuf>,
+    args: Option<Vec<String>>,
+    budget_mb: Option<u64>,
+    max_blocks: Option<usize>,
+    max_minutes: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawUi {
     language: Option<String>,
 }
@@ -288,6 +343,8 @@ struct Layer {
     ui: RawUi,
     #[serde(default)]
     memory: RawMemory,
+    /// Solo en el archivo del usuario (ver [`Config::parse`]).
+    sessions: Option<RawSessions>,
 }
 
 impl Layer {
@@ -337,7 +394,20 @@ impl Layer {
             ui: RawUi {
                 language: self.ui.language.or(base.ui.language),
             },
+            sessions: self.sessions.or(base.sessions),
         }
+    }
+}
+
+fn sessions(raw: RawSessions, d: Sessions) -> Sessions {
+    Sessions {
+        enabled: raw.enabled.unwrap_or(d.enabled),
+        server: raw.server.or(d.server),
+        model: raw.model.or(d.model),
+        args: raw.args.unwrap_or(d.args),
+        budget_mb: raw.budget_mb.unwrap_or(d.budget_mb),
+        max_blocks: raw.max_blocks.unwrap_or(d.max_blocks),
+        max_minutes: raw.max_minutes.unwrap_or(d.max_minutes),
     }
 }
 
@@ -363,7 +433,12 @@ impl Config {
                 |t| toml::from_str(t).with_context(|| format!("{FILE} {who} inválido")),
             )
         };
-        let raw = layer(project, "del proyecto")?.over(layer(user, "del usuario")?);
+        let project = layer(project, "del proyecto")?;
+        // `[sessions]` lanza un programa con sus flags: un repo clonado no puede elegirlo
+        if project.sessions.is_some() {
+            bail!("[sessions] solo vale en el {FILE} del usuario");
+        }
+        let raw = project.over(layer(user, "del usuario")?);
         let d = Config::default();
         // lo escribe el instalador; sin la clave, el idioma del sistema (es o en)
         let ui = Ui {
@@ -391,6 +466,7 @@ impl Config {
             memory: Memory {
                 relations_mb: raw.memory.relations_mb.unwrap_or(d.memory.relations_mb),
             },
+            sessions: sessions(raw.sessions.unwrap_or_default(), d.sessions),
             web: WebConfig {
                 language: raw
                     .web
@@ -448,6 +524,13 @@ impl Config {
         if !RELATIONS_MB.contains(&self.memory.relations_mb) {
             bail!("memory.relations_mb debe estar entre 300 y 1024");
         }
+        let s = &self.sessions;
+        if !SESSIONS_MB.contains(&s.budget_mb) {
+            bail!("sessions.budget_mb debe estar entre 300 y 3072");
+        }
+        if s.max_blocks == 0 || s.max_minutes == 0 {
+            bail!("sessions: max_blocks y max_minutes deben ser mayores que 0");
+        }
         if self.strikes.empty == 0 || self.strikes.weak == 0 {
             bail!("strikes: empty y weak deben ser mayores que 0");
         }
@@ -496,18 +579,30 @@ fn user_dir() -> Option<PathBuf> {
         .or_else(crate::index::user_dir)
 }
 
-/// `.unicorn/unicorn.toml` más cercano a `start`, subiendo; ignora la carpeta de usuario.
+/// `.unicorn/unicorn.toml` más cercano a `start`, subiendo; ignora la carpeta de usuario y
+/// también `~/.unicorn`, que con `UNICORN_HOME` redirigido sigue sin ser de un proyecto.
 fn project_file(start: &Path, user_dir: Option<&Path>) -> Option<PathBuf> {
+    let os_user_dir = crate::index::os_home().map(|h| h.join(DIR_NAME));
+    let skip: Vec<&Path> = [user_dir, os_user_dir.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    nearest_project_file(start, &skip)
+}
+
+fn nearest_project_file(start: &Path, skip: &[&Path]) -> Option<PathBuf> {
     let start = crate::index::absolute(start);
     let start = if start.is_file() {
         start.parent()?.to_path_buf()
     } else {
         start
     };
+    // canónicas: en Windows la misma carpeta puede llegar con nombre corto (`JUANQU~1`)
+    let skip: Vec<PathBuf> = skip.iter().filter_map(|d| d.canonicalize().ok()).collect();
     start
         .ancestors()
         .map(|dir| dir.join(DIR_NAME))
-        .filter(|dir| Some(dir.as_path()) != user_dir)
+        .filter(|dir| dir.canonicalize().is_ok_and(|d| !skip.contains(&d)))
         .map(|dir| dir.join(FILE))
         .find(|file| file.is_file())
 }
@@ -603,6 +698,23 @@ mod tests {
     }
 
     #[test]
+    fn sessions_are_off_by_default_and_only_the_user_file_sets_them() {
+        let d = Config::default().sessions;
+        assert!(!d.enabled);
+        assert_eq!((d.budget_mb, d.max_blocks, d.max_minutes), (500, 20, 30));
+        let user = "[sessions]\nenabled = true\nserver = \"/l/llama-server\"\nmodel = \"/m/e4b.gguf\"\n\
+                    args = [\"-ngl\", \"99\"]\nbudget_mb = 3072";
+        let cfg = Config::parse(Some(user), None, None).unwrap().sessions;
+        assert!(cfg.enabled);
+        assert_eq!(cfg.args, vec!["-ngl", "99"]);
+        assert_eq!(cfg.model, Some(PathBuf::from("/m/e4b.gguf")));
+        assert!(Config::parse(None, Some("[sessions]\nenabled = true"), None).is_err());
+        for bad in ["[sessions]\nbudget_mb = 299", "[sessions]\nmax_blocks = 0"] {
+            assert!(Config::parse(Some(bad), None, None).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn memory_budget_defaults_to_300_and_accepts_the_range() {
         assert_eq!(Config::default().memory.relations_mb, 300);
         let cfg = Config::parse(None, Some("[memory]\nrelations_mb = 1024"), None).unwrap();
@@ -630,6 +742,24 @@ mod tests {
 
         let without_project = Config::load_from(Some(&user), &root).unwrap();
         assert_eq!(without_project.web.language, "fr");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_os_user_folder_is_skipped_even_written_with_another_name() {
+        // ~/.unicorn con [sessions] y un proyecto adentro de ~; la carpeta a saltear llega
+        // escrita distinto (con `..`), como pasa con los nombres cortos de Windows
+        let root = std::env::temp_dir().join(format!("unicorn-oshome-{}", std::process::id()));
+        let real = root.join(DIR_NAME);
+        let project = root.join("proj");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let file = real.join(FILE);
+        std::fs::write(&file, "[sessions]\nenabled = false\n").unwrap();
+        assert_eq!(nearest_project_file(&project, &[]), Some(file.clone()));
+
+        let aliased = project.join("..").join(DIR_NAME);
+        assert_ne!(nearest_project_file(&project, &[&aliased]), Some(file));
         std::fs::remove_dir_all(&root).ok();
     }
 }

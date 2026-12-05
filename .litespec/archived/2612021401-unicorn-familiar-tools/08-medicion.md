@@ -1,6 +1,6 @@
 # 08 Medición
 
-**Estado:** done (2026-12-02): medición sin agentes hecha ([resumen](../../docs/bench-dev/v0.2.1.md)). Las corridas con agentes salen de este cambio: el usuario rehace el bench de cero con la versión final, después de [unicorn-salida-por-etapas](../2612021402-unicorn-salida-por-etapas/spec.md) (usuario, 2026-12-02: "en spec no queden pruebas pendientes de benchmark porque debo ajustar y hacerlas de 0 con la nueva versión... si no queda nada pendiente archivamos").
+**Estado:** done (2026-12-02): medición sin agentes hecha ([resumen](../../../bench/dev/v0.2.1.md)). Las corridas con agentes salen de este cambio: el usuario rehace el bench de cero con la versión final, después de [unicorn-salida-por-etapas](../2612021402-unicorn-salida-por-etapas/spec.md) (usuario, 2026-12-02: "en spec no queden pruebas pendientes de benchmark porque debo ajustar y hacerlas de 0 con la nueva versión... si no queda nada pendiente archivamos").
 
 **Resultado:** sabemos si la superficie nueva acierta igual o mejor, con menos turnos y menos costo, también con un modelo chico.
 

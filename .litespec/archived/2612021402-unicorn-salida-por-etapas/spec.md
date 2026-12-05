@@ -66,14 +66,14 @@ El texto exacto de cada mensaje se fija en el paso 02; esta es la forma acordada
 ## Verificación global
 
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets` (también `--no-default-features`), `cargo test --workspace` y `go test` del instalador, en verde.
-- Primer acierto sin agentes no peor que lo medido en [bench-dev/v0.2.1.md](../../docs/bench-dev/v0.2.1.md) (llama.cpp 44/58; repo desconocido 18/27 en `admin eval`).
+- Primer acierto sin agentes no peor que lo medido en [bench-dev/v0.2.1.md](../../../bench/dev/v0.2.1.md) (llama.cpp 44/58; repo desconocido 18/27 en `admin eval`).
 - Ninguna salida de búsqueda supera los topes de `unicorn.toml` (~1.100 tokens).
 - Skill, MCP (`run::guide`, que sale de `skills/unicorn/SKILL.md`), README y docs vivas describen la misma superficie.
 
 ## Resultado de la verificación global (2026-12-02)
 
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` con y sin `--no-default-features`, `cargo test --workspace` (246) y con `--no-default-features` (203), `go vet` y `go test` del instalador: en verde. Build `--features embeddings`: compila.
-- Primer acierto sin agentes no peor que v0.2.1: llama 44/58 =, repo desconocido 12/18 = (ver nota del 14/18 en [bench-dev](../../docs/bench-dev/v0.2.1.md#salida-por-etapas-2026-12-02)), sin sesgo 5/9, 5/9 y 4/9 → 5/9.
+- Primer acierto sin agentes no peor que v0.2.1: llama 44/58 =, repo desconocido 12/18 = (ver nota del 14/18 en [bench-dev](../../../bench/dev/v0.2.1.md#salida-por-etapas-2026-12-02)), sin sesgo 5/9, 5/9 y 4/9 → 5/9.
 - Salidas dentro del tope: mediana ~2.500 caracteres (~1.040 tokens) en los benches; test `a_large_output_stays_within_the_budget_in_two_levels`.
 - Skill, MCP, README y docs vivas describen la misma superficie.
 - Linux y macOS: las pruebas por sistema están en CI (`.github/workflows/release.yml`, job `test`) y corren al hacer push; aquí solo se verificó Windows.

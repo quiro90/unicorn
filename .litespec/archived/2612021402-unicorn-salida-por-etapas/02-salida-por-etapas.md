@@ -54,7 +54,7 @@
 
 - Con el fixture `tests/fixtures/basic`: `unicorn rg -n fn src --words "opacity"` muestra `-- high relevance` con el fragmento de opacity primero; los archivos sin opacity ni sinónimos aparecen en `-- omitted N files` si son 2 o más.
 - `unicorn rg -c fn src` muestra el total sumado.
-- Primer acierto sin agentes (`unicorn admin eval … --no-index` y `bench/volume.py --familiar`) no peor que [bench-dev/v0.2.1.md](../../docs/bench-dev/v0.2.1.md).
+- Primer acierto sin agentes (`unicorn admin eval … --no-index` y `bench/volume.py --familiar`) no peor que [bench-dev/v0.2.1.md](../../../bench/dev/v0.2.1.md).
 
 ## Hecho
 

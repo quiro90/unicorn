@@ -43,5 +43,6 @@ unicode_categories = "0.1.1"
 icu_segmenter = "2.4.0"
 
 [target.'cfg(windows)'.dependencies]
-# Solo para que el daemon no herede la salida de quien lo lanza (`engine::spawn_daemon`).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }
+# Que el daemon no herede la salida de quien lo lanza (`engine::spawn_daemon`); en la memoria de
+# sesiones, la RAM máxima de `llama-server`, la RAM libre y la batería antes de levantarlo.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }

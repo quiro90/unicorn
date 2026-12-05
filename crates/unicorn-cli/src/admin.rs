@@ -1,4 +1,4 @@
-//! `unicorn admin index|status|eval|page|similar|stats|memory-eval`: mantenimiento. No está en
+//! `unicorn admin index|status|eval|page|similar|stats|memory-eval|sessions-eval`: mantenimiento. No está en
 //! la skill.
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -6,7 +6,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use unicorn_core::eval::{
-    EvalFile, QueryReport, hits_for, metrics as eval_metrics, render_report_compact,
+    EvalFile, EvalQuery, QueryReport, hits_for, metrics as eval_metrics, render_report_compact,
     render_report_json, resolve_relevant, summarize,
 };
 use unicorn_core::index::{self, DIR_NAME};
@@ -51,6 +51,10 @@ enum AdminCommand {
         #[arg(long, default_value_t = 7)]
         days: u64,
     },
+    /// Prototipo de la memoria de sesiones (paso 00): corre una variante de modelo sobre
+    /// historiales reales y escribe el reporte en una carpeta aparte, sin tocar ninguna base.
+    #[command(name = "sessions-eval")]
+    SessionsEval(Box<crate::sessions_eval::SessionsEvalArgs>),
 }
 
 #[derive(clap::Args)]
@@ -60,6 +64,9 @@ struct PathArgs {
     path: PathBuf,
 }
 
+/// URL de una página guardada en disco: solo arma los enlaces y la cabecera.
+const SAVED_PAGE_URL: &str = "https://example.com/";
+
 #[derive(clap::Args)]
 struct PageArgs {
     /// Archivo HTML.
@@ -68,7 +75,7 @@ struct PageArgs {
     #[arg(default_value = "")]
     question: String,
     /// URL de la página (para los enlaces y la cabecera).
-    #[arg(long, default_value = "https://example.com/")]
+    #[arg(long, default_value = SAVED_PAGE_URL)]
     url: String,
 }
 
@@ -93,6 +100,26 @@ enum ModeArg {
     Symbol,
     Semantic,
     Hybrid,
+}
+
+impl ModeArg {
+    /// Qué motores corren: `text` es la línea de base léxica; `hybrid`, texto con Blink.
+    fn options(mode: Option<ModeArg>) -> NeuralOptions {
+        NeuralOptions {
+            semantic_only: matches!(mode, Some(ModeArg::Semantic)),
+            lexical_only: matches!(mode, Some(ModeArg::Text)),
+            ..Default::default()
+        }
+    }
+
+    /// Modo de la consulta; sin modo, el que elija la recuperación.
+    fn query_mode(mode: Option<ModeArg>) -> Option<Mode> {
+        match mode {
+            Some(ModeArg::Symbol) => Some(Mode::Symbol),
+            Some(ModeArg::Text | ModeArg::Hybrid) => Some(Mode::Text),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -140,6 +167,7 @@ pub fn run(a: AdminArgs) -> Result<String> {
         AdminCommand::Similar(a) => similar_cmd(&a),
         AdminCommand::Stats(s) => crate::stats_view::run(s),
         AdminCommand::MemoryEval { days } => memory_eval(days),
+        AdminCommand::SessionsEval(a) => crate::sessions_eval::run(*a),
     }
 }
 
@@ -189,50 +217,13 @@ fn page_cmd(p: &PageArgs) -> Result<String> {
 
 /// Una línea `similitud<TAB>modelo<TAB>etiqueta` por texto, de mayor a menor. Los candidatos
 /// de una ruta van cada uno con el modelo de su tipo; los bloques de una página, con el de texto.
+/// Similitud medida, modelo y etiqueta de lo medido.
+type SimilarRow = (Option<f32>, neural::Model, String);
+
 fn similar_cmd(a: &SimilarArgs) -> Result<String> {
-    let rows: Vec<(Option<f32>, neural::Model, String)> = match &a.page {
-        Some(file) => {
-            let html = std::fs::read_to_string(file)
-                .with_context(|| format!("no se pudo leer {}", file.display()))?;
-            let blocks = unicorn_core::run::web::saved_page_blocks("https://example.com/", html);
-            let Some(sims) = neural::similarities(neural::Model::Text, &a.query, &blocks) else {
-                bail!("sin modelo de texto (falta o venció el tope)");
-            };
-            blocks
-                .iter()
-                .zip(sims)
-                .enumerate()
-                .map(|(i, (t, s))| {
-                    let head: String = t.chars().take(60).collect();
-                    let label = format!("block {i}: {}", head.replace('\n', " "));
-                    (s, neural::Model::Text, label)
-                })
-                .collect()
-        }
-        None => {
-            let mut q = Query::new(a.query.clone());
-            q.mode = Some(Mode::Text);
-            q.paths = vec![a.path.clone()];
-            q.limits.min_score = None;
-            let options = NeuralOptions {
-                lexical_only: true,
-                ..Default::default()
-            };
-            let ranked = neural::retrieve(&q, &options)?.ranked;
-            let candidates: Vec<_> = ranked
-                .into_iter()
-                .take(a.candidates)
-                .map(|r| r.candidate)
-                .collect();
-            neural::candidate_similarities(&a.query, &candidates)
-                .into_iter()
-                .zip(&candidates)
-                .map(|((m, s), c)| {
-                    let label = format!("{}:{}-{}", c.origin.path(), c.start_line(), c.end_line());
-                    (s, m, label)
-                })
-                .collect()
-        }
+    let rows = match &a.page {
+        Some(file) => page_similarities(file, &a.query)?,
+        None => path_similarities(a)?,
     };
     let mut rows: Vec<(f32, neural::Model, String)> = rows
         .into_iter()
@@ -245,6 +236,52 @@ fn similar_cmd(a: &SimilarArgs) -> Result<String> {
     Ok(rows
         .iter()
         .map(|(s, m, l)| format!("{s:.3}\t{}\t{l}\n", m.name()))
+        .collect())
+}
+
+/// Bloques de una página HTML guardada contra la consulta (modelo de texto).
+fn page_similarities(file: &Path, query: &str) -> Result<Vec<SimilarRow>> {
+    let html = std::fs::read_to_string(file)
+        .with_context(|| format!("no se pudo leer {}", file.display()))?;
+    let blocks = unicorn_core::run::web::saved_page_blocks(SAVED_PAGE_URL, html);
+    let Some(sims) = neural::similarities(neural::Model::Text, query, &blocks) else {
+        bail!("sin modelo de texto (falta o venció el tope)");
+    };
+    Ok(blocks
+        .iter()
+        .zip(sims)
+        .enumerate()
+        .map(|(i, (t, s))| {
+            let head: String = t.chars().take(60).collect();
+            let label = format!("block {i}: {}", head.replace('\n', " "));
+            (s, neural::Model::Text, label)
+        })
+        .collect())
+}
+
+/// Los primeros candidatos léxicos de `a.path` contra la consulta, cada uno con su modelo.
+fn path_similarities(a: &SimilarArgs) -> Result<Vec<SimilarRow>> {
+    let mut q = Query::new(a.query.clone());
+    q.mode = Some(Mode::Text);
+    q.paths = vec![a.path.clone()];
+    q.limits.min_score = None;
+    let options = NeuralOptions {
+        lexical_only: true,
+        ..Default::default()
+    };
+    let ranked = neural::retrieve(&q, &options)?.ranked;
+    let candidates: Vec<_> = ranked
+        .into_iter()
+        .take(a.candidates)
+        .map(|r| r.candidate)
+        .collect();
+    Ok(neural::candidate_similarities(&a.query, &candidates)
+        .into_iter()
+        .zip(&candidates)
+        .map(|((m, s), c)| {
+            let label = format!("{}:{}-{}", c.origin.path(), c.start_line(), c.end_line());
+            (s, m, label)
+        })
         .collect())
 }
 
@@ -266,55 +303,12 @@ fn eval(a: EvalArgs, index_dir: Option<&Path>) -> Result<String> {
     } else {
         base.join(&file.root)
     };
-    let options = NeuralOptions {
-        semantic_only: matches!(a.mode, Some(ModeArg::Semantic)),
-        // `text` es la línea de base léxica; `hybrid`, texto con Blink
-        lexical_only: matches!(a.mode, Some(ModeArg::Text)),
-        ..Default::default()
-    };
+    let options = ModeArg::options(a.mode);
     let mut reports = Vec::new();
     for eq in &file.queries {
-        let mut q = Query::new(eq.query.clone());
-        q.paths = vec![root.clone()];
-        q.include = eq.include.clone();
-        q.exclude = eq.exclude.clone();
-        q.mode = match a.mode {
-            Some(ModeArg::Symbol) => Some(Mode::Symbol),
-            Some(ModeArg::Text | ModeArg::Hybrid) => Some(Mode::Text),
-            _ => None,
-        };
-        q.use_index = !a.no_index;
-        q.proximity = !a.no_proximity;
-        q.index_dir = index_dir.map(Path::to_path_buf);
-        q.expansion = QueryExpansion {
-            stem: a.stem,
-            synonyms: !a.no_synonyms,
-            prf: a.prf,
-        };
+        let q = eval_query(eq, &root, &a, index_dir);
         let relevant = resolve_relevant(&root, &eq.relevant);
-        let start = Instant::now();
-        let retrieved = neural::retrieve(&q, &options)?;
-        let retrieve_ms = ms_since(start);
-        // métricas sobre la lista completa, antes de los límites de build_context
-        let metrics_start = Instant::now();
-        let hits = hits_for(&retrieved.ranked, &relevant);
-        let candidates = retrieved.ranked.len();
-        let metrics = eval_metrics(&hits, relevant.len(), a.k);
-        let ranking_ms = retrieve_ms + ms_since(metrics_start);
-        let context_start = Instant::now();
-        let response = build_context(&q, retrieved);
-        let latency_ms = retrieve_ms + ms_since(context_start);
-        reports.push(QueryReport {
-            id: eq.id.clone(),
-            query: eq.query.clone(),
-            relevant: relevant.len(),
-            metrics,
-            first_hit_rank: hits.iter().position(|h| !h.is_empty()).map(|i| i + 1),
-            candidates,
-            tokens: tokens_for(response.chars.used),
-            latency_ms,
-            ranking_ms,
-        });
+        reports.push(measure(eq, &q, &relevant, &options, a.k)?);
     }
     let report = summarize(reports, a.k);
     Ok(match a.format {
@@ -323,41 +317,62 @@ fn eval(a: EvalArgs, index_dir: Option<&Path>) -> Result<String> {
     })
 }
 
+/// La consulta de una entrada del archivo de evaluación, con las opciones de la línea de comandos.
+fn eval_query(eq: &EvalQuery, root: &Path, a: &EvalArgs, index_dir: Option<&Path>) -> Query {
+    let mut q = Query::new(eq.query.clone());
+    q.paths = vec![root.to_path_buf()];
+    q.include = eq.include.clone();
+    q.exclude = eq.exclude.clone();
+    q.mode = ModeArg::query_mode(a.mode);
+    q.use_index = !a.no_index;
+    q.proximity = !a.no_proximity;
+    q.index_dir = index_dir.map(Path::to_path_buf);
+    q.expansion = QueryExpansion {
+        stem: a.stem,
+        synonyms: !a.no_synonyms,
+        prf: a.prf,
+    };
+    q
+}
+
+/// Corre una consulta y mide calidad y tiempos. Las métricas van sobre la lista completa,
+/// antes de los límites de `build_context`.
+fn measure(
+    eq: &EvalQuery,
+    q: &Query,
+    relevant: &[(String, Option<[u32; 2]>)],
+    options: &NeuralOptions,
+    k: usize,
+) -> Result<QueryReport> {
+    let start = Instant::now();
+    let retrieved = neural::retrieve(q, options)?;
+    let retrieve_ms = ms_since(start);
+    let metrics_start = Instant::now();
+    let hits = hits_for(&retrieved.ranked, relevant);
+    let candidates = retrieved.ranked.len();
+    let metrics = eval_metrics(&hits, relevant.len(), k);
+    let ranking_ms = retrieve_ms + ms_since(metrics_start);
+    let context_start = Instant::now();
+    let response = build_context(q, retrieved);
+    let latency_ms = retrieve_ms + ms_since(context_start);
+    Ok(QueryReport {
+        id: eq.id.clone(),
+        query: eq.query.clone(),
+        relevant: relevant.len(),
+        metrics,
+        first_hit_rank: hits.iter().position(|h| !h.is_empty()).map(|i| i + 1),
+        candidates,
+        tokens: tokens_for(response.chars.used),
+        latency_ms,
+        ranking_ms,
+    })
+}
+
 /// `admin memory-eval`: una línea por variante.
 fn memory_eval(days: u64) -> Result<String> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let home = std::env::var_os(var)
-        .map(PathBuf::from)
-        .context("no home folder")?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs();
-    let cutoff = now.saturating_sub(days * 24 * 60 * 60);
-    let work = unicorn_core::index::temp_state_dir().join("memory-eval");
+    let home = index::os_home().context("no home folder")?;
+    let cutoff = unicorn_core::walk::unix_now().saturating_sub(days * 24 * 60 * 60);
+    let work = index::temp_state_dir().join("memory-eval");
     let reports = unicorn_core::memory::eval::evaluate(&home, cutoff, &work)?;
-    let pct = |a: usize, b: usize| {
-        if b == 0 {
-            0.0
-        } else {
-            100.0 * a as f64 / b as f64
-        }
-    };
-    let mut out = format!(
-        "cutoff: {days} days ago
-"
-    );
-    for r in reports {
-        out.push_str(&format!(
-            "{:<5} turns {:>5}  line shown {:>5} ({:>5.1}%)  hits {:>5} ({:>5.1}% of shown)  saved {:>5}
-",
-            r.variant,
-            r.turns,
-            r.shown,
-            pct(r.shown, r.turns),
-            r.hits,
-            pct(r.hits, r.shown),
-            r.saved
-        ));
-    }
-    Ok(out)
+    Ok(unicorn_core::memory::eval::render(&reports, days))
 }

@@ -33,6 +33,12 @@ pub enum Tool {
     Web,
     Curl,
     InvokeWebRequest,
+    Fd,
+    Tree,
+    /// `git grep`: el único subcomando de git que se acepta (ver [`join_subcommand`]).
+    GitGrep,
+    /// `findstr` de Windows: flags con `/`.
+    Findstr,
 }
 
 impl Tool {
@@ -55,6 +61,10 @@ impl Tool {
             "web" => Tool::Web,
             "curl" => Tool::Curl,
             "invoke-webrequest" | "iwr" | "wget" => Tool::InvokeWebRequest,
+            "fd" | "fdfind" => Tool::Fd,
+            "tree" => Tool::Tree,
+            "git grep" => Tool::GitGrep,
+            "findstr" => Tool::Findstr,
             _ => return None,
         })
     }
@@ -75,13 +85,19 @@ impl Tool {
             Tool::Web => "web",
             Tool::Curl => "curl",
             Tool::InvokeWebRequest => "Invoke-WebRequest",
+            Tool::Fd => "fd",
+            Tool::Tree => "tree",
+            Tool::GitGrep => "git grep",
+            Tool::Findstr => "findstr",
         }
     }
 
     pub fn family(self) -> Family {
         match self {
-            Tool::Rg | Tool::Grep | Tool::SelectString => Family::Search,
-            Tool::Find | Tool::Ls | Tool::GetChildItem => Family::Files,
+            Tool::Rg | Tool::Grep | Tool::SelectString | Tool::GitGrep | Tool::Findstr => {
+                Family::Search
+            }
+            Tool::Find | Tool::Ls | Tool::GetChildItem | Tool::Fd | Tool::Tree => Family::Files,
             Tool::Cat | Tool::Head | Tool::Tail | Tool::Sed | Tool::GetContent => Family::Read,
             Tool::Web => Family::Web,
             Tool::Curl | Tool::InvokeWebRequest => Family::Fetch,
@@ -100,6 +116,7 @@ impl Tool {
         match self {
             _ if self.is_powershell() => Style::PowerShell,
             Tool::Find => Style::Find,
+            Tool::Findstr => Style::Slash,
             _ => Style::Gnu,
         }
     }
@@ -109,6 +126,9 @@ impl Tool {
         let flags: &[&str] = match self {
             Tool::Rg => RG_VALUE_FLAGS,
             Tool::Grep => GREP_VALUE_FLAGS,
+            Tool::GitGrep => GIT_GREP_VALUE_FLAGS,
+            Tool::Fd => FD_VALUE_FLAGS,
+            Tool::Tree => TREE_VALUE_FLAGS,
             Tool::SelectString => SELECT_STRING_VALUE_FLAGS,
             Tool::GetChildItem => GET_CHILD_ITEM_VALUE_FLAGS,
             Tool::GetContent => GET_CONTENT_VALUE_FLAGS,
@@ -117,7 +137,7 @@ impl Tool {
             Tool::Head | Tool::Tail => HEAD_TAIL_VALUE_FLAGS,
             Tool::Sed => SED_VALUE_FLAGS,
             Tool::Curl => CURL_VALUE_FLAGS,
-            Tool::Ls | Tool::Cat | Tool::Web => &[],
+            Tool::Ls | Tool::Cat | Tool::Web | Tool::Findstr => &[],
         };
         flags.contains(&flag)
     }
@@ -125,6 +145,19 @@ impl Tool {
     /// Clasifica los argumentos con el estilo de la herramienta.
     pub fn scan(self, argv: &[String]) -> Vec<Arg> {
         args::scan(argv, self.style(), |f| self.takes_value(f))
+    }
+}
+
+/// `git grep …` llega como dos argumentos; Unicorn lo trata como un solo comando (`"git grep"`)
+/// para que `git` con cualquier otro subcomando nunca se reconozca.
+pub fn join_subcommand(argv: &[String]) -> Vec<String> {
+    match argv {
+        [git, grep, rest @ ..] if git.eq_ignore_ascii_case("git") && grep == "grep" => {
+            std::iter::once("git grep".to_owned())
+                .chain(rest.iter().cloned())
+                .collect()
+        }
+        _ => argv.to_vec(),
     }
 }
 
@@ -187,6 +220,9 @@ pub fn is_direct(tool: Tool, parsed: &[Arg]) -> bool {
             "-fls",
         ]),
         Tool::Rg => has(&["--pre", "--pre-glob", "--hostname-bin"]),
+        Tool::Fd => has(&["-x", "--exec", "-X", "--exec-batch"]),
+        Tool::Tree => has(&["-o"]),
+        Tool::GitGrep => has(&["-O", "--open-files-in-pager"]),
         Tool::Sed => !sed_prints_only(parsed),
         _ => false,
     }
@@ -327,6 +363,66 @@ const GREP_VALUE_FLAGS: &[&str] = &[
     "-D",
     "--devices",
     "--label",
+];
+const GIT_GREP_VALUE_FLAGS: &[&str] = &[
+    "-e",
+    "-f",
+    "-A",
+    "--after-context",
+    "-B",
+    "--before-context",
+    "-C",
+    "--context",
+    "-m",
+    "--max-count",
+    "--max-depth",
+    "--threads",
+    "-O",
+    "--open-files-in-pager",
+];
+const FD_VALUE_FLAGS: &[&str] = &[
+    "-e",
+    "--extension",
+    "-t",
+    "--type",
+    "-d",
+    "--max-depth",
+    "--min-depth",
+    "--exact-depth",
+    "-E",
+    "--exclude",
+    "-x",
+    "--exec",
+    "-X",
+    "--exec-batch",
+    "-c",
+    "--color",
+    "-j",
+    "--threads",
+    "-S",
+    "--size",
+    "--changed-within",
+    "--changed-before",
+    "-o",
+    "--owner",
+    "--base-directory",
+    "--path-separator",
+    "--search-path",
+    "--max-results",
+    "--ignore-file",
+    "--format",
+];
+const TREE_VALUE_FLAGS: &[&str] = &[
+    "-L",
+    "-P",
+    "-I",
+    "-o",
+    "-H",
+    "-T",
+    "--filelimit",
+    "--timefmt",
+    "--charset",
+    "--sort",
 ];
 const SELECT_STRING_VALUE_FLAGS: &[&str] = &[
     "-pattern",

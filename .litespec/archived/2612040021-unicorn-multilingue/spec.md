@@ -88,5 +88,5 @@ Las raíces y las stopwords salen del idioma detectado del documento (paso 04), 
 ## Cierre
 
 - Verificación completa en el paso 05: fmt, clippy y tests del workspace en verde; `bench/multilingue --label final` 51/37/46 y `bench/blink` igual que la base.
-- Docs vivas: [busqueda.md](../../docs/busqueda.md) (escrituras sin espacios, stopwords, `fold`, lo descartado, esquema 6), [cli.md](../../docs/cli.md) (`--words` sin patrón), [bench-dev/multilingue.md](../../docs/bench-dev/multilingue.md) y [index.md](../../docs/index.md) (punto 24). La skill y el instalador no cambian.
+- Docs vivas: [busqueda.md](../../docs/busqueda.md) (escrituras sin espacios, stopwords, `fold`, lo descartado, esquema 6), [cli.md](../../docs/cli.md) (`--words` sin patrón), [bench-dev/multilingue.md](../../../bench/dev/multilingue.md) y [index.md](../../docs/index.md) (punto 24). La skill y el instalador no cambian.
 - Limitaciones: sin prueba a mano con un agente real en otro idioma; coreano e hindi no mejoraron; `ja-nl2` sigue sin la evidencia.

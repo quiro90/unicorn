@@ -117,7 +117,7 @@ impl WebReader {
             "{base}/{id}/answers?site={site}&sort=votes&order=desc&pagesize={SE_ANSWERS}&filter=withbody"
         ))?;
         let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
-        let title = crate::sources::web::util::plain(&text(q, "title"));
+        let title = super::util::plain(&text(q, "title"));
         let mut html = format!("<h1>{title}</h1>{}", text(q, "body"));
         for a in answers["items"].as_array().into_iter().flatten() {
             let accepted = if a["is_accepted"].as_bool() == Some(true) {
@@ -131,17 +131,11 @@ impl WebReader {
                 text(a, "body")
             ));
         }
-        let extracted = convert(html, true);
-        Ok(Document {
-            url: url.to_owned(),
-            title: Some(title),
-            content: wrap_long_lines(&extracted.markdown),
-            warnings: vec![],
-            images: extracted.images,
-            links: vec![],
-            json: false,
-            anchors: extracted.anchors,
-        })
+        // los enlaces de la API no sirven para seguir leyendo
+        let mut extracted = convert(html, true);
+        extracted.title = Some(title);
+        extracted.links.clear();
+        Ok(document(url, extracted, false, vec![]))
     }
 }
 
@@ -240,7 +234,7 @@ fn readable_json(text: &str) -> Option<String> {
         .ok()
         .or_else(|| serde_json::from_str(&complete_prefix(trimmed)?).ok())?;
     let mut out = String::new();
-    json_lines(&value, "", &mut out);
+    super::json::json_lines(&value, "", &mut out);
     Some(out)
 }
 
@@ -274,57 +268,6 @@ fn complete_prefix(text: &str) -> Option<String> {
         }
     }
     last_end.map(|end| format!("{}]", &text[..end]))
-}
-
-fn json_lines(value: &serde_json::Value, prefix: &str, out: &mut String) {
-    use serde_json::Value;
-    let noise = |k: &str| {
-        k == "url"
-            || k.ends_with("_url")
-            || k == "node_id"
-            || k == "gravatar_id"
-            || k == "id"
-            || k == "verification"
-            || k == "signature"
-            || k == "payload"
-            || k == "site_admin"
-            || k == "user_view_type"
-            || k == "tree"
-            || k == "parents"
-            || k == "comment_count"
-            || k == "reactions"
-    };
-    match value {
-        Value::Object(map) => {
-            for (k, v) in map {
-                if noise(k) || v.is_null() {
-                    continue;
-                }
-                let key = if prefix.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{prefix}.{k}")
-                };
-                json_lines(v, &key, out);
-            }
-        }
-        Value::Array(items) => {
-            for (i, v) in items.iter().enumerate() {
-                if prefix.is_empty() {
-                    // listas de la raíz (commits, releases): un bloque por elemento
-                    out.push_str(&format!("## [{}]\n", i + 1));
-                    json_lines(v, "", out);
-                } else {
-                    json_lines(v, &format!("{prefix}[{i}]"), out);
-                }
-            }
-        }
-        Value::String(s) if s.contains('\n') => {
-            out.push_str(&format!("{prefix}:\n{s}\n"));
-        }
-        Value::String(s) => out.push_str(&format!("{prefix}: {s}\n")),
-        other => out.push_str(&format!("{prefix}: {other}\n")),
-    }
 }
 
 /// Parte las líneas de más de `WRAP` caracteres en los espacios: una sola línea enorme

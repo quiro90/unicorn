@@ -84,6 +84,11 @@ func shellRC(userHome, shell string) string {
 	return filepath.Join(userHome, ".profile")
 }
 
+// isUnicornLine reconoce la línea que agregó el manager para dir.
+func isUnicornLine(line, dir string) bool {
+	return strings.HasSuffix(strings.TrimSpace(line), rcMarker) && strings.Contains(line, dir)
+}
+
 func (m rcPathManager) line(dir string) string {
 	if m.shell == "fish" {
 		return fmt.Sprintf("fish_add_path %q %s", dir, rcMarker)
@@ -98,7 +103,7 @@ func (m rcPathManager) Add(dir string) (string, bool, error) {
 	}
 	content := string(data)
 	for line := range strings.SplitSeq(content, "\n") {
-		if strings.HasSuffix(strings.TrimSpace(line), rcMarker) && strings.Contains(line, dir) {
+		if isUnicornLine(line, dir) {
 			return m.rc, false, nil
 		}
 	}
@@ -117,7 +122,7 @@ func (m rcPathManager) Contains(dir string) bool {
 		return false
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
-		if strings.HasSuffix(strings.TrimSpace(line), rcMarker) && strings.Contains(line, dir) {
+		if isUnicornLine(line, dir) {
 			return true
 		}
 	}
@@ -135,7 +140,7 @@ func (m rcPathManager) Remove(dir string) (string, bool, error) {
 	var kept []string
 	changed := false
 	for line := range strings.SplitSeq(string(data), "\n") {
-		if strings.HasSuffix(strings.TrimSpace(line), rcMarker) && strings.Contains(line, dir) {
+		if isUnicornLine(line, dir) {
 			changed = true
 			continue
 		}

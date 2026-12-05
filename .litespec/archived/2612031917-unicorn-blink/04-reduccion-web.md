@@ -83,7 +83,7 @@ Los del pedido que entran: BM25 (existe), MMR (existe, pasa a vectores), RRF (ex
 - Skill: `web URL` muestra el `(#anchor)` y `web URL#anchor` lee esa sección (test de tokens en verde).
 - **Decisión:** el tope de `[web]` es el máximo y el corte por caída deja menos cuando hay poco relevante; no hay un segundo tope mayor.
 - Tests: `references_notes_and_labels_are_noise`, `the_block_most_like_the_rest_is_the_most_central`, `a_block_that_refers_back_brings_the_previous_sentence`, `an_acronym_brings_its_definition_and_code_its_introduction`, `a_block_that_refers_back_brings_the_sentence_it_needs`, `nothing_that_answers_gives_the_outline_and_is_not_answered`, `a_section_is_read_alone_and_whole`, `every_line_delivered_is_original_text`, `a_paragraph_already_shown_is_not_repeated_in_the_next_result`; los anteriores, con el formato nuevo de las secciones.
-- Medición en [bench-dev/blink.md](../../docs/bench-dev/blink.md#reducción-web-2026-12-04-paso-04): 5/9 → 7/9 hechos.
+- Medición en [bench-dev/blink.md](../../../bench/dev/blink.md#reducción-web-2026-12-04-paso-04): 5/9 → 7/9 hechos.
 - Checks: `cargo clippy -D warnings` limpio, `cargo test --workspace` (294 del núcleo) en verde.
 
 Docs: fuentes (proceso de reducción: limpieza, puntaje, TextRank, temas, contexto, rutas y anclas, `web URL#ancla`, repetidos entre resultados; motivo de cada umbral).

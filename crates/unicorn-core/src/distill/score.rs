@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 
 use super::{Block, Kind};
-use crate::run::fold;
+use crate::tokenize::fold;
 use crate::tokenize::tokenize;
 
 const K1: f32 = 1.2;
@@ -45,9 +45,9 @@ fn min_window(tokens: &[String], terms: &[String]) -> Option<usize> {
     (best != usize::MAX).then_some(best)
 }
 
-/// Puntaje de cada bloque contra `terms` (0 si no tiene ninguno).
-pub(super) fn scores(blocks: &[Block], terms: &[String]) -> Vec<f32> {
-    let docs: Vec<Vec<String>> = blocks.iter().map(block_tokens).collect();
+/// Puntaje de cada bloque contra `terms` (0 si no tiene ninguno). `docs` son los tokens de cada
+/// bloque ([`block_tokens`]).
+pub(super) fn scores(blocks: &[Block], docs: &[Vec<String>], terms: &[String]) -> Vec<f32> {
     let n = docs.len().max(1) as f32;
     let avg = docs.iter().map(Vec::len).sum::<usize>() as f32 / n;
     let idf: Vec<f32> = terms

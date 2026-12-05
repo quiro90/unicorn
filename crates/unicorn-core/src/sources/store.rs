@@ -6,7 +6,7 @@
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -68,9 +68,7 @@ pub fn definition_hash(definition: &str) -> String {
 }
 
 fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+    crate::walk::unix_now() as i64
 }
 
 /// Deja el esquema al día. Va en una transacción con bloqueo de escritura: varios procesos
@@ -207,6 +205,7 @@ impl Store {
     }
 
     /// La fuente puede ofrecerse a la IA.
+    #[cfg(test)]
     pub fn is_available(&self, source: &str, hash: &str) -> Result<bool> {
         Ok(!self.health(source, hash)?.disabled)
     }

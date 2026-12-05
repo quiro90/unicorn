@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,12 +42,8 @@ func detect(env environment) (detection, error) {
 				add(client.Name, kindSkill, file)
 			}
 		}
-		spec, ok := hookSpecs[client.Name]
-		if !ok {
-			continue
-		}
-		for _, target := range env.userHookFiles(client, spec, all) {
-			if data, err := os.ReadFile(target.path); err == nil && containsHooks(data, target.root, spec) {
+		for _, target := range env.userHookFiles(client, all) {
+			if data, err := os.ReadFile(target.path); err == nil && containsHooks(data, target.root, *client.hook) {
 				add(client.Name, kindHook, target.path)
 			}
 		}
@@ -109,35 +106,37 @@ func uninstall(env environment, ui UI) error {
 	for _, item := range found.items {
 		switch item.Kind { // unicorn.toml, los modelos y el índice se borran con <home>
 		case kindSkill:
-			fail(removeSkill(item.File))
+			fail(removeSkill(item.File, ui.Lang()))
 		case kindHook:
-			fail(removeHookEntries(item))
+			fail(removeHookEntries(item, ui.Lang()))
 		case kindKey:
-			fail(deleteKey(item.File))
+			fail(deleteKey(item.File, ui.Lang()))
 		case kindShortcut:
-			fail(removeShortcutFile(item.File))
+			fail(removeShortcutFile(item.File, ui.Lang()))
 		}
 	}
 	if _, _, err := env.path.Remove(binDir(env.home)); err != nil {
-		fail(fmt.Errorf("no se pudo quitar %s del PATH: %w", binDir(env.home), err))
+		fail(fmt.Errorf(text("no se pudo quitar %s del PATH: %w", "could not remove %s from the PATH: %w"), binDir(env.home), err))
 	}
+	fail(env.schedule.remove())
 	env.stopEngine(env.home)
 	if err := removeHome(env); err != nil {
-		fail(fmt.Errorf("no se pudo borrar %s: %w (cierra los clientes que usan unicorn y vuelve a desinstalar)", env.home, err))
+		fail(fmt.Errorf(text("no se pudo borrar %s: %w (cierra los clientes que usan unicorn y vuelve a desinstalar)",
+			"could not delete %s: %w (close the clients that use unicorn and uninstall again)"), env.home, err))
 	}
 
 	if len(failed) > 0 {
-		return fmt.Errorf("%s", text("quedaron cosas sin desinstalar", "some things were left installed"))
+		return errors.New(text("quedaron cosas sin desinstalar", "some things were left installed"))
 	}
 	ui.Info(text("Unicorn se desinstaló por completo.", "Unicorn was fully uninstalled."))
 	return nil
 }
 
 // removeSkill borra la carpeta unicorn/ de la skill, sin tocar las demás skills.
-func removeSkill(file string) error {
+func removeSkill(file string, lang language) error {
 	dir := filepath.Dir(file)
 	if filepath.Base(file) != "SKILL.md" || filepath.Base(dir) != skillFolder {
-		return fmt.Errorf("no se borra %s: no es la skill de unicorn", file)
+		return fmt.Errorf(lang.text("no se borra %s: no es la skill de unicorn", "%s is not deleted: it is not the unicorn skill"), file)
 	}
 	return os.RemoveAll(dir)
 }
@@ -150,7 +149,7 @@ func removeHome(env environment) error {
 	if err == nil {
 		return nil
 	}
-	if rel, relErr := filepath.Rel(env.home, env.self); env.self != "" && relErr == nil && !strings.HasPrefix(rel, "..") {
+	if env.self != "" && insideDir(env.self, env.home) {
 		return removeAfterExit(env.home)
 	}
 	return err

@@ -19,6 +19,14 @@ pub fn chars_for(tokens: usize) -> usize {
     tokens.saturating_mul(CHARS) / TOKENS
 }
 
+/// `s` cortado a `max` caracteres, con `…` si se cortó.
+pub fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", &s[..cut]),
+        None => s.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -29,5 +37,13 @@ mod tests {
         assert_eq!(estimate_tokens(&"x".repeat(6000)), 2500);
         assert_eq!(estimate_tokens("x"), 1);
         assert_eq!(estimate_tokens(""), 0);
+    }
+
+    #[test]
+    fn clip_counts_characters() {
+        assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip("abcd", 3), "abc…");
+        assert_eq!(clip("añoñú", 2), "añ…");
+        assert_eq!(clip("", 0), "");
     }
 }

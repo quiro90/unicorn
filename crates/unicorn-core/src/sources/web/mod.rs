@@ -7,6 +7,7 @@
 mod brave;
 mod ddg;
 mod hackernews;
+pub(crate) mod json;
 mod perplexity;
 pub(crate) mod reader;
 mod stackoverflow;
@@ -20,10 +21,11 @@ use anyhow::{Result, bail};
 
 pub use reader::{WebReader, html_document};
 
+use super::keys::Auth;
+
 use super::net::NetError;
 use super::{
     Client, KeyStore, Policy, Registry, Source, SourceClient, SourceKind, Store, TIMEOUT_GRACE,
-    resolve_key,
 };
 use crate::config::WebConfig;
 use crate::{Candidate, Origin, Query};
@@ -140,16 +142,6 @@ impl Request {
     }
 }
 
-/// Autenticación de una fuente que pide una key de API.
-pub(super) struct Auth {
-    /// Cabecera con la que viaja la key.
-    pub header: &'static str,
-    /// Lo que va antes de la key en la cabecera (`Bearer `), o nada.
-    pub prefix: &'static str,
-    /// Id de la key por defecto (`[web.keys]` de `unicorn.toml` lo cambia).
-    pub key_id: &'static str,
-}
-
 /// Motivo con el que queda desactivada una fuente cuya key rechaza el servidor.
 const INVALID_KEY_REASON: &str = "key inválida";
 
@@ -219,8 +211,7 @@ impl WebSource {
     /// solo en memoria: no entra en la URL, la caché, la salud ni los mensajes.
     pub fn with_key(mut self, key: &str) -> Self {
         if let Some(auth) = &self.spec.auth {
-            let value = format!("{}{key}", auth.prefix);
-            self.client = self.client.with_auth(auth.header, &value);
+            self.client = auth.apply(self.client, key);
         }
         self
     }
@@ -318,8 +309,7 @@ pub fn register(
     for name in SPECS.iter().map(|s| s.name) {
         let mut source = WebSource::preset(name, &client, Arc::clone(&store), config)?;
         if let Some(auth) = &source.spec.auth {
-            let id = config.keys.get(name).map_or(auth.key_id, String::as_str);
-            match resolve_key(keys, id) {
+            match auth.key(name, config, keys) {
                 Some(key) => source = source.with_key(&key),
                 None => continue,
             }

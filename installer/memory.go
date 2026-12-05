@@ -7,10 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"time"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 // La memoria de archivos es de unicorn (unicorn-core memory/): el Manager no abre su base,
@@ -138,7 +135,7 @@ func (s *ManagerService) MemoryExclude(project string, excluded bool) error {
 
 // SetMemoryBudget guarda el tope de la memoria en unicorn.toml ([memory] relations_mb).
 func (s *ManagerService) SetMemoryBudget(mb int) error {
-	return writeMemoryBudget(s.env.home, mb)
+	return writeMemoryBudget(s.env.home, mb, initialLanguage(s.env))
 }
 
 // memoryJSON corre `unicorn memory args…` y decodifica su salida en out (nil: se descarta).
@@ -153,32 +150,12 @@ func (s *ManagerService) memoryJSON(out any, args ...string) error {
 	return json.Unmarshal(data, out)
 }
 
-func writeMemoryBudget(home string, mb int) error {
-	if mb < memoryMinMB || mb > memoryMaxMB {
-		return fmt.Errorf("relations_mb must be between %d and %d", memoryMinMB, memoryMaxMB)
-	}
-	path := unicornConfigPath(home)
-	cfg, err := readTOML(path)
-	if err != nil {
-		return err
-	}
-	memory, _ := cfg["memory"].(map[string]any)
-	if memory == nil {
-		memory = map[string]any{}
-	}
-	memory["relations_mb"] = mb
-	cfg["memory"] = memory
-	data, err := toml.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	return writeFile(path, data)
-}
-
 // memoryRunner es cómo el Manager habla con el binario; los tests lo reemplazan.
 type memoryRunner struct {
 	// run corre un comando corto y devuelve su salida.
 	run func(home string, args ...string) ([]byte, error)
+	// long corre un comando que puede tardar (la calibración: varios minutos).
+	long func(home string, args ...string) ([]byte, error)
 	// start lanza un comando desprendido, sin esperarlo.
 	start func(home string, args ...string) error
 	// kill termina un proceso.
@@ -186,13 +163,23 @@ type memoryRunner struct {
 }
 
 func defaultMemoryRunner() memoryRunner {
-	return memoryRunner{run: runUnicorn, start: startUnicorn, kill: killProcess}
+	return memoryRunner{run: runUnicorn, long: runUnicornLong, start: startUnicorn, kill: killProcess}
 }
 
 func runUnicorn(home string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	return runUnicornFor(30*time.Second, home, args...)
+}
+
+// runUnicornLong le da una hora: la calibración prueba cuatro configuraciones con un modelo
+// de 5 GB y una entrada del tamaño de un bloque.
+func runUnicornLong(home string, args ...string) ([]byte, error) {
+	return runUnicornFor(time.Hour, home, args...)
+}
+
+func runUnicornFor(timeout time.Duration, home string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(binDir(home), binaryName()), args...)
+	cmd := exec.CommandContext(ctx, unicornBin(home), args...)
 	hideWindow(cmd)
 	out, err := cmd.Output()
 	var exit *exec.ExitError
@@ -203,7 +190,7 @@ func runUnicorn(home string, args ...string) ([]byte, error) {
 }
 
 func startUnicorn(home string, args ...string) error {
-	cmd := exec.Command(filepath.Join(binDir(home), binaryName()), args...)
+	cmd := exec.Command(unicornBin(home), args...)
 	if err := startDetached(cmd); err != nil {
 		return err
 	}

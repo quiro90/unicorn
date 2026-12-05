@@ -1,7 +1,6 @@
 //! Ruido de una página: avisos de relleno, listas de enlaces y etiquetas sueltas.
 use super::{Block, Kind};
-use crate::run::fold;
-use crate::tokenize::tokenize;
+use crate::tokenize::{fold_tokens, tokenize};
 
 /// Frases de relleno de una página (en minúsculas): un bloque corto que las tiene es ruido.
 const BOILERPLATE: [&str; 28] = [
@@ -71,7 +70,7 @@ pub(super) fn is_noise(b: &Block, terms: &[String]) -> bool {
         b.text.split_whitespace().count()
     };
     let names_the_question = || {
-        let toks = tokenize(&fold(&b.text));
+        let toks = fold_tokens(&b.text);
         terms.iter().any(|t| toks.contains(t))
     };
     let in_references = b.path.iter().any(|h| {

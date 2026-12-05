@@ -76,7 +76,7 @@ Aceptación global: con una exploración hecha sobre historiales reales, la lín
 ## Estado de la implementación (2026-12-04)
 
 - **Hecho:** `unicorn-core/src/memory/` (`store`, `events`, `history`, `git`, `explore`, `suggest`, `eval`), `[memory] relations_mb`, comandos ocultos `unicorn memory explore|status|list|forget|exclude` y `admin memory-eval`, eventos desde el CLI y el hook de Claude Code (`Edit|Write|MultiEdit|NotebookEdit`; `Read` se sacó por costo), integración al cerrar el daemon, pestaña Memorias del Manager con Controlar. Rust, Go y frontend en verde.
-- **Medido** ([bench-dev/memoria.md](../../docs/bench-dev/memoria.md)): exploración real de 280 historiales en 87 s (debug), base de 1,3 MB; con corte a 7 días la línea sale en el 13,9 % de los turnos y acierta el 63,2 %.
+- **Medido** ([bench-dev/memoria.md](../../../bench/dev/memoria.md)): exploración real de 280 historiales en 87 s (debug), base de 1,3 MB; con corte a 7 días la línea sale en el 13,9 % de los turnos y acierta el 63,2 %.
 - **Cambios sobre el diseño:** la lectura en caliente abre la base solo lectura (abrir en escritura recreaba el WAL en cada consulta); se comprueban como mucho 6 candidatos, primero por ruta y después sus primeros 4 KB. Los lectores van juntos en `memory/history.rs`. Se borran los proyectos que quedan sin archivos.
 - **Release (2026-12-04):** la sugerencia tarda p50 3,6 ms y p95 5,9 ms (24 consultas; la primera en frío, 21 ms), apenas sobre el objetivo de 5 ms. El hook cuesta ~85 ms por llamada en Windows (casi todo lanzar el proceso): por la regla del paso 02, `Read` salió del matcher.
 - **Pendiente:** verificación con Blink cuando el daemon está cargado, variante de ranking y prueba a mano del Manager.

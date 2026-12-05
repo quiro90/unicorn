@@ -51,7 +51,7 @@
 - CLI: `unicorn engine [--stop]` oculto; `admin status` con la línea `ENGINE:`.
 - Instalador: `environment.stopEngine` (corre `<home>/bin/unicorn engine --stop`) antes de escribir el binario y antes de borrar `<home>`.
 - Tests: 5 del daemon (vectores iguales al motor y una sola carga, segundo daemon que termina, plazo renovado por cada pedido y cierre, otro binario, sin daemon falla rápido), config 0/10/11, instalador (`TestInstallAndUninstallStopTheEngineFirst`).
-- **Medición** en [bench-dev/blink.md](../../docs/bench-dev/blink.md#daemon-de-embeddings-2026-12-03-paso-02): salidas idénticas; prosa y web ~0,85 s → ~0,1 s; la primera consulta cuesta como sin daemon.
+- **Medición** en [bench-dev/blink.md](../../../bench/dev/blink.md#daemon-de-embeddings-2026-12-03-paso-02): salidas idénticas; prosa y web ~0,85 s → ~0,1 s; la primera consulta cuesta como sin daemon.
 - Checks: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` (280 del núcleo), `gofmt`, `go vet`, `go test` en verde.
 - Pendiente (usuario): instalar encima con el daemon vivo en Windows; Linux y macOS sin probar a mano (los tests del canal corren en el CI de los 3 sistemas).
 

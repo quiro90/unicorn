@@ -9,24 +9,18 @@ use super::found::{Content, Hit, Output};
 use super::strikes::{Status, Tally};
 use crate::config::Output as Limits;
 use crate::model::Ranked;
-use crate::tokens::chars_for;
+use crate::tokens::{chars_for, clip};
 
 /// Caracteres de una línea mostrada.
 const LINE_CHARS: usize = 200;
 /// Tokens reservados para el pie (avisos, omitidos, `-- N more`, `TRY`/`STOP`).
 const FOOTER_TOKENS: usize = 70;
 
-fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_owned();
-    }
-    let cut: String = s.chars().take(max).collect();
-    format!("{cut}…")
-}
-
 /// Página en construcción con su presupuesto.
 struct Page {
     body: String,
+    /// Caracteres de `body`: se suman al escribir, así `fits` no recuenta todo el cuerpo.
+    body_chars: usize,
     foot: Vec<String>,
     total_chars: usize,
 }
@@ -35,13 +29,24 @@ impl Page {
     fn new(limits: &Limits) -> Self {
         Page {
             body: String::new(),
+            body_chars: 0,
             foot: vec![],
             total_chars: chars_for(limits.total_tokens.saturating_sub(FOOTER_TOKENS)),
         }
     }
 
     fn fits(&self, extra: &str) -> bool {
-        self.body.chars().count() + extra.chars().count() <= self.total_chars
+        self.body_chars + extra.chars().count() <= self.total_chars
+    }
+
+    fn set_body(&mut self, body: String) {
+        self.body_chars = body.chars().count();
+        self.body = body;
+    }
+
+    fn push(&mut self, text: &str) {
+        self.body_chars += text.chars().count();
+        self.body.push_str(text);
     }
 
     fn finish(self) -> String {
@@ -54,7 +59,8 @@ impl Page {
     }
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+/// `1 file` / `3 files`.
+pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -158,6 +164,7 @@ pub fn direct(name: &str, ran: &super::exec::Ran, limits: &Limits) -> String {
     let budget = chars_for(limits.total_tokens.saturating_sub(FOOTER_TOKENS));
     let mut s = format!("-- {name} ran as-is:\n");
     let mut shown = 0;
+    let mut used = s.chars().count();
     let stderr: Vec<&str> = ran.stderr.lines().collect();
     for l in ran
         .lines
@@ -165,10 +172,12 @@ pub fn direct(name: &str, ran: &super::exec::Ran, limits: &Limits) -> String {
         .map(String::as_str)
         .chain(stderr.iter().copied())
     {
-        if s.chars().count() + l.chars().count() + 1 > budget {
+        if used + l.chars().count() + 1 > budget {
             break;
         }
-        s.push_str(&clip(l, LINE_CHARS));
+        let line = clip(l, LINE_CHARS);
+        used += line.chars().count() + 1;
+        s.push_str(&line);
         s.push('\n');
         shown += 1;
     }
@@ -210,9 +219,6 @@ pub fn lines(
     let files: BTreeSet<&str> = hits.iter().map(|h| h.path.as_str()).collect();
     let mut page = Page::new(limits);
     let content_chars = chars_for(limits.content_tokens);
-    let mut high = String::new();
-    let mut shown: BTreeSet<usize> = BTreeSet::new();
-    let mut visible = Vec::new();
     let head = |count| {
         format!(
             "-- high relevance ({count} of {} in {}):\n",
@@ -224,8 +230,90 @@ pub fn lines(
         page.total_chars
             .saturating_sub(head(matches).chars().count()),
     );
-    for unit in &ranked.units {
-        if visible.len() >= limits.max_candidates {
+    let (high, shown, visible) =
+        high_relevance(&ranked.units, hits, intent, limits.max_candidates, room);
+    let level1 = visible.len();
+    if level1 > 0 {
+        let in_high = shown.iter().filter(|&&i| !hits[i].context).count();
+        page.set_body(head(in_high) + &high);
+        let annex: String = related(&visible)
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect();
+        if !annex.is_empty() && page.fits(&annex) {
+            page.push(&annex);
+        }
+    }
+    // etapa baja: el resto de las coincidencias, en el formato de la herramienta
+    let rest: Vec<usize> = ranked
+        .units
+        .iter()
+        .flat_map(|u| u.hits.iter().copied())
+        .filter(|&i| !hits[i].context && !shown.contains(&i))
+        .collect();
+    let mut listed = 0;
+    if !rest.is_empty() {
+        let head = if level1 > 0 {
+            "-- low relevance:\n".to_owned()
+        } else {
+            format!(
+                "-- {} in {}:\n",
+                plural(matches, "match", "matches"),
+                plural(files.len(), "file", "files")
+            )
+        };
+        if page.fits(&head) {
+            page.push(&head);
+            for &i in &rest {
+                let h = &hits[i];
+                let line = format!("{}:{}:{}\n", h.path, h.line, clip(h.text.trim_end(), 160));
+                if !page.fits(&line) {
+                    break;
+                }
+                page.push(&line);
+                listed += 1;
+            }
+        }
+    }
+    let shown_files: BTreeSet<&str> = shown
+        .iter()
+        .chain(&rest[..listed])
+        .filter(|&&i| !hits[i].context)
+        .map(|&i| hits[i].path.as_str())
+        .collect();
+    let top = visible.first().map(|u| u.path.as_str());
+    crate::stats::note_page(shown_files.len(), level1, top);
+    if let Some(line) = omitted_line(ranked.omitted_files, ("file", "files"), intent) {
+        page.foot.push(line);
+    }
+    let left: Vec<usize> = rest[listed..].to_vec();
+    if !left.is_empty() {
+        let files: BTreeSet<&str> = left.iter().map(|&i| hits[i].path.as_str()).collect();
+        page.foot.push(format!(
+            "-- {} more {} in {} (narrow with -g, a path or --words)",
+            left.len(),
+            if left.len() == 1 { "match" } else { "matches" },
+            plural(files.len(), "file", "files")
+        ));
+    }
+    common_foot(&mut page, out, max_lines, tally, try_names);
+    page.finish()
+}
+
+/// Etapa alta: los bloques de mayor puntaje que entran en `room`. Devuelve el texto, los
+/// índices de `hits` que quedaron a la vista y las unidades mostradas (con su cuerpo visible).
+fn high_relevance(
+    units: &[Unit],
+    hits: &[Hit],
+    intent: &Intent,
+    max_candidates: usize,
+    room: usize,
+) -> (String, BTreeSet<usize>, Vec<Unit>) {
+    let mut high = String::new();
+    let mut shown: BTreeSet<usize> = BTreeSet::new();
+    let mut visible = Vec::new();
+    for unit in units {
+        if visible.len() >= max_candidates {
             break;
         }
         let symbol = unit
@@ -251,16 +339,10 @@ pub fn lines(
             if let Some((n, text)) = row {
                 let sep = if matched.contains(&n) { ':' } else { '-' };
                 let text = clip(&text, LINE_CHARS);
-                block.push_str(&format!(
-                    "{n}{sep}{text}
-"
-                ));
+                block.push_str(&format!("{n}{sep}{text}\n"));
                 body.push((n, text));
             } else {
-                block.push_str(
-                    "…
-",
-                );
+                block.push_str("…\n");
             }
         }
         let left = room.saturating_sub(high.chars().count());
@@ -308,72 +390,7 @@ pub fn lines(
             ..unit.clone()
         });
     }
-    let level1 = visible.len();
-    if level1 > 0 {
-        let in_high = shown.iter().filter(|&&i| !hits[i].context).count();
-        page.body = head(in_high) + &high;
-        let annex: String = related(&visible)
-            .iter()
-            .map(|line| format!("{line}\n"))
-            .collect();
-        if !annex.is_empty() && page.fits(&annex) {
-            page.body.push_str(&annex);
-        }
-    }
-    // etapa baja: el resto de las coincidencias, en el formato de la herramienta
-    let rest: Vec<usize> = ranked
-        .units
-        .iter()
-        .flat_map(|u| u.hits.iter().copied())
-        .filter(|&i| !hits[i].context && !shown.contains(&i))
-        .collect();
-    let mut listed = 0;
-    if !rest.is_empty() {
-        let head = if level1 > 0 {
-            "-- low relevance:\n".to_owned()
-        } else {
-            format!(
-                "-- {} in {}:\n",
-                plural(matches, "match", "matches"),
-                plural(files.len(), "file", "files")
-            )
-        };
-        if page.fits(&head) {
-            page.body.push_str(&head);
-            for &i in &rest {
-                let h = &hits[i];
-                let line = format!("{}:{}:{}\n", h.path, h.line, clip(h.text.trim_end(), 160));
-                if !page.fits(&line) {
-                    break;
-                }
-                page.body.push_str(&line);
-                listed += 1;
-            }
-        }
-    }
-    let shown_files: BTreeSet<&str> = shown
-        .iter()
-        .chain(&rest[..listed])
-        .filter(|&&i| !hits[i].context)
-        .map(|&i| hits[i].path.as_str())
-        .collect();
-    let top = visible.first().map(|u| u.path.as_str());
-    crate::stats::note_page(shown_files.len(), level1, top);
-    if let Some(line) = omitted_line(ranked.omitted_files, ("file", "files"), intent) {
-        page.foot.push(line);
-    }
-    let left: Vec<usize> = rest[listed..].to_vec();
-    if !left.is_empty() {
-        let files: BTreeSet<&str> = left.iter().map(|&i| hits[i].path.as_str()).collect();
-        page.foot.push(format!(
-            "-- {} more {} in {} (narrow with -g, a path or --words)",
-            left.len(),
-            if left.len() == 1 { "match" } else { "matches" },
-            plural(files.len(), "file", "files")
-        ));
-    }
-    common_foot(&mut page, out, max_lines, tally, try_names);
-    page.finish()
+    (high, shown, visible)
 }
 
 /// `find`, `ls`, `Get-ChildItem`, `rg -l`, `-c`: una línea por elemento en el orden dado, con
@@ -391,14 +408,14 @@ pub fn paths(
         return no_results(out, tally);
     }
     let mut page = Page::new(limits);
-    page.body = format!("{head}\n");
+    page.set_body(format!("{head}\n"));
     let mut listed = 0;
     for item in items {
         let line = format!("{}\n", clip(item, LINE_CHARS));
         if !page.fits(&line) {
             break;
         }
-        page.body.push_str(&line);
+        page.push(&line);
         listed += 1;
     }
     crate::stats::note_page(listed, 0, None);
@@ -420,10 +437,13 @@ pub fn content_plain(out: &Output, c: &Content, limits: &Limits) -> String {
     let budget = chars_for(limits.total_tokens.saturating_sub(FOOTER_TOKENS));
     let mut s = String::new();
     let mut shown = 0;
+    let mut used = 0;
     for l in &c.lines {
-        if s.chars().count() + l.chars().count() + 1 > budget {
+        let len = l.chars().count();
+        if used + len + 1 > budget {
             break;
         }
+        used += len + 1;
         s.push_str(l);
         s.push('\n');
         shown += 1;
@@ -471,15 +491,9 @@ fn render_rows(title: &str, rows: &[Row]) -> String {
     let mut last = None;
     for (n, sep, text) in rows {
         if last.is_some_and(|l: u32| l + 1 < *n) {
-            out.push_str(
-                "…
-",
-            );
+            out.push_str("…\n");
         }
-        out.push_str(&format!(
-            "{n}{sep}{text}
-"
-        ));
+        out.push_str(&format!("{n}{sep}{text}\n"));
         last = Some(*n);
     }
     out
@@ -535,10 +549,7 @@ pub fn content_words(
                 '-'
             };
             let text = clip(text, LINE_CHARS);
-            block.push_str(&format!(
-                "{n}{sep}{text}
-"
-            ));
+            block.push_str(&format!("{n}{sep}{text}\n"));
             rows.push((coverage, (n, sep, text)));
         }
         if block.chars().count() > left {
@@ -563,21 +574,21 @@ pub fn content_words(
         }
     }
     if level1 > 0 {
-        page.body = format!(
+        page.set_body(format!(
             "-- high relevance ({} of {path}):\n{high}",
             plural(level1, "part", "parts")
-        );
+        ));
     }
     crate::stats::note_page(1, level1, c.path.as_deref().filter(|_| level1 > 0));
     if !rest.is_empty() {
-        page.body.push_str("-- low relevance:\n");
+        page.push("-- low relevance:\n");
         let mut listed = 0;
         for r in &rest {
             let line = format!("{r}\n");
             if !page.fits(&line) {
                 break;
             }
-            page.body.push_str(&line);
+            page.push(&line);
             listed += 1;
         }
         if listed < rest.len() {

@@ -1,5 +1,5 @@
 //! Dónde se declara un identificador, en cualquier lenguaje, sin parsear: un patrón por
-//! línea. Lo usan `unicorn def` y el ranking de `search` (la definición antes que los usos).
+//! línea. Lo usan la recuperación y el ranking de la salida (la definición antes que los usos).
 use std::sync::LazyLock;
 
 use regex::Regex;

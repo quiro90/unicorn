@@ -1,0 +1,53 @@
+# Estado: qué archivos deja Unicorn
+
+Todo es a nivel usuario; nada se instala en el sistema ni por proyecto, salvo lo que la persona cree a mano. `UNICORN_HOME` (solo tests) reemplaza las dos raíces:
+
+- **Instalación** (`neural::installation_home`: la carpeta que contiene el `bin/` del binario en uso): `unicorn.toml` de usuario (`config.rs` la prefiere), `config.toml`, `models/` y `run/engine.sock`.
+- **Usuario** (`index::user_dir`: `~/.unicorn`): `tmp/`, `stats.json` y `memory/`.
+
+Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario fuera de `bin/` (por ejemplo, desde `target/`).
+
+## `~/.unicorn`
+
+| Ruta | Qué es | Escribe | Lee |
+|---|---|---|---|
+| `bin/unicorn[.exe]` | el CLI | Manager (`installBinary`) | el agente (hook), el Manager |
+| `bin/unicorn-manager[.exe]` | copia del Manager, para modificar o desinstalar | Manager (`copySelf`) | acceso directo |
+| `bin/unicorn-manager.png` | ícono del `.desktop` (solo Linux) | Manager | escritorio |
+| `models/<modelo>/` + `manifest.json` | los dos Blink, con revisión, tamaños y sha256 | Manager (`models.go`) | `neural.rs` |
+| `unicorn.toml` | configuración de usuario (`[output]`, `[run]`, `[strikes]`, `[web]`, `[memory]`, `[ui]`) | la persona; el Manager `[ui] language`, `[memory] relations_mb` y `[sessions]` | `config.rs`, Manager |
+| `config.toml` | **otro archivo**: ajustes del motor semántico (`semantic_candidates`, `semantic_timeout_s`, `engine_idle_minutes`); se busca junto a `bin/` del binario en uso | la persona (opcional) | `neural.rs` |
+| `stats.json` | estadísticas por proyecto (`v: 1`), sin texto | CLI (`stats::record`) | `unicorn stats`, Manager (solo lectura) |
+| `installations.json` | registro del Manager: skill, hooks, claves (solo el id) y acceso directo | Manager | Manager |
+| `memory/relations.db`, `events.jsonl`, `explore.json`, `explore.lock` | memoria de archivos ([memoria.md](memoria.md)) | CLI, hook, daemon, `unicorn memory explore` | CLI (solo lectura), `unicorn memory` |
+| `tmp/sources.db` | caché web y salud de cada fuente | CLI | CLI |
+| `tmp/semantic.db` | caché de vectores cuando el proyecto no tiene índice | CLI | CLI |
+| `tmp/strikes.json` | strikes por proyecto | CLI | CLI |
+| `memory/sessions.db`, `sessions-events.jsonl`, `sessions.lock` | memoria de sesiones ([memoria.md](memoria.md#memoria-de-sesiones)) | `unicorn memory sessions`, `recall` (eventos) | `recall`, hook, `unicorn memory` |
+| `memory/sessions-setup.json`, `memory/calibrate/` | intervalo y última calibración; registros de cada prueba de `llama-server` | Manager, `sessions-calibrate` | Manager, la persona |
+| `llama/<vulkan\|cpu\|metal>/`, `models/gemma-4-e4b/` | `llama-server` y el modelo de la memoria de sesiones | Manager | `unicorn memory sessions` |
+| `tmp/memory-shown.json` | sugerencias de los últimos 10 minutos | CLI | CLI |
+| `tmp/memory-eval/` | bases de prueba de `admin memory-eval` | CLI | CLI |
+| `tmp/sessions-eval/<label>/` | `report.md`, `notes.md`, `grading.csv`, `blocks.jsonl`, `sessions.db` y `llama-server.log` de `admin sessions-eval` | CLI | la persona |
+| `run/engine.sock` | canal del daemon (Unix; en Windows es un named pipe) | `unicorn engine` | CLI |
+
+Sin `~/.unicorn`, lo de `tmp/` va a la temporal del sistema (`<tmp>/unicorn`).
+
+## En el proyecto
+
+- `.unicorn/index.db`: índice opcional (`unicorn admin index`; `UNICORN_INDEX_DIR` lo mueve). Junto a él, `semantic.db` y un `.gitignore` con `*` (`index::write_gitignore`), para que git no vea la carpeta.
+- `.unicorn/unicorn.toml`: configuración del proyecto (la más cercana hacia arriba), campo a campo sobre la de usuario.
+- La raíz del proyecto para estadísticas, strikes y memoria es la primera carpeta hacia arriba con `.unicorn/index.db` o `.git` (`stats::project_root`).
+
+## En cada cliente
+
+- Skill: `<carpeta de skills>/unicorn/SKILL.md` (una vez por carpeta, aunque la compartan varios clientes).
+- Hooks: un grupo de unicorn por evento dentro del JSON del cliente, con respaldo `<archivo>.bak-unicorn` antes de cada cambio. Rutas por cliente en [instalador.md](instalador.md).
+
+## Fuera de archivos
+
+- Claves de API: almacén seguro del sistema, servicio `unicorn`, cuenta = id (`UNICORN_KEY_*`). Una variable de entorno con el mismo id la reemplaza.
+- PATH de usuario: `HKCU\Environment\Path` en Windows; una línea marcada `# unicorn` en el rc del shell en Unix.
+- Acceso directo: `Unicorn Manager.lnk` (Menú Inicio), `unicorn-manager.desktop` (XDG) o `~/Applications/Unicorn Manager.app`.
+
+Desinstalar quita todo esto (ver [instalador.md](instalador.md)); los respaldos `.bak-unicorn` quedan.

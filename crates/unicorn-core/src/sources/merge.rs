@@ -77,7 +77,7 @@ pub(super) fn merge(mut lists: Vec<Retrieved>) -> Retrieved {
         .collect();
     let fused = rrf(pool.items.len(), &signals);
     let mut order: Vec<usize> = (0..fused.len()).collect();
-    order.sort_by(|&a, &b| fused[b].total_cmp(&fused[a]).then(a.cmp(&b)));
+    crate::fuse::sort_by_score(&mut order, &fused);
     let mut slots: Vec<Option<Ranked>> = pool.items.into_iter().map(Some).collect();
     merged.ranked = order.into_iter().filter_map(|i| slots[i].take()).collect();
     merged.low_confidence = !merged.ranked.iter().any(|r| r.score >= MEDIUM_SCORE);

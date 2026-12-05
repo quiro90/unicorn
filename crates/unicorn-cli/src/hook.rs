@@ -2,9 +2,11 @@
 //! persona. Lee el JSON del evento por stdin y responde por stdout en el formato del agente:
 //!
 //! - `pre-tool`: si la IA va a correr `rg …` (o `cat`, `Select-String`, `curl`…) en su terminal,
-//!   devuelve el mismo comando con `unicorn` delante. Claude Code: `Grep` y `Glob` se niegan con
-//!   el comando de Unicorn que los reemplaza. La web nativa (Claude Code: `WebSearch` y
-//!   `WebFetch`; Gemini CLI: `google_web_search` y `web_fetch`) se niega con `unicorn web …`.
+//!   devuelve el mismo comando con `unicorn` delante (también tras `cd X &&` y sin un `| head`
+//!   final). La búsqueda y el listado nativos (Claude Code `Grep`/`Glob`; Gemini y Qwen
+//!   `grep_search`, `glob`, `list_directory`) se niegan con el comando de Unicorn que los
+//!   reemplaza; la lectura nativa no. La web nativa (Claude Code `WebSearch`/`WebFetch`, Gemini
+//!   `google_web_search`/`web_fetch`, Qwen `web_search`/`web_fetch`) se niega con `unicorn web …`.
 //! - `session-start`: la guía de uso (la skill sin frontmatter) como contexto de la sesión.
 //!
 //! Nunca bloquea por un error propio: ante cualquier problema no imprime nada y sale con 0, así
@@ -14,7 +16,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
-use unicorn_core::run::{Shell, guide, wraps};
+use unicorn_core::run::{Shell, guide, rewrite};
 
 /// Formato de la respuesta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +25,9 @@ enum Agent {
     Claude,
     /// Como Claude, pero `updatedInput` solo vale con `permissionDecision: "allow"`.
     Codex,
-    /// Qwen Code, Qoder y Devin: el formato de Claude.
+    /// Qwen Code: el formato de Claude, con sus propias herramientas de búsqueda y web.
+    Qwen,
+    /// Qoder y Devin: el formato de Claude (sus herramientas nativas no están documentadas).
     ClaudeLike,
     /// `hookSpecificOutput.tool_input`, evento `BeforeTool`.
     Gemini,
@@ -34,7 +38,8 @@ impl Agent {
         Some(match name {
             "claude" => Agent::Claude,
             "codex" => Agent::Codex,
-            "qwen" | "qoder" | "devin" => Agent::ClaudeLike,
+            "qwen" => Agent::Qwen,
+            "qoder" | "devin" => Agent::ClaudeLike,
             "gemini" => Agent::Gemini,
             _ => return None,
         })
@@ -59,15 +64,13 @@ pub fn main(args: &[String]) {
     if std::io::stdin().read_to_string(&mut input).is_err() {
         return;
     }
-    if let Some(out) = respond(args, &input, &unicorn_command()) {
+    let event: Option<Value> = serde_json::from_str(&input).ok();
+    if let Some(out) = respond_to(args, event.as_ref(), &unicorn_command()) {
         println!("{out}");
     }
     // después de responder: el agente no espera por la memoria
     if args.first().is_some_and(|e| e == "pre-tool")
-        && let Some((cwd, path, edit)) = serde_json::from_str(&input)
-            .ok()
-            .as_ref()
-            .and_then(file_tool)
+        && let Some((cwd, path, edit)) = event.as_ref().and_then(file_tool)
     {
         unicorn_core::memory::record_tool(&cwd, &path, edit);
     }
@@ -92,41 +95,69 @@ fn file_tool(event: &Value) -> Option<(PathBuf, PathBuf, bool)> {
     Some((PathBuf::from(cwd), PathBuf::from(path), edit))
 }
 
-/// La respuesta para `args` (`<evento> --agent <cliente>`) y el JSON del agente; `None` si no
-/// hay nada que decir. `unicorn` es cómo invocar el binario en la shell del agente.
+/// Como [`respond_to`], con el JSON del agente como texto.
+#[cfg(test)]
 fn respond(args: &[String], input: &str, unicorn: &str) -> Option<String> {
-    let event = args.first()?.as_str();
+    respond_to(args, serde_json::from_str(input).ok().as_ref(), unicorn)
+}
+
+/// La respuesta para `args` (`<evento> --agent <cliente>`) y el evento del agente (`None` si no
+/// era JSON); `None` si no hay nada que decir. `unicorn` es cómo invocar el binario en la shell
+/// del agente.
+fn respond_to(args: &[String], event: Option<&Value>, unicorn: &str) -> Option<String> {
+    let hook = args.first()?.as_str();
     let agent = match args.get(1..)? {
         [flag, name] if flag == "--agent" => Agent::parse(name)?,
         _ => return None,
     };
-    let out = match event {
-        "session-start" => session_start(),
-        "pre-tool" => pre_tool(agent, &serde_json::from_str(input).ok()?, unicorn)?,
+    let out = match hook {
+        "session-start" => session_start(event),
+        "pre-tool" => pre_tool(agent, event?, unicorn)?,
         _ => return None,
     };
     Some(out.to_string())
 }
 
-fn session_start() -> Value {
+fn session_start(event: Option<&Value>) -> Value {
+    let mut context = guide().to_owned();
+    if let Some(line) = session_memory_line(event) {
+        context.push('\n');
+        context.push_str(&line);
+    }
     json!({"hookSpecificOutput": {
         "hookEventName": "SessionStart",
-        "additionalContext": guide(),
+        "additionalContext": context,
     }})
+}
+
+/// Con la memoria de sesiones activada, una línea con los temas del proyecto que tienen algo
+/// pendiente. Apagada, sin base o con la base ocupada: nada (la guía queda igual).
+fn session_memory_line(event: Option<&Value>) -> Option<String> {
+    if !crate::memory::sessions_config().enabled {
+        return None;
+    }
+    let cwd = event
+        .and_then(|e| e.get("cwd"))
+        .and_then(Value::as_str)
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())?;
+    let root = unicorn_core::stats::project_root(&cwd);
+    unicorn_core::memory::sessions::recall::start_line(
+        &unicorn_core::memory::dir()?,
+        &root.to_string_lossy(),
+    )
 }
 
 fn pre_tool(agent: Agent, event: &Value, unicorn: &str) -> Option<Value> {
     let tool = event.get("tool_name")?.as_str()?;
     let input = event.get("tool_input")?.as_object()?;
-    if agent == Agent::Claude && matches!(tool, "Grep" | "Glob") {
-        return Some(deny(&replacement(tool, input)?));
+    if let Some(search) = native_search(agent, tool) {
+        let reason = search.replacement(input)?;
+        return Some(deny_for(agent, &reason));
     }
     if let Some(command) = web_replacement(agent, tool, input) {
         let reason = format!("Use Unicorn in the terminal instead (search + summary): {command}");
-        return Some(match agent {
-            Agent::Gemini => json!({"decision": "deny", "reason": reason}),
-            _ => deny(&reason),
-        });
+        return Some(deny_for(agent, &reason));
     }
     if !SHELL_TOOLS.contains(&tool) {
         return None;
@@ -138,16 +169,11 @@ fn pre_tool(agent: Agent, event: &Value, unicorn: &str) -> Option<Value> {
         _ if agent == Agent::Claude || !cfg!(windows) => Shell::Posix,
         _ => Shell::Unknown,
     };
-    if !wraps(command, shell) {
-        return None;
-    }
+    let rewritten = rewrite(command, shell, unicorn)?;
     let mut updated = input.clone();
-    updated.insert(
-        "command".into(),
-        Value::String(format!("{unicorn} {}", command.trim_start())),
-    );
+    updated.insert("command".into(), Value::String(rewritten));
     Some(match agent {
-        Agent::Claude | Agent::ClaudeLike => json!({"hookSpecificOutput": {
+        Agent::Claude | Agent::Qwen | Agent::ClaudeLike => json!({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "updatedInput": updated,
         }}),
@@ -171,24 +197,98 @@ fn deny(reason: &str) -> Value {
     }})
 }
 
-/// El comando de Unicorn que reemplaza a `Grep` o `Glob`, con su patrón y su ruta.
-fn replacement(tool: &str, input: &Map<String, Value>) -> Option<String> {
-    let field = |name: &str| input.get(name).and_then(Value::as_str);
-    let path = field("path")
-        .map(|p| format!(" {}", quote(p)))
-        .unwrap_or_default();
-    let pattern = quote(field("pattern")?);
-    let command = if tool == "Grep" {
-        let glob = field("glob")
-            .map(|g| format!(" -g {}", quote(g)))
-            .unwrap_or_default();
-        format!("unicorn rg -n {pattern}{glob}{path} --words \"...\"")
-    } else {
-        format!("unicorn rg --files -g {pattern}{path}")
+/// La negación en el formato del agente.
+fn deny_for(agent: Agent, reason: &str) -> Value {
+    match agent {
+        Agent::Gemini => json!({"decision": "deny", "reason": reason}),
+        _ => deny(reason),
+    }
+}
+
+/// Qué hace una herramienta nativa de búsqueda y en qué campos trae el patrón y la carpeta.
+struct NativeSearch {
+    kind: SearchKind,
+    pattern: &'static str,
+    path: &'static str,
+    /// Filtro de archivos de la búsqueda de contenido (`*.rs`).
+    glob: Option<&'static str>,
+}
+
+enum SearchKind {
+    /// Contenido: `unicorn rg -n`.
+    Grep,
+    /// Nombres de archivo: `unicorn rg --files -g`.
+    Glob,
+    /// Una carpeta: `unicorn ls`.
+    List,
+}
+
+/// Las herramientas de búsqueda y listado propias de cada agente, con los campos confirmados
+/// en su código (paso 00 de `unicorn-captar-herramientas`). La lectura (`Read`, `read_file`)
+/// no está: los agentes la exigen antes de editar.
+fn native_search(agent: Agent, tool: &str) -> Option<NativeSearch> {
+    use SearchKind::*;
+    let search = |kind, pattern, path, glob| {
+        Some(NativeSearch {
+            kind,
+            pattern,
+            path,
+            glob,
+        })
     };
-    Some(format!(
-        "Use Unicorn in the terminal instead (ranked, fewer tokens): {command}"
-    ))
+    match (agent, tool) {
+        (Agent::Claude, "Grep") => search(Grep, "pattern", "path", Some("glob")),
+        (Agent::Claude, "Glob") => search(Glob, "pattern", "path", None),
+        // `search_file_content` es el nombre viejo de `grep_search` (sigue como alias)
+        (Agent::Gemini, "grep_search" | "search_file_content") => {
+            search(Grep, "pattern", "dir_path", Some("include_pattern"))
+        }
+        (Agent::Gemini, "glob") => search(Glob, "pattern", "dir_path", None),
+        (Agent::Gemini, "list_directory") => search(List, "", "dir_path", None),
+        (Agent::Qwen, "grep_search") => search(Grep, "pattern", "path", Some("glob")),
+        (Agent::Qwen, "glob") => search(Glob, "pattern", "path", None),
+        (Agent::Qwen, "list_directory") => search(List, "", "path", None),
+        _ => None,
+    }
+}
+
+impl NativeSearch {
+    /// El motivo de la negación, con el comando de Unicorn que la reemplaza. `None` (no se
+    /// niega) si falta el patrón.
+    fn replacement(&self, input: &Map<String, Value>) -> Option<String> {
+        let field = |name: &str| {
+            input
+                .get(name)
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+        };
+        let path = field(self.path)
+            .map(|p| format!(" {}", quote(p)))
+            .unwrap_or_default();
+        let command = match self.kind {
+            SearchKind::Grep => {
+                let pattern = quote(field(self.pattern)?);
+                let glob = self
+                    .glob
+                    .and_then(field)
+                    .map(|g| format!(" -g {}", quote(g)))
+                    .unwrap_or_default();
+                // sin `--words "..."` escrito: la IA lo copiaba con los puntos
+                format!(
+                    "unicorn rg -n {pattern}{glob}{path} \
+                     (add --words with your key terms to rank by meaning)"
+                )
+            }
+            SearchKind::Glob => format!(
+                "unicorn rg --files -g {}{path}",
+                quote(field(self.pattern)?)
+            ),
+            SearchKind::List => format!("unicorn ls{path}"),
+        };
+        Some(format!(
+            "Use Unicorn in the terminal instead (ranked, fewer tokens): {command}"
+        ))
+    }
 }
 
 /// El `unicorn web …` que reemplaza a la búsqueda o la lectura web nativa del agente (solo las
@@ -196,10 +296,11 @@ fn replacement(tool: &str, input: &Map<String, Value>) -> Option<String> {
 fn web_replacement(agent: Agent, tool: &str, input: &Map<String, Value>) -> Option<String> {
     let field = |name: &str| input.get(name).and_then(Value::as_str).map(str::trim);
     match (agent, tool) {
-        (Agent::Claude, "WebSearch") | (Agent::Gemini, "google_web_search") => {
-            Some(format!("unicorn web {}", quote(field("query")?)))
-        }
-        (Agent::Claude, "WebFetch") => {
+        (Agent::Claude, "WebSearch")
+        | (Agent::Gemini, "google_web_search")
+        | (Agent::Qwen, "web_search") => Some(format!("unicorn web {}", quote(field("query")?))),
+        // Qwen: los mismos campos que Claude (`url`, `prompt`)
+        (Agent::Claude, "WebFetch") | (Agent::Qwen, "web_fetch") => {
             let url = field("url")?;
             Some(match field("prompt").filter(|p| !p.is_empty()) {
                 Some(prompt) => format!("unicorn web {} {}", quote(url), quote(prompt)),
@@ -293,6 +394,32 @@ mod tests {
     }
 
     #[test]
+    fn compound_reads_keep_cd_and_drop_the_limit() {
+        let out = run(
+            "pre-tool",
+            "claude",
+            bash("cd src && rg -n decode 2>/dev/null | head -20"),
+        )
+        .unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"]["updatedInput"]["command"],
+            "cd src && unicorn rg -n decode"
+        );
+        let codex = run("pre-tool", "codex", bash("rg x | head -5")).unwrap();
+        assert_eq!(
+            codex["hookSpecificOutput"]["updatedInput"]["command"],
+            "unicorn rg x"
+        );
+        let input = json!({"tool_name": "run_shell_command",
+                           "tool_input": {"command": "grep -rn a . | head"}});
+        let gemini = run("pre-tool", "gemini", input).unwrap();
+        assert_eq!(
+            gemini["hookSpecificOutput"]["tool_input"]["command"],
+            "unicorn grep -rn a ."
+        );
+    }
+
+    #[test]
     fn each_agent_gets_its_format() {
         let codex = run("pre-tool", "codex", bash("rg x")).unwrap();
         assert_eq!(codex["hookSpecificOutput"]["permissionDecision"], "allow");
@@ -322,7 +449,7 @@ mod tests {
     #[test]
     fn what_is_not_a_simple_read_is_left_alone() {
         for command in [
-            "rg a | head",
+            "rg a | sort",
             "cargo test",
             "unicorn rg a",
             "sed -i 's/a/b/' x",
@@ -359,7 +486,13 @@ mod tests {
             out["hookSpecificOutput"]["updatedInput"]["command"],
             "unicorn Get-Content src/a.rs"
         );
-        assert!(run("pre-tool", "claude", ps("ls src")).is_none());
+        // `ls` de PowerShell es Get-ChildItem: se escribe el cmdlet
+        let out = run("pre-tool", "claude", ps("ls src")).unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"]["updatedInput"]["command"],
+            "unicorn Get-ChildItem src"
+        );
+        assert!(run("pre-tool", "claude", ps("curl https://x.dev")).is_none());
     }
 
     #[test]
@@ -372,9 +505,10 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(
-            reason.ends_with("unicorn rg -n 'fn decode' -g '*.rs' src --words \"...\""),
+            reason.contains("unicorn rg -n 'fn decode' -g '*.rs' src (add --words"),
             "{reason}"
         );
+        assert!(!reason.contains("\"...\""), "{reason}");
         let glob = json!({"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs"}});
         let reason = run("pre-tool", "claude", glob).unwrap()["hookSpecificOutput"]
             ["permissionDecisionReason"]
@@ -386,9 +520,51 @@ mod tests {
                 .ends_with("unicorn rg --files -g '**/*.rs'"),
             "{reason}"
         );
-        // solo en Claude Code
+        // `Grep` es de Claude Code: en Qoder y Devin los campos no están confirmados
         let grep = json!({"tool_name": "Grep", "tool_input": {"pattern": "x"}});
-        assert!(run("pre-tool", "qwen", grep).is_none());
+        assert!(run("pre-tool", "qwen", grep.clone()).is_none());
+        assert!(run("pre-tool", "qoder", grep).is_none());
+    }
+
+    #[test]
+    fn gemini_and_qwen_search_tools_are_denied_with_the_unicorn_command() {
+        let gemini = |input: Value| {
+            run("pre-tool", "gemini", input).unwrap()["reason"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let qwen = |input: Value| {
+            let out = run("pre-tool", "qwen", input).unwrap();
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+            out["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let glob = json!({"tool_name": "glob", "tool_input": {"pattern": "**/*.rs"}});
+        assert!(gemini(glob.clone()).ends_with("unicorn rg --files -g '**/*.rs'"));
+        assert!(qwen(glob).ends_with("unicorn rg --files -g '**/*.rs'"));
+        for name in ["grep_search", "search_file_content"] {
+            let grep = json!({"tool_name": name, "tool_input":
+                {"pattern": "decode", "dir_path": "src", "include_pattern": "*.rs"}});
+            assert!(gemini(grep).contains("unicorn rg -n decode -g '*.rs' src (add --words"));
+        }
+        let grep = json!({"tool_name": "grep_search",
+                          "tool_input": {"pattern": "decode", "path": "src"}});
+        assert!(qwen(grep).contains("unicorn rg -n decode src (add --words"));
+        let list = json!({"tool_name": "list_directory", "tool_input": {"dir_path": "src"}});
+        assert!(gemini(list).ends_with("unicorn ls src"));
+        let list = json!({"tool_name": "list_directory", "tool_input": {"path": "src"}});
+        assert!(qwen(list).ends_with("unicorn ls src"));
+        // la lectura nativa no se niega: los agentes la exigen antes de editar
+        for agent in ["gemini", "qwen"] {
+            let read = json!({"tool_name": "read_file", "tool_input": {"file_path": "a.rs"}});
+            assert!(run("pre-tool", agent, read).is_none());
+        }
+        // sin patrón, nada
+        let empty = json!({"tool_name": "grep_search", "tool_input": {"path": "src"}});
+        assert!(run("pre-tool", "qwen", empty).is_none());
     }
 
     #[test]
@@ -425,6 +601,18 @@ mod tests {
         assert!(
             reason("gemini", fetch, "reason")
                 .ends_with("unicorn web https://a.dev/x 'Summarize focus on limits'")
+        );
+        // Qwen: sus nombres, los campos de Claude
+        let search = json!({"tool_name": "web_search", "tool_input": {"query": "rust async"}});
+        assert!(
+            reason("qwen", search, "permissionDecisionReason")
+                .ends_with("unicorn web 'rust async'")
+        );
+        let fetch = json!({"tool_name": "web_fetch",
+            "tool_input": {"url": "https://a.dev", "prompt": "limits"}});
+        assert!(
+            reason("qwen", fetch, "permissionDecisionReason")
+                .ends_with("unicorn web https://a.dev limits")
         );
         // los agentes sin formato confirmado no se tocan
         let search = json!({"tool_name": "WebSearch", "tool_input": {"query": "x"}});

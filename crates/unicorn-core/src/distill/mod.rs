@@ -22,13 +22,12 @@ mod text;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub use doc::{Block, Doc, Kind, slug};
+pub use doc::{Block, Doc, Kind};
 pub use text::sentences;
 use text::{chunks, focus, lead};
 
 use crate::neural::{Embedded, Model};
-use crate::run::fold;
-use crate::tokenize::{is_stopword, tokenize};
+use crate::tokenize::{fold_tokens, is_stopword};
 use crate::tokens::estimate_tokens;
 
 /// Sin vectores: dos bloques con más solapamiento de tokens que esto son el mismo contenido.
@@ -43,7 +42,7 @@ const SEMANTIC_WEIGHT: f32 = 0.6;
 /// Peso de la importancia general (TextRank, 0 a 1) en el orden.
 const CENTRAL_WEIGHT: f32 = 0.15;
 /// Corte por caída: entra lo que llega a esta fracción del mejor puntaje, mientras haya lugar.
-pub const KNEE: f32 = 0.35;
+const KNEE: f32 = 0.35;
 /// Sin ninguna palabra de la pregunta, un bloque necesita al menos esta similitud calibrada.
 const SEMANTIC_FLOOR: f32 = 0.5;
 /// Bloques que se vectorizan como máximo (una página larga de documentación tiene ~200).
@@ -85,10 +84,16 @@ pub fn pick_with(
     embed: impl FnOnce(&[String]) -> Option<Embedded>,
 ) -> Picked {
     let (all, origins) = prepare(doc, terms, max_tokens);
+    // los tokens de cada bloque: para el puntaje léxico, los repetidos y si hubo respuesta
+    let tokens: Vec<Vec<String>> = if terms.is_empty() {
+        vec![]
+    } else {
+        all.iter().map(score::block_tokens).collect()
+    };
     let lexical = if terms.is_empty() {
         vec![]
     } else {
-        score::scores(&all, terms)
+        score::scores(&all, &tokens, terms)
     };
     let indices = if terms.is_empty() {
         (0..all.len().min(MAX_EMBEDDED)).collect()
@@ -145,15 +150,16 @@ pub fn pick_with(
             }
         })
         .collect();
-    let (picked, chosen) = select(&all, &origins, &texts, &total, &vectors, max_tokens);
+    let (picked, chosen) = select(
+        &all, &origins, &texts, &total, &vectors, &tokens, max_tokens,
+    );
     let Some(&best) = picked.first() else {
         // nada nombra la pregunta ni se le parece: la estructura de la página, para que la IA
         // vea qué hay (y la búsqueda cuenta como débil)
         let chosen = outline(&all, max_tokens, &central);
         return render(&all, chosen, false);
     };
-    let tokens = score::block_tokens(&all[best]);
-    let answered = terms.iter().filter(|t| tokens.contains(t)).count() * 2 >= terms.len()
+    let answered = terms.iter().filter(|t| tokens[best].contains(t)).count() * 2 >= terms.len()
         || similarity[best] >= 1.0;
     render(&all, chosen, answered)
 }
@@ -203,7 +209,7 @@ pub fn whole(doc: &Doc, max_tokens: usize) -> Picked {
 /// Términos de la pregunta, sin palabras vacías.
 pub fn question_terms(question: &str) -> Vec<String> {
     let mut out = vec![];
-    for t in tokenize(&fold(question)) {
+    for t in fold_tokens(question) {
         if t.chars().count() >= 2 && !is_stopword(&t) && !out.contains(&t) {
             out.push(t);
         }
@@ -230,7 +236,7 @@ fn prepare(doc: &Doc, terms: &[String], max_tokens: usize) -> (Vec<Block>, Vec<u
     {
         let mut b = b.clone();
         if b.kind == Kind::Paragraph {
-            b.text = b.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            b.text = crate::tokenize::squeeze(&b.text);
         }
         if b.kind == Kind::Paragraph && estimate_tokens(&b.text) > limit {
             for text in chunks(&b.text, limit) {
@@ -264,7 +270,7 @@ fn embedding_indices(all: &[Block], lexical: &[f32]) -> Vec<usize> {
         groups[id].push(i);
     }
     for group in &mut groups {
-        group.sort_by(|&a, &b| lexical[b].total_cmp(&lexical[a]).then(a.cmp(&b)));
+        crate::fuse::sort_by_score(group, lexical);
     }
     if groups.len() > MAX_EMBEDDED {
         return (0..MAX_EMBEDDED)
@@ -295,6 +301,7 @@ fn select(
     texts: &[String],
     total: &[f32],
     vectors: &[Option<&Vec<f32>>],
+    tokens: &[Vec<String>],
     max_tokens: usize,
 ) -> (Vec<usize>, Extracts) {
     let best = total.iter().copied().fold(0.0f32, f32::max);
@@ -304,8 +311,7 @@ fn select(
     let mut order: Vec<usize> = (0..all.len())
         .filter(|&i| total[i] > 0.0 && total[i] >= KNEE * best)
         .collect();
-    order.sort_by(|&a, &b| total[b].total_cmp(&total[a]).then(a.cmp(&b)));
-    let tokens: Vec<Vec<String>> = all.iter().map(score::block_tokens).collect();
+    crate::fuse::sort_by_score(&mut order, total);
     let alike = |a: usize, b: usize, threshold: f32| match (vectors[a], vectors[b]) {
         (Some(x), Some(y)) => rank::cosine(x, y) >= threshold,
         _ => score::overlap(&tokens[a], &tokens[b]) > DUPLICATE,
@@ -410,7 +416,7 @@ fn outline(all: &[Block], max_tokens: usize, central: &[f32]) -> Vec<(usize, Str
     let mut rest: Vec<usize> = (0..all.len())
         .filter(|&i| matches!(all[i].kind, Kind::Paragraph | Kind::List))
         .collect();
-    rest.sort_by(|&a, &b| central[b].total_cmp(&central[a]).then(a.cmp(&b)));
+    crate::fuse::sort_by_score(&mut rest, central);
     for i in rest {
         take(i, all[i].text.clone(), &mut chosen);
     }

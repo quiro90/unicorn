@@ -11,7 +11,8 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
-use super::{Client, KeyStore, Policy, SourceClient, Store, resolve_key};
+use super::keys::Auth;
+use super::{Client, KeyStore, Policy, SourceClient, Store};
 use crate::config::WebConfig;
 use crate::tokens::chars_for;
 
@@ -22,14 +23,11 @@ const TIMEOUT: Duration = Duration::from_secs(25);
 pub struct Provider {
     /// Nombre en `[web.keys]` y `[web.models]`.
     pub name: &'static str,
-    /// Id de la key por defecto en el almacén seguro.
-    pub key_id: &'static str,
     base: &'static str,
     /// Modelo por defecto; `None` = el que elija el servicio.
     model: Option<&'static str>,
-    /// Cabecera y prefijo de la key.
-    header: &'static str,
-    prefix: &'static str,
+    /// Cabecera, prefijo e id por defecto de la key.
+    auth: Auth,
     /// Ruta y cuerpo del pedido.
     request: fn(&str, Option<&str>, usize) -> (String, Value),
     /// Texto y citas de la respuesta.
@@ -40,51 +38,61 @@ pub struct Provider {
 pub static PROVIDERS: [Provider; 5] = [
     Provider {
         name: "brave-answers",
-        key_id: "UNICORN_KEY_BRAVE_ANSWERS",
         base: "https://api.search.brave.com",
         model: Some("brave"),
-        header: "x-subscription-token",
-        prefix: "",
+        auth: Auth {
+            header: "x-subscription-token",
+            prefix: "",
+            key_id: "UNICORN_KEY_BRAVE_ANSWERS",
+        },
         request: brave_request,
         parse: brave_parse,
     },
     Provider {
         name: "gemini",
-        key_id: "UNICORN_KEY_GEMINI",
         base: "https://generativelanguage.googleapis.com",
         model: Some("gemini-3.5-flash-lite"),
-        header: "x-goog-api-key",
-        prefix: "",
+        auth: Auth {
+            header: "x-goog-api-key",
+            prefix: "",
+            key_id: "UNICORN_KEY_GEMINI",
+        },
         request: gemini_request,
         parse: gemini_parse,
     },
     Provider {
         name: "perplexity",
-        key_id: "UNICORN_KEY_PERPLEXITY",
         base: "https://api.perplexity.ai",
         model: None,
-        header: "Authorization",
-        prefix: "Bearer ",
+        auth: Auth {
+            header: "Authorization",
+            prefix: "Bearer ",
+            key_id: "UNICORN_KEY_PERPLEXITY",
+        },
         request: perplexity_request,
         parse: responses_parse,
     },
     Provider {
         name: "openai",
-        key_id: "UNICORN_KEY_OPENAI",
         base: "https://api.openai.com",
         model: Some("gpt-6.2-astra"),
-        header: "Authorization",
-        prefix: "Bearer ",
+        auth: Auth {
+            header: "Authorization",
+            prefix: "Bearer ",
+            key_id: "UNICORN_KEY_OPENAI",
+        },
         request: openai_request,
         parse: responses_parse,
     },
     Provider {
         name: "grok",
-        key_id: "UNICORN_KEY_GROK",
         base: "https://api.x.ai",
         model: Some("grok-4.7"),
-        header: "Authorization",
-        prefix: "Bearer ",
+        auth: Auth {
+            header: "Authorization",
+            prefix: "Bearer ",
+            key_id: "UNICORN_KEY_GROK",
+        },
         request: grok_request,
         parse: responses_parse,
     },
@@ -310,14 +318,13 @@ impl AnswerClient {
         policy.robots = false;
         policy.read_timeout = TIMEOUT;
         policy.retries = 0;
-        let value = format!("{}{key}", provider.prefix);
         Self {
             provider,
             base: provider.base.to_owned(),
             model: model.or(provider.model.map(str::to_owned)),
-            client: client
-                .source(provider.name, policy)
-                .with_auth(provider.header, &value),
+            client: provider
+                .auth
+                .apply(client.source(provider.name, policy), key),
         }
     }
 
@@ -382,8 +389,7 @@ pub fn configured(store: Arc<Store>, config: &WebConfig, keys: &dyn KeyStore) ->
     PROVIDERS
         .iter()
         .filter_map(|p| {
-            let id = config.keys.get(p.name).map_or(p.key_id, String::as_str);
-            let key = resolve_key(keys, id)?;
+            let key = p.auth.key(p.name, config, keys)?;
             Some(AnswerClient::new(
                 p,
                 &client,

@@ -60,7 +60,7 @@ pub(super) fn plain(html: &str) -> String {
     } else {
         html.to_owned()
     };
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::tokenize::squeeze(&text)
 }
 
 /// Cuerpo JSON; si no lo es, el formato no es el esperado.
@@ -86,8 +86,17 @@ pub(super) fn json_hits(
     ctx: &Ctx,
     map: impl Fn(&Value) -> Option<Hit>,
 ) -> Result<Reply> {
-    let root = json(body)?;
-    let Some(items) = at(&root, path).and_then(Value::as_array) else {
+    hits_at(&json(body)?, path, ctx, map)
+}
+
+/// Como [`json_hits`], sobre un JSON ya leído (para quien necesita otros campos de la raíz).
+pub(super) fn hits_at(
+    root: &Value,
+    path: &str,
+    ctx: &Ctx,
+    map: impl Fn(&Value) -> Option<Hit>,
+) -> Result<Reply> {
+    let Some(items) = at(root, path).and_then(Value::as_array) else {
         bail!(unknown_format());
     };
     let hits = items.iter().filter_map(map).take(ctx.limit).collect();

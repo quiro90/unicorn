@@ -4,6 +4,11 @@
 /// Constante de RRF: amortigua el peso de los primeros puestos (valor estándar de la literatura).
 const RRF_K: f32 = 60.0;
 
+/// Ordena `order` (índices de `scores`) de mayor a menor puntaje; empate: el índice menor.
+pub fn sort_by_score(order: &mut [usize], scores: &[f32]) {
+    order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
+}
+
 /// Una señal ordenada: ids de mejor a peor y su peso en la fusión.
 pub struct Signal {
     pub ranking: Vec<usize>,

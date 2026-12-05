@@ -296,3 +296,23 @@ func TestInitialLanguage(t *testing.T) {
 	}
 	_ = os.Remove(unicornConfigPath(env.home))
 }
+
+// TestErrorsFollowTheLanguage: un error que llega a la ventana sale en el idioma de la operación.
+func TestErrorsFollowTheLanguage(t *testing.T) {
+	service, _, _ := testService(t)
+	cases := []struct {
+		lang string
+		want string
+	}{{"en", `unknown client "Nadie"`}, {"es", `cliente desconocido "Nadie"`}}
+	for _, tc := range cases {
+		err := service.Apply(ApplyRequest{Language: tc.lang, Clients: []string{"Nadie"}})
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v", tc.lang, err)
+		}
+	}
+	for lang, want := range map[language]string{english: "must be between", spanish: "debe estar entre"} {
+		if err := writeMemoryBudget(t.TempDir(), 1, lang); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", lang, err)
+		}
+	}
+}

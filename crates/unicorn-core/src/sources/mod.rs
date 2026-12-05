@@ -24,11 +24,14 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-pub use keys::{KeyStore, MemoryKeyStore, OsKeyStore, default_store, resolve as resolve_key};
-pub use local::LocalSource;
-pub use net::{Client, NetError, Page, Policy, SourceClient, user_agent};
+pub(crate) use keys::default_store;
+pub use keys::{KeyStore, MemoryKeyStore};
+pub(crate) use local::LocalSource;
+pub use net::Client;
+pub(crate) use net::{NetError, Policy, SourceClient};
 pub use registry::Registry;
-pub use store::{Cached, DISABLED_FOR, Health, MAX_TIMEOUTS, Store, definition_hash};
+pub use store::Store;
+pub(crate) use store::definition_hash;
 pub use web::{
     PAID as PAID_CHAIN, PaidChain, WebReader, WebSource, html_document, presets as web_presets,
     register as register_web,

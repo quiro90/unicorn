@@ -122,7 +122,7 @@ func resolveProviders(requested []ProviderRequest, stored func(id string) string
 	keys := map[string]string{}
 	for _, r := range requested {
 		if _, ok := providerNamed(r.Name); !ok {
-			return nil, fmt.Errorf("proveedor desconocido %q", r.Name)
+			return nil, fmt.Errorf(lang.text("proveedor desconocido %q", "unknown provider %q"), r.Name)
 		}
 		keys[r.Name] = strings.TrimSpace(r.Key)
 	}

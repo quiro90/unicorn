@@ -35,9 +35,12 @@ func registryPath(home string) string { return filepath.Join(home, "installation
 func (entry installation) stillInstalled() bool {
 	switch entry.Kind {
 	case kindHook:
-		spec, ok := hookSpecs[entry.Client]
+		client, ok := lookupClient(entry.Client)
+		if !ok || !hasHook(client) {
+			return false
+		}
 		data, err := os.ReadFile(entry.File)
-		return ok && err == nil && containsHooks(data, spec.root, spec)
+		return err == nil && containsHooks(data, client.hook.root, *client.hook)
 	case kindKey:
 		return keyStored(entry.File)
 	case kindShortcut: // en macOS es una carpeta .app
@@ -89,7 +92,7 @@ func recordInstallation(env environment, client, kind, file string) error {
 
 // installedBefore dice si ya hay una instalación de unicorn para este usuario.
 func installedBefore(env environment) bool {
-	return fileExists(filepath.Join(binDir(env.home), binaryName()))
+	return fileExists(unicornBin(env.home))
 }
 
 // registeredClients son los clientes con algo instalado según el registro, en el orden de clients.

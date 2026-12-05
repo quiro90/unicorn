@@ -138,8 +138,8 @@ Sirve para agentes sin modo sin intervención (apps de escritorio, interfaces we
 | `run.py`, `grade.py`, `report.py` | Runner, corrector e informe con la tabla central. |
 | `record.py` | Registro de corridas del modo manual. |
 | `results/` | CSV de las corridas, uno por agente, modelo y máquina. |
-| `v0.1.2/` | Corridas de desarrollo con Unicorn 0.1.2. No son resultados definitivos ([resumen](../.litespec/docs/bench-dev/v0.1.2.md)). |
-| `v0.1.3/` | Prueba básica de `unicorn-lean-output` (Sonnet, 1 corrida). No es definitiva ([resumen](../.litespec/docs/bench-dev/v0.1.3.md)). |
+| `v0.1.2/` | Corridas de desarrollo con Unicorn 0.1.2. No son resultados definitivos ([resumen](dev/v0.1.2.md)). |
+| `v0.1.3/` | Prueba básica de `unicorn-lean-output` (Sonnet, 1 corrida). No es definitiva ([resumen](dev/v0.1.3.md)). |
 | `work/`, `llama.cpp/` | Temporales y corpus, fuera de git. |
 
-El bench de desarrollo anterior, sobre un repo privado, está archivado en [`.litespec/docs/bench-dev/`](../.litespec/docs/bench-dev/BENCHMARKS.md).
+El bench de desarrollo anterior, sobre un repo privado, está archivado en [`bench/dev/`](dev/BENCHMARKS.md).

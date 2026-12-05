@@ -44,7 +44,7 @@ Es un cambio radical de la cara de Unicorn. El motor de búsqueda y ranking, y e
 - **Web:** `read <url>` devuelve ~6.000 caracteres aunque lleve `--query` (corta por sección y el tope por defecto es 6.000). WebFetch devuelve ~600, porque un modelo chico (Haiku) lee la página y responde. Unicorn web costó $0,169 contra $0,092 de native en las 3 preguntas, con el mismo acierto. Además, el agente gasta una llamada en `unicorn sources` antes de leer.
 - **Contra grep en un repo desconocido** (56 % contra 72 %): las constantes del inicio del archivo quedan dentro de un fragmento "(header)" sin nombre; `bm25_k1` se parte en `bm` + `25` y se pierde `k1`; las docs les ganan a preguntas de código. Parte de la ventaja de grep es sesgo: sus patrones los escribió alguien que conocía el repo.
 
-Detalle en [bench-dev/first-hit](../../docs/bench-dev/first-hit.md) y en el índice (puntos 11 y 12).
+Detalle en [bench-dev/first-hit](../../../bench/dev/first-hit.md) y en el índice (puntos 11 y 12).
 
 ## Acuerdo (usuario, 2026-12-01)
 
@@ -112,7 +112,7 @@ Detalle en [bench-dev/first-hit](../../docs/bench-dev/first-hit.md) y en el índ
 ## Cierre (2026-12-02)
 
 - **Superado después por [unicorn-salida-por-etapas](../2612021402-unicorn-salida-por-etapas/spec.md):** "solo lectura" y la captura de curl/iwr sin ejecutar (ahora lo que no es lectura pasa tal cual a la herramienta real, salvo `tail -f`), y la salida en 2 niveles con `STATUS:` (ahora etapas). Este spec queda como historia; lo vigente está en `.litespec/docs/`.
-- **Verificación:** fmt, clippy `-D warnings` con y sin `--no-default-features`, `cargo test --workspace` (también `--no-default-features`), `go vet` y `go test` del instalador en verde (corrida final junto con `unicorn-salida-por-etapas`). Primer acierto sin agentes no peor que la línea base: llama.cpp 44/58, repo desconocido 12/18, consultas ciegas 5/9 y 5/9 (detalle en [bench-dev/v0.2.1.md](../../docs/bench-dev/v0.2.1.md)). Salida dentro de los topes.
+- **Verificación:** fmt, clippy `-D warnings` con y sin `--no-default-features`, `cargo test --workspace` (también `--no-default-features`), `go vet` y `go test` del instalador en verde (corrida final junto con `unicorn-salida-por-etapas`). Primer acierto sin agentes no peor que la línea base: llama.cpp 44/58, repo desconocido 12/18, consultas ciegas 5/9 y 5/9 (detalle en [bench-dev/v0.2.1.md](../../../bench/dev/v0.2.1.md)). Salida dentro de los topes.
 - **Excluido** (usuario, 2026-12-02: "en spec no queden pruebas pendientes de benchmark porque debo ajustar y hacerlas de 0 con la nueva versión... si no queda nada pendiente archivamos"): corridas con agentes del paso 08 y la meta web (w01–w03 con menos costo). No se midieron; van al bench nuevo.
 - **Docs:** `cli.md`, `busqueda.md`, `fuentes.md`, `semantica.md`, `instalador.md`, `index.md` (punto 13), `bench-dev/v0.2.1.md`, README.
 - **Archivo:** autorizado por el usuario el 2026-12-02 ("si no queda nada pendiente archivamos").

@@ -101,24 +101,52 @@ pub fn head_hash(path: &Path) -> u64 {
 
 /// Lee `source` desde `offset` (solo líneas completas) y devuelve sus turnos y el offset nuevo.
 pub fn read(source: &Source, offset: u64) -> std::io::Result<(Vec<Turn>, u64)> {
+    let chunk = read_lines(source, offset)?;
+    let lines = chunk.lines.iter().map(|(_, l)| l.as_str());
+    let turns = match source.agent {
+        Agent::Claude => turns(lines, chunk.cwd, claude_line),
+        Agent::Codex => turns(lines, chunk.cwd, codex_line),
+    };
+    Ok((turns, chunk.end))
+}
+
+/// Las líneas nuevas de un historial, para las dos memorias.
+pub(super) struct Chunk {
+    /// Cada línea completa con el byte donde empieza (sin las copias `api-request`).
+    pub lines: Vec<(u64, String)>,
+    /// Hasta dónde se leyó.
+    pub end: u64,
+    /// `cwd` de partida: el de Codex está al principio del archivo, así que si se retoma más
+    /// adelante se busca ahí.
+    pub cwd: Option<PathBuf>,
+}
+
+/// Lee `source` desde `offset`. Una línea a medio escribir queda para la próxima vez.
+pub(super) fn read_lines(source: &Source, offset: u64) -> std::io::Result<Chunk> {
     let mut file = std::fs::File::open(&source.path)?;
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    // una línea a medio escribir queda para la próxima vez
     let complete = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    let text = String::from_utf8_lossy(&bytes[..complete]);
-    // el `cwd` de Codex está al principio: si se retoma más adelante, se busca ahí
-    let cwd = if offset > 0 && source.agent == Agent::Codex {
-        first_cwd(&source.path)
-    } else {
-        None
-    };
-    let turns = match source.agent {
-        Agent::Claude => turns(text.lines(), cwd, claude_line),
-        Agent::Codex => turns(text.lines(), cwd, codex_line),
-    };
-    Ok((turns, offset + complete as u64))
+    let mut lines = Vec::new();
+    let mut at = offset;
+    for raw in bytes[..complete].split(|&b| b == b'\n') {
+        let start = at;
+        at += raw.len() as u64 + 1;
+        // copias enteras del pedido a la API: pesadas y sin nada propio
+        if raw.is_empty() || raw.starts_with(b"{\"type\":\"api-request") {
+            continue;
+        }
+        lines.push((start, String::from_utf8_lossy(raw).into_owned()));
+    }
+    let cwd = (offset > 0 && source.agent == Agent::Codex)
+        .then(|| first_cwd(&source.path))
+        .flatten();
+    Ok(Chunk {
+        lines,
+        end: offset + complete as u64,
+        cwd,
+    })
 }
 
 /// Lo que aporta una línea.
@@ -145,11 +173,6 @@ fn turns<'a>(
         steps: vec![],
     };
     for raw in lines {
-        // las copias del pedido a la API (`api-request-blob`) repiten la conversación entera:
-        // son lo más pesado del historial y no aportan nada nuevo
-        if raw.starts_with("{\"type\":\"api-request") {
-            continue;
-        }
         let Ok(value) = serde_json::from_str::<Value>(raw) else {
             continue;
         };
@@ -210,7 +233,7 @@ fn claude_line(v: &Value) -> Line {
                     continue;
                 }
                 let name = part.get("name").and_then(Value::as_str).unwrap_or("");
-                let input = part.get("input").cloned().unwrap_or(Value::Null);
+                let input = part.get("input").unwrap_or(&Value::Null);
                 let field = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_owned);
                 match name {
                     "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
@@ -236,7 +259,7 @@ fn claude_line(v: &Value) -> Line {
 }
 
 fn codex_line(v: &Value) -> Line {
-    let payload = v.get("payload").cloned().unwrap_or(Value::Null);
+    let payload = v.get("payload").unwrap_or(&Value::Null);
     let kind = payload.get("type").and_then(Value::as_str);
     let mut line = Line {
         cwd: payload
@@ -293,11 +316,11 @@ fn is_search(command: &str) -> bool {
     if first == "unicorn" {
         first = words.next().unwrap_or("");
     }
-    matches!(
-        first.to_lowercase().as_str(),
-        "rg" | "grep" | "egrep" | "select-string" | "sls"
-    )
+    SEARCH_TOOLS.contains(&first.to_lowercase().as_str())
 }
+
+/// Herramientas de búsqueda por contenido, en minúsculas.
+const SEARCH_TOOLS: &[&str] = &["rg", "grep", "egrep", "select-string", "sls"];
 
 /// Lo que se buscó en un comando o patrón: lo que no es la herramienta, un flag ni una ruta.
 fn search_words<'a>(text: &'a str, cwd: &Path) -> Vec<&'a str> {
@@ -307,10 +330,8 @@ fn search_words<'a>(text: &'a str, cwd: &Path) -> Vec<&'a str> {
         .collect();
     if words.len() > 1 && is_search(text) {
         words.retain(|w| {
-            !matches!(
-                w.to_lowercase().as_str(),
-                "unicorn" | "rg" | "grep" | "egrep" | "select-string" | "sls"
-            )
+            let w = w.to_lowercase();
+            w != "unicorn" && !SEARCH_TOOLS.contains(&w.as_str())
         });
     }
     words.retain(|w| !cwd.join(w).exists());

@@ -77,10 +77,15 @@ const DOWNLOAD_EXTS: &[&str] = &[
 
 /// Una URL apunta a un archivo para descargar, por su extensión.
 pub fn looks_like_download(url: &str) -> bool {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let name = url_file_name(url).to_lowercase();
     name.rsplit_once('.')
         .is_some_and(|(_, e)| DOWNLOAD_EXTS.contains(&e))
+}
+
+/// Último tramo de la ruta de una URL, sin consulta ni fragmento (puede estar vacío).
+fn url_file_name(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Lo que pidió `curl`/`Invoke-WebRequest`.
@@ -167,9 +172,9 @@ fn question(rest: &[String], words: &[String]) -> String {
         .join(" ")
 }
 
-pub use online::{execute, saved_page, saved_page_blocks};
+pub(crate) use online::execute;
+pub use online::{saved_page, saved_page_blocks};
 
-mod json;
 mod online;
 
 #[cfg(test)]

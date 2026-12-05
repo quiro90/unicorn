@@ -9,7 +9,6 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -168,12 +167,6 @@ pub struct Sample {
     pub opened: Vec<String>,
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// `false` con `UNICORN_STATS=0`.
 pub fn enabled() -> bool {
     std::env::var(ENV).map_or(true, |v| v.trim() != "0")
@@ -205,7 +198,7 @@ pub fn key(root: &Path) -> String {
 pub fn fingerprint<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<u32> {
     let mut roots: HashSet<String> = HashSet::new();
     for t in texts {
-        for token in crate::tokenize::tokenize(&crate::run::fold(t)) {
+        for token in crate::tokenize::fold_tokens(t) {
             if token.chars().count() < 2 || crate::tokenize::is_stopword(&token) {
                 continue;
             }
@@ -426,7 +419,7 @@ pub fn record(sample: &Sample) {
         return;
     }
     if let Some(path) = file() {
-        update_in(&path, |s| apply(s, sample, now()));
+        update_in(&path, |s| apply(s, sample, crate::walk::unix_now()));
     }
 }
 
@@ -437,7 +430,7 @@ pub fn record_index(root: &Path, ms: u64) {
     }
     if let Some(path) = file() {
         update_in(&path, |s| {
-            let p = s.project(root, now());
+            let p = s.project(root, crate::walk::unix_now());
             p.index_runs += 1;
             p.index_ms += ms;
         });

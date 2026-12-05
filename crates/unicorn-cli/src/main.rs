@@ -1,6 +1,8 @@
 mod admin;
 mod hook;
 mod memory;
+mod recall;
+mod sessions_eval;
 mod stats_view;
 
 use std::io::Write;
@@ -15,8 +17,8 @@ const USAGE: &str =
 
   unicorn <command> ... [--words \"...\"] [--weight \"...\"]
 
-Commands: rg, grep, find, ls, cat, head, tail, sed, Select-String, Get-ChildItem, Get-Content,
-web, curl, Invoke-WebRequest (see the skill for details).";
+Commands: rg, grep, git grep, findstr, find, fd, ls, tree, cat, head, tail, sed, Select-String,
+Get-ChildItem, Get-Content, web, curl, Invoke-WebRequest (see the skill for details).";
 
 // Estadísticas y mantenimiento; `hook` y los comandos conocidos no pasan por clap.
 #[derive(Parser)]
@@ -32,7 +34,9 @@ enum Command {
     Stats(stats_view::ViewArgs),
     /// Mantenimiento: índice, estado, evaluación y estadísticas (con borrado).
     Admin(admin::AdminArgs),
-    /// Memoria de archivos: exploración, estado, listado y borrado (lo usa el Manager).
+    /// Lo que se habló en sesiones anteriores del proyecto (memoria de sesiones).
+    Recall(recall::RecallArgs),
+    /// Memorias de archivos y de sesiones: corridas, estado, listado y borrado (lo usa el Manager).
     #[command(hide = true)]
     Memory(memory::MemoryArgs),
     /// Daemon de embeddings (lo lanza unicorn solo; `--stop` lo cierra).
@@ -43,12 +47,22 @@ enum Command {
     },
 }
 
-/// `stats`, `admin` y `engine` (y la ayuda o la versión) los maneja clap; el resto es un comando conocido.
+/// `stats`, `admin`, `recall`, `memory` y `engine` (y la ayuda o la versión) los maneja clap; el
+/// resto es un comando conocido.
 fn is_own(first: Option<&str>) -> bool {
     matches!(
         first,
         None | Some(
-            "stats" | "admin" | "engine" | "memory" | "help" | "-h" | "--help" | "-V" | "--version"
+            "stats"
+                | "admin"
+                | "recall"
+                | "engine"
+                | "memory"
+                | "help"
+                | "-h"
+                | "--help"
+                | "-V"
+                | "--version"
         )
     )
 }
@@ -58,6 +72,7 @@ fn run_own() -> Result<()> {
     match cli.command {
         Command::Stats(s) => print!("{}", stats_view::view(s)?),
         Command::Admin(a) => print!("{}", admin::run(a)?),
+        Command::Recall(r) => print!("{}", recall::run(r)?),
         Command::Memory(m) => print!("{}", memory::run(m)?),
         Command::Engine { stop: true } => {
             unicorn_core::neural::stop_daemon();
@@ -92,6 +107,16 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn usage_names_every_command() {
+        for name in unicorn_core::run::COMMANDS {
+            assert!(super::USAGE.contains(name), "falta {name} en USAGE");
         }
     }
 }

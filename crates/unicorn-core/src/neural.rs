@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use model2vec_rs::model::StaticModel;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_128;
 
 use crate::semantic::{self, EmbedEngine, VectorCache};
@@ -38,8 +38,9 @@ const DAEMON_START: Duration = Duration::from_secs(8);
 const WEIGHTS: &str = "model.safetensors";
 const BATCH: usize = 256;
 
-/// Los dos modelos Blink.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Los dos modelos Blink. En el protocolo del daemon viajan como `"code"` y `"text"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Model {
     /// `blink-code-16M`: fragmentos de código y configuración.
     Code,
@@ -52,7 +53,7 @@ impl Model {
 
     /// El modelo de un archivo: código o configuración → `Code`; lo demás → `Text`.
     pub fn of_path(path: &str) -> Self {
-        if crate::run::is_code(&path.replace('\\', "/")) {
+        if crate::chunk::is_code(&path.replace('\\', "/")) {
             Model::Code
         } else {
             Model::Text
@@ -346,11 +347,8 @@ impl<'a> Engines<'a> {
 
     /// Los modelos instalados: del daemon si está activo (`engine_idle_minutes` > 0), y si no
     /// responde, cargados en este proceso. El resultado es el mismo por las dos vías.
-    pub(crate) fn installed() -> Engines<'static> {
-        let daemon = Config::load()
-            .ok()
-            .and_then(|c| c.engine_idle())
-            .zip(installation_home());
+    pub(crate) fn installed(cfg: &Config) -> Engines<'static> {
+        let daemon = cfg.engine_idle().zip(installation_home());
         Engines::new(move |m| {
             if let Some((_, home)) = &daemon {
                 let endpoint = crate::engine::Endpoint::of(home);
@@ -401,7 +399,7 @@ pub fn embed(model: Model, query: &str, texts: &[String]) -> Option<Embedded> {
     let deadline = Instant::now() + cfg.timeout();
     let cache_file = crate::index::temp_state_dir().join(semantic::CACHE_FILE);
     let mut cache = VectorCache::open(&cache_file).ok()?;
-    let mut engines = Engines::installed();
+    let mut engines = Engines::installed(&cfg);
     let engine = engines.get(model).ok()?;
     let scored = semantic::score_texts(engine, &mut cache, query, texts, deadline).ok()?;
     (!scored.timed_out).then_some(Embedded {
@@ -454,7 +452,7 @@ pub fn retrieve(q: &Query, options: &NeuralOptions) -> Result<Retrieved> {
     }
     let query = options.semantic_query.as_deref().unwrap_or(&q.text);
     let deadline = Instant::now() + cfg.timeout();
-    let mut engines = Engines::installed();
+    let mut engines = Engines::installed(&cfg);
     let mut enrich = |result: &mut Retrieved| -> Result<()> {
         let mut cache = VectorCache::open(&cache_path(q)?)?;
         apply_embeddings(
@@ -553,22 +551,56 @@ pub(crate) fn apply_embeddings(
     if result.ranked.is_empty() || k == 0 {
         return Ok(());
     }
+    let Some((hits, missing)) =
+        measure_windows(&result.ranked, query, engines, cache, k, fill, deadline)?
+    else {
+        result.warnings.push("SEMANTIC: timeout".into());
+        return Ok(());
+    };
+    for e in missing {
+        result.warnings.push(format!("SEMANTIC: {e}"));
+    }
+    if hits.is_empty() {
+        return Ok(());
+    }
+    rank_measured(result, hits, semantic_only);
+    Ok(())
+}
+
+/// Mide por similitud los candidatos en ventanas de `k`. Devuelve lo medido y los modelos que
+/// faltan, o `None` si vence `deadline` antes de terminar la primera ventana.
+fn measure_windows(
+    ranked: &[Ranked],
+    query: &str,
+    engines: &mut Engines,
+    cache: &mut VectorCache,
+    k: usize,
+    fill: Option<usize>,
+    deadline: Instant,
+) -> Result<Option<(Vec<Measured>, Vec<String>)>> {
     // ventanas de `k`: la siguiente solo si todavía faltan candidatos de similitud alta
     let windows = if fill.is_some() { MAX_WINDOWS } else { 1 };
     let mut hits: Vec<Measured> = vec![];
     let mut missing: Vec<String> = vec![];
     let mut done = 0;
     for window in 0..windows {
-        let end = result.ranked.len().min(done + k);
+        let end = ranked.len().min(done + k);
         if done >= end {
             break;
         }
-        let rows = &result.ranked[done..end];
+        let rows = &ranked[done..end];
+        // el modelo de cada fila una vez por ventana, no una vez por modelo
+        let row_models: Vec<Model> = rows
+            .iter()
+            .map(|r| Model::of_path(r.candidate.origin.path()))
+            .collect();
         let mut timed_out = false;
         for model in Model::ALL {
             let group: Vec<&Ranked> = rows
                 .iter()
-                .filter(|r| Model::of_path(r.candidate.origin.path()) == model)
+                .zip(&row_models)
+                .filter(|(_, m)| **m == model)
+                .map(|(r, _)| r)
                 .collect();
             if group.is_empty() {
                 continue;
@@ -600,8 +632,7 @@ pub(crate) fn apply_embeddings(
         if timed_out {
             // la primera ventana sin terminar: queda el léxico; después, lo ya medido
             if window == 0 {
-                result.warnings.push("SEMANTIC: timeout".into());
-                return Ok(());
+                return Ok(None);
             }
             break;
         }
@@ -614,12 +645,11 @@ pub(crate) fn apply_embeddings(
             break;
         }
     }
-    for e in missing {
-        result.warnings.push(format!("SEMANTIC: {e}"));
-    }
-    if hits.is_empty() {
-        return Ok(());
-    }
+    Ok(Some((hits, missing)))
+}
+
+/// Ordena lo medido (solo por similitud o fusionado con el léxico) y actualiza el resumen.
+fn rank_measured(result: &mut Retrieved, hits: Vec<Measured>, semantic_only: bool) {
     result.similar = hits
         .iter()
         .filter(|m| m.row.score >= m.model.high())
@@ -645,7 +675,6 @@ pub(crate) fn apply_embeddings(
         .ranked
         .first()
         .is_none_or(|r| r.score < crate::MEDIUM_SCORE);
-    Ok(())
 }
 
 /// Orden semántico: por similitud calibrada, la de cada candidato dividida por el umbral

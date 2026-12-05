@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -22,41 +21,23 @@ import (
 // evento de `unicorn hook`.
 type hookEvent struct{ name, matcher, arg string }
 
-// hookSpec describe dónde y cómo registra hooks un cliente.
+// hookSpec describe dónde y cómo registra hooks un cliente. El archivo es uno de tres: uno
+// por perfil elegido (profileFile), uno de aplicación (appConfig) o uno de usuario (userFile).
 type hookSpec struct {
-	agent    string // --agent de `unicorn hook`
-	userFile string // relativo al home del usuario (Claude Code y Codex van por perfil y Devin aparte: sin userFile)
-	root     []string
-	events   []hookEvent
+	agent       string // --agent de `unicorn hook`
+	profileFile string // dentro de cada perfil elegido (Claude Code, Codex)
+	appConfig   string // relativo a %APPDATA% o ~/.config (Devin)
+	userFile    string // relativo al home del usuario
+	root        []string
+	events      []hookEvent
 }
 
 func preTool(name, matcher string) hookEvent { return hookEvent{name, matcher, "pre-tool"} }
 
 var sessionStart = hookEvent{"SessionStart", "", "session-start"}
 
-var hooks = []string{"hooks"}
-
-// hookSpecs es la tabla por nombre de cliente; los ausentes reciben la skill.
-var hookSpecs = map[string]hookSpec{
-	claudeCodeName: {agent: "claude", root: hooks,
-		events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit"), sessionStart}},
-	codexName: {agent: "codex", root: hooks,
-		events: []hookEvent{preTool("PreToolUse", "Bash"), sessionStart}},
-	"Qwen Code": {agent: "qwen", userFile: ".qwen/settings.json", root: hooks,
-		events: []hookEvent{preTool("PreToolUse", "run_shell_command"), sessionStart}},
-	"Qoder CLI": {agent: "qoder", userFile: ".qoder/settings.json", root: hooks,
-		events: []hookEvent{preTool("PreToolUse", "Bash"), sessionStart}},
-	"Devin Local": {agent: "devin", root: hooks,
-		events: []hookEvent{preTool("PreToolUse", "exec"), sessionStart}},
-	"Gemini CLI": {agent: "gemini", userFile: ".gemini/settings.json", root: hooks,
-		events: []hookEvent{preTool("BeforeTool", "run_shell_command|google_web_search|web_fetch"), sessionStart}},
-}
-
-// hasHook dice si el cliente recibe hook (además de la skill).
-func hasHook(client Client) bool {
-	_, ok := hookSpecs[client.Name]
-	return ok
-}
+// hooksRoot es la ruta del objeto de hooks dentro del archivo, igual en todos los clientes.
+var hooksRoot = []string{"hooks"}
 
 // hookTarget es un archivo de hooks y la ruta del objeto de hooks dentro de él.
 type hookTarget struct {
@@ -64,32 +45,24 @@ type hookTarget struct {
 	root []string
 }
 
-// userHookFiles son los archivos de hooks de usuario del cliente, uno por perfil elegido.
-func (env environment) userHookFiles(client Client, spec hookSpec, chosen profiles) []hookTarget {
-	perProfile := func(dirs []string, file string) []hookTarget {
+// userHookFiles son los archivos de hooks de usuario del cliente (uno por perfil elegido si
+// los tiene); nil si el cliente no recibe hook.
+func (env environment) userHookFiles(client Client, chosen profiles) []hookTarget {
+	spec := client.hook
+	switch {
+	case spec == nil:
+		return nil
+	case spec.profileFile != "":
+		dirs := chosen.of(client.profile)
 		targets := make([]hookTarget, len(dirs))
 		for i, dir := range dirs {
-			targets[i] = hookTarget{filepath.Join(dir, file), spec.root}
+			targets[i] = hookTarget{filepath.Join(dir, spec.profileFile), spec.root}
 		}
 		return targets
-	}
-	switch client.Name {
-	case claudeCodeName:
-		return perProfile(chosen.claude, "settings.json")
-	case codexName:
-		return perProfile(chosen.codex, "hooks.json")
-	case "Devin Local":
-		return []hookTarget{{env.devinConfig(), spec.root}}
+	case spec.appConfig != "":
+		return []hookTarget{{env.appConfigPath(spec.appConfig), spec.root}}
 	}
 	return []hookTarget{{env.userPath(client, spec.userFile), spec.root}}
-}
-
-// devinConfig es la configuración de usuario de Devin (%APPDATA%\devin\config.json en Windows).
-func (env environment) devinConfig() string {
-	if appData := env.getenv("APPDATA"); runtime.GOOS == "windows" && appData != "" {
-		return filepath.Join(appData, "devin", "config.json")
-	}
-	return filepath.Join(env.userHome, ".config", "devin", "config.json")
 }
 
 // hookCommand es la línea que corre el cliente. Sin espacios en la ruta, la del binario;
@@ -173,15 +146,15 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 	text := ui.Lang().text
 	var errs []error
 	var installed []string
-	any := false
+	hooked := false
 	for _, client := range plan.Clients {
-		spec, ok := hookSpecs[client.Name]
-		if !ok {
+		if !hasHook(client) {
 			continue
 		}
-		any = true
-		for _, target := range env.userHookFiles(client, spec, plan.profiles()) {
-			changed, err := editJSONFile(target.path, func(current []byte) ([]byte, error) {
+		spec := *client.hook
+		hooked = true
+		for _, target := range env.userHookFiles(client, plan.profiles()) {
+			changed, err := editJSONFile(target.path, ui.Lang(), func(current []byte) ([]byte, error) {
 				return mergeHooks(current, target.root, binPath, spec)
 			})
 			switch {
@@ -205,46 +178,37 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 				return installed, err
 			}
 		}
-		if note := hookNote(client.Name, text); note != "" {
+		if note := client.hookNote(ui.Lang()); note != "" {
 			ui.Warn(note)
 		}
 	}
-	if any && strings.ContainsAny(binPath, " \t") && !onPath(env) {
+	if hooked && strings.ContainsAny(binPath, " \t") && !onPath(env) {
 		ui.Warn(text("Los hooks llaman a `unicorn` del PATH (la ruta tiene espacios) y no está en el PATH: agrégalo o los hooks no harán nada.",
 			"The hooks call `unicorn` from the PATH (the path has spaces) and it is not on the PATH: add it or the hooks will do nothing."))
 	}
 	return installed, errors.Join(errs...)
 }
 
-// hookNote es lo que la persona tiene que hacer en el cliente para que el hook corra.
-func hookNote(client string, text func(es, en string) string) string {
-	switch client {
-	case codexName:
-		return text("Codex: aprueba el hook una vez con /hooks.", "Codex: approve the hook once with /hooks.")
-	case "Qoder CLI":
-		return text("Qoder: reinicia el IDE para que lea los hooks.", "Qoder: restart the IDE so it loads the hooks.")
-	}
-	return ""
-}
-
 // removeHookEntries quita solo los hooks de unicorn del archivo, con respaldo.
-func removeHookEntries(item installation) error {
-	spec, ok := hookSpecs[item.Client]
-	if !ok {
+func removeHookEntries(item installation, lang language) error {
+	client, ok := lookupClient(item.Client)
+	if !ok || !hasHook(client) {
 		return nil
 	}
-	_, err := editJSONFile(item.File, func(current []byte) ([]byte, error) {
+	spec := *client.hook
+	_, err := editJSONFile(item.File, lang, func(current []byte) ([]byte, error) {
 		return removeHooks(current, spec.root, spec)
 	})
 	if err != nil {
-		return fmt.Errorf("no se pudieron quitar los hooks de unicorn de %s: %w (quítalos a mano)", item.File, err)
+		return fmt.Errorf(lang.text("no se pudieron quitar los hooks de unicorn de %s: %w (quítalos a mano)",
+			"could not remove the unicorn hooks from %s: %w (remove them by hand)"), item.File, err)
 	}
 	return nil
 }
 
 // editJSONFile reescribe path con el resultado de edit, con respaldo del
 // archivo previo. Devuelve false si el archivo quedó igual.
-func editJSONFile(path string, edit func(current []byte) ([]byte, error)) (changed bool, err error) {
+func editJSONFile(path string, lang language, edit func(current []byte) ([]byte, error)) (changed bool, err error) {
 	current, err := os.ReadFile(path)
 	exists := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -266,7 +230,7 @@ func editJSONFile(path string, edit func(current []byte) ([]byte, error)) (chang
 		}
 		perm = info.Mode().Perm()
 		if err := os.WriteFile(path+".bak-unicorn", current, perm); err != nil {
-			return false, fmt.Errorf("no se pudo crear el respaldo: %w", err)
+			return false, fmt.Errorf(lang.text("no se pudo crear el respaldo: %w", "could not create the backup: %w"), err)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

@@ -153,7 +153,7 @@ pub fn open_for_update(db: &Path, root: &str) -> Result<Opened> {
 }
 
 /// Borra la base y sus archivos auxiliares.
-fn remove_db(db: &Path) -> Result<()> {
+pub(crate) fn remove_db(db: &Path) -> Result<()> {
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut name = db.as_os_str().to_owned();
         name.push(suffix);

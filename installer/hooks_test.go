@@ -91,7 +91,7 @@ func TestHooksKeepOtherHooksAndSettingsByteForByte(t *testing.T) {
 		t.Fatal("el respaldo no es el archivo original")
 	}
 
-	removed, err := removeHooks([]byte(got), hooks, hookSpecs[claudeCodeName])
+	removed, err := removeHooks([]byte(got), hooksRoot, *clientNamed(claudeCodeName).hook)
 	if err != nil || string(removed) != original {
 		t.Fatalf("quitar debía dejar el original (%v):\n%s", err, removed)
 	}
@@ -110,7 +110,7 @@ func TestHooksReinstallReplacesWithoutDuplicating(t *testing.T) {
 
 func TestHooksCompactFile(t *testing.T) {
 	data := []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"command":"x"}]}]}}`)
-	merged, err := mergeHooks(data, hooks, testBin, hookSpecs["Qoder CLI"])
+	merged, err := mergeHooks(data, hooksRoot, testBin, *clientNamed("Qoder CLI").hook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestHooksJSONCIsNotTouched(t *testing.T) {
 
 func TestHooksRejectUnexpectedShapes(t *testing.T) {
 	for _, data := range []string{`{"hooks": []}`, `{"hooks": {"PreToolUse": {}}}`, `[1]`} {
-		if _, err := mergeHooks([]byte(data), hooks, testBin, hookSpecs[codexName]); !errors.Is(err, errUnmergeable) {
+		if _, err := mergeHooks([]byte(data), hooksRoot, testBin, *clientNamed(codexName).hook); !errors.Is(err, errUnmergeable) {
 			t.Errorf("%s: error = %v, se esperaba errUnmergeable", data, err)
 		}
 	}
@@ -152,17 +152,17 @@ func TestEachClientGetsItsFileMatcherAndAgent(t *testing.T) {
 	cases := []struct{ client, file, event, matcher, agent string }{
 		{"Claude Code", ".claude/settings.json", "PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit", "claude"},
 		{"Codex", ".codex/hooks.json", "PreToolUse", "Bash", "codex"},
-		{"Qwen Code", ".qwen/settings.json", "PreToolUse", "run_shell_command", "qwen"},
+		{"Qwen Code", ".qwen/settings.json", "PreToolUse", "run_shell_command|grep_search|glob|list_directory|web_search|web_fetch", "qwen"},
 		{"Qoder CLI", ".qoder/settings.json", "PreToolUse", "Bash", "qoder"},
 		{"Devin Local", "", "PreToolUse", "exec", "devin"},
-		{"Gemini CLI", ".gemini/settings.json", "BeforeTool", "run_shell_command|google_web_search|web_fetch", "gemini"},
+		{"Gemini CLI", ".gemini/settings.json", "BeforeTool", "run_shell_command|grep_search|search_file_content|glob|list_directory|google_web_search|web_fetch", "gemini"},
 	}
 	for _, tc := range cases {
 		env := hookEnv(t)
 		installTestHooks(t, env, testBin, &recordingUI{}, tc.client)
 		file := filepath.Join(env.userHome, filepath.FromSlash(tc.file))
 		if tc.client == "Devin Local" {
-			file = env.devinConfig()
+			file = env.appConfigPath("devin/config.json")
 		}
 		got := readText(t, file)
 		for _, part := range []string{`"` + tc.event + `"`, `"matcher": "` + tc.matcher + `"`, "--agent " + tc.agent + `"`, `"SessionStart"`} {
@@ -199,7 +199,7 @@ func TestHooksGoToEveryChosenProfile(t *testing.T) {
 		filepath.Join(codexHome, "hooks.json"),
 		filepath.Join(codexWork, "hooks.json"),
 		filepath.Join(env.userHome, ".qwen", "settings.json"),
-		env.devinConfig(),
+		env.appConfigPath("devin/config.json"),
 	} {
 		if !strings.Contains(readText(t, file), " hook pre-tool ") {
 			t.Errorf("faltan los hooks en %s", file)
@@ -208,7 +208,7 @@ func TestHooksGoToEveryChosenProfile(t *testing.T) {
 }
 
 func TestHookCommandWithSpacesUsesThePath(t *testing.T) {
-	spec := hookSpecs[codexName]
+	spec := *clientNamed(codexName).hook
 	// rutas con el separador del sistema: en Linux y macOS `\` no es separador
 	spaced := filepath.Join(string(filepath.Separator)+"Users", "Juan Quiroga", ".unicorn", "bin", "unicorn.exe")
 	if got := hookCommand(spaced, spec, sessionStart); got != "unicorn hook session-start --agent codex" {
@@ -231,7 +231,7 @@ func TestRemoveHooksPositions(t *testing.T) {
 		{"sin hooks", `{"x": 1}`, `{"x": 1}`},
 	}
 	for _, tc := range cases {
-		got, err := removeHooks([]byte(tc.in), hooks, hookSpecs[codexName])
+		got, err := removeHooks([]byte(tc.in), hooksRoot, *clientNamed(codexName).hook)
 		if err != nil || string(got) != tc.want {
 			t.Errorf("%s: got %s (%v), want %s", tc.name, got, err, tc.want)
 		}

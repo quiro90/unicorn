@@ -30,7 +30,7 @@
 ## Hecho
 
 - Volumen sin agentes (léxico, 62 consultas): mediana 2224 → 936 caracteres, cabecera 5 → 2 líneas, la misma evidencia visible (44/62 y 12/14).
-- Sonnet, mixed y unicorn, 1 corrida ([`bench/v0.1.3/`](../../../bench/v0.1.3/README.md), [resumen](../../docs/bench-dev/v0.1.3.md)):
+- Sonnet, mixed y unicorn, 1 corrida ([`bench/v0.1.3/`](../../../bench/v0.1.3/README.md), [resumen](../../../bench/dev/v0.1.3.md)):
   - acierto igual que en v0.1.2;
   - la web en la variante unicorn ya funciona;
   - unos 1000–1100 caracteres por llamada, contra unos 2000;

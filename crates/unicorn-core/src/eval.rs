@@ -9,7 +9,7 @@
 //! - MRR: 1 / rango del primer fragmento que acierta (en toda la lista).
 //! - nDCG@k: solo el primer fragmento que cubre una entrada aún no cubierta
 //!   gana 1; ideal = min(entradas, k) unos al principio.
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -54,17 +54,9 @@ pub struct Metrics {
 /// Ruta absoluta normalizada léxicamente, con `/` (y minúsculas en Windows).
 pub fn canonical(p: &Path) -> String {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let mut out = PathBuf::new();
-    for c in abs.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    let s = out.to_string_lossy().replace('\\', "/");
+    let s = crate::walk::normalize(&abs)
+        .to_string_lossy()
+        .replace('\\', "/");
     if cfg!(windows) { s.to_lowercase() } else { s }
 }
 

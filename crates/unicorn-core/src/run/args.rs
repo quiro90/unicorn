@@ -19,6 +19,8 @@ pub enum Style {
     PowerShell,
     /// `find`: lo que va antes de la primera expresión son rutas; las expresiones son `-name X`.
     Find,
+    /// `findstr`: `/S`, `/C:texto`; el nombre va en minúsculas (Windows no distingue).
+    Slash,
 }
 
 /// Separa `args` según `style`; `takes_value(flag)` dice si el flag consume un valor.
@@ -29,6 +31,10 @@ pub fn scan(args: &[String], style: Style, takes_value: impl Fn(&str) -> bool) -
     while i < args.len() {
         let a = &args[i];
         i += 1;
+        if matches!(style, Style::Slash) {
+            out.push(slash_arg(a));
+            continue;
+        }
         let is_flag = !options_done && a.len() > 1 && a.starts_with('-') && a != "-";
         if !is_flag {
             out.push(Arg::Positional(a.clone()));
@@ -95,6 +101,7 @@ pub fn scan(args: &[String], style: Style, takes_value: impl Fn(&str) -> bool) -
                     out.push(Arg::Flag(name, None));
                 }
             }
+            Style::Slash => unreachable!("resuelto arriba"),
             Style::Find => {
                 if takes_value(a) && i < args.len() {
                     out.push(Arg::Flag(a.clone(), Some(args[i].clone())));
@@ -106,6 +113,22 @@ pub fn scan(args: &[String], style: Style, takes_value: impl Fn(&str) -> bool) -
         }
     }
     out
+}
+
+/// `/S` → `/s`; `/C:texto` → (`/c`, `texto`); lo que no empieza con `/` (o no es un nombre de
+/// letras, como `/a/b`) es posicional.
+fn slash_arg(a: &str) -> Arg {
+    let Some(body) = a.strip_prefix('/') else {
+        return Arg::Positional(a.to_owned());
+    };
+    let (name, value) = match body.split_once(':') {
+        Some((n, v)) => (n, Some(v.to_owned())),
+        None => (body, None),
+    };
+    if name.is_empty() || name.len() > 7 || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Arg::Positional(a.to_owned());
+    }
+    Arg::Flag(format!("/{}", name.to_lowercase()), value)
 }
 
 /// Valor del primer flag que está en `names`.
@@ -159,6 +182,27 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn slash_flags_are_lowercased_and_carry_their_value() {
+        let got = scan(
+            &s(&["/S", "/n", "/C:fn decode", "/OFF", "pat", "*.rs", "/a/b"]),
+            Style::Slash,
+            |_| false,
+        );
+        assert_eq!(
+            got,
+            vec![
+                Arg::Flag("/s".into(), None),
+                Arg::Flag("/n".into(), None),
+                Arg::Flag("/c".into(), Some("fn decode".into())),
+                Arg::Flag("/off".into(), None),
+                Arg::Positional("pat".into()),
+                Arg::Positional("*.rs".into()),
+                Arg::Positional("/a/b".into()),
+            ]
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -97,7 +97,7 @@ pub fn update(root: &Path, index_dir: Option<&Path>) -> Result<UpdateReport> {
             }
         }
     }
-    meta_set(&tx, "last_index", &unix_now().to_string())?;
+    meta_set(&tx, "last_index", &crate::walk::unix_now().to_string())?;
     tx.commit()?;
 
     Ok(UpdateReport {
@@ -193,12 +193,6 @@ fn removed_ids(files: &[SourceFile], known: &HashMap<String, Known>) -> Vec<i64>
 
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// Lee y compara el hash antes de procesar el texto.

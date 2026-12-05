@@ -2,14 +2,16 @@
 //! aprendido de Git, de los historiales de los agentes y del uso real.
 //!
 //! Siempre activa y sin texto de conversaciones: rutas relativas, pesos y huellas de palabras.
+//! La memoria de sesiones (`sessions/`), opcional, sí guarda notas destiladas por un LLM local.
 //! Lo pesado (leer historiales y Git) lo hace la exploración (`unicorn memory explore`), un
 //! proceso aparte que se lanza desde el Manager. En caliente, Unicorn solo agrega eventos a un
 //! registro y lee la base con una espera corta: la memoria nunca frena ni rompe una respuesta.
 pub mod eval;
-pub mod events;
+mod events;
 pub mod explore;
 mod git;
 mod history;
+pub mod sessions;
 pub mod store;
 mod suggest;
 
@@ -31,12 +33,28 @@ pub fn db_path(dir: &Path) -> PathBuf {
     dir.join(DB)
 }
 
-pub fn events_path(dir: &Path) -> PathBuf {
+fn events_path(dir: &Path) -> PathBuf {
     dir.join(EVENTS)
 }
 
+/// Vaciar la memoria: la base y los eventos pendientes, también los que una integración en
+/// curso ya renombró (`events.<n>.jsonl`). La memoria sigue activa y vuelve a aprender.
+pub fn forget_all(dir: &Path) {
+    let _ = crate::index::remove_db(&db_path(dir));
+    let (stem, ext) = EVENTS.split_at(EVENTS.find('.').unwrap_or(EVENTS.len()));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(stem) && name.ends_with(ext) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// `path` relativa a `root`, con `/`; `None` si está afuera.
-pub fn relative(root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn relative(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     let text = rel.to_string_lossy().replace('\\', "/");
     (!text.is_empty()).then_some(text)
@@ -58,7 +76,7 @@ pub fn record(sample: &crate::stats::Sample, cwd: &Path) {
     };
     let root = &sample.root;
     let key = crate::stats::key(root);
-    let now = now();
+    let now = crate::walk::unix_now();
     if !sample.opened.is_empty() {
         events::append(
             &events_path(&dir),
@@ -100,7 +118,7 @@ pub fn record_tool(cwd: &Path, path: &Path, edit: bool) {
     events::append(
         &events_path(&dir),
         &events::Event {
-            t: now(),
+            t: crate::walk::unix_now(),
             root: crate::stats::key(&root),
             kind: if edit {
                 events::Kind::Edit
@@ -127,10 +145,4 @@ pub fn integrate_pending(budget_mb: u64) -> anyhow::Result<()> {
     let mut store = store::Store::open(&db_path(&dir))?;
     events::integrate(&mut store, &events)?;
     store::enforce_budget(&mut store, budget_mb * 1024 * 1024)
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }

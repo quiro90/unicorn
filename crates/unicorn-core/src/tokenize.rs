@@ -4,7 +4,10 @@ use std::sync::LazyLock;
 
 use icu_segmenter::WordSegmenter;
 use icu_segmenter::options::WordBreakInvariantOptions;
+// `unicode-normalization-alignments` y `unicode_categories` ya vienen con `tokenizers`: usarlas
+// no agrega código al binario. La API es la de `unicode-normalization`.
 use unicode_categories::UnicodeCategories;
+use unicode_normalization_alignments::UnicodeNormalization;
 
 // una lista de palabras: por grupos de idioma, no una por línea
 #[rustfmt::skip]
@@ -213,6 +216,78 @@ pub fn unique_tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Forma comparable de un texto en cualquier escritura: compatibilidad Unicode (`ＡＰＩ` → `api`,
+/// ligaduras), minúsculas, sin acentos latinos, griegos ni cirílicos (`Búsqueda` → `busqueda`) y
+/// árabe sin vocales cortas ni variantes de alef (`أَلِف` → `الف`).
+pub fn fold(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut strips_marks = false;
+    let mut recompose = false;
+    for original in s.chars() {
+        // la mayoría del texto es ASCII aunque la línea no lo sea: sin descomponer, es rápido
+        if original.is_ascii() {
+            out.push(original.to_ascii_lowercase());
+            strips_marks = original.is_ascii_alphabetic();
+            continue;
+        }
+        for c in std::iter::once(original)
+            .nfkd()
+            .map(|(c, _)| c)
+            .flat_map(char::to_lowercase)
+        {
+            if c.is_mark_nonspacing() || c.is_mark_spacing_combining() {
+                // Solo las marcas que son acentos. En japonés (`が`), devanagari o tailandés la
+                // marca es parte de la letra y quitarla cambia la palabra.
+                if strips_marks || is_arabic_vowel_mark(c) {
+                    continue;
+                }
+                recompose = true;
+            } else {
+                strips_marks = has_accent_marks(c);
+                recompose |= is_hangul_jamo(c);
+            }
+            match c {
+                'ـ' => {}
+                'ة' => out.push('ه'),
+                'ى' => out.push('ي'),
+                c => out.push(c),
+            }
+        }
+    }
+    if !recompose {
+        return out;
+    }
+    // recompone hangul, kana con dakuten y lo que la descomposición separó
+    out.nfc().map(|(c, _)| c).collect()
+}
+
+fn is_hangul_jamo(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF)
+}
+
+/// Letra latina, griega o cirílica: sus marcas combinantes son acentos que se pueden quitar.
+fn has_accent_marks(c: char) -> bool {
+    matches!(c as u32, 0x41..=0x24F | 0x370..=0x52F | 0x1E00..=0x1FFF)
+}
+
+/// Harakat y hamza combinante del árabe (`َ ُ ِ ّ ْ ٔ`): se escriben o no según el texto.
+fn is_arabic_vowel_mark(c: char) -> bool {
+    matches!(c as u32, 0x64B..=0x65F | 0x670)
+}
+
+/// Colapsa los espacios y saltos de línea en espacios simples.
+pub fn squeeze(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Tokens de `text` en su forma comparable: [`tokenize`] sobre [`fold`].
+pub fn fold_tokens(text: &str) -> Vec<String> {
+    tokenize(&fold(text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +355,27 @@ mod tests {
     fn marks_stay_inside_the_word() {
         assert_eq!(tokenize("सेटिंग्स फ़ाइल"), ["सेटिंग्स", "फ़ाइल"]);
         assert_eq!(tokenize("사용자가 로그인하면"), ["사용자가", "로그인하면"]);
+    }
+
+    #[test]
+    fn fold_tokens_folds_before_splitting() {
+        assert_eq!(fold_tokens("Búsqueda rápida"), tokenize("busqueda rapida"));
+        assert_eq!(squeeze("  a \n\t b  "), "a b");
+    }
+
+    #[test]
+    fn fold_compares_any_script() {
+        assert_eq!(fold("Sesión ÑANDÚ"), "sesion nandu");
+        assert_eq!(fold("ＡＰＩ ｶﾀｶﾅ"), "api カタカナ");
+        assert_eq!(fold("Ärger Ελληνικά Ёлка"), "arger ελληνικα елка");
+        // la marca es parte de la letra: no se quita
+        assert_eq!(fold("が ぱ"), "が ぱ");
+        assert_eq!(fold("सेटिंग्स"), "सेटिंग्स");
+        assert_eq!(fold("ภาษาไทย"), "ภาษาไทย");
+        assert_eq!(fold("사용자가"), "사용자가");
+        // árabe con o sin harakat, alef con hamza, tatweel y ta marbuta
+        assert_eq!(fold("الْمُسْتَخْدِمُ"), fold("المستخدم"));
+        assert_eq!(fold("أحمد إلى آخر"), "احمد الي اخر");
+        assert_eq!(fold("مكتبـــة"), "مكتبه");
     }
 }

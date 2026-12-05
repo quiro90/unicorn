@@ -5,10 +5,8 @@ const DAMPING: f32 = 0.85;
 /// Vueltas de la iteración: con ~200 bloques converge antes de 20.
 const ROUNDS: usize = 20;
 
-/// Coseno entre dos vectores de norma 1.
-pub(super) fn cosine(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
+/// Coseno entre dos vectores de norma 1: su producto punto.
+pub(super) use crate::semantic::dot as cosine;
 
 /// TextRank: un bloque es central si se parece a muchos bloques que a su vez son centrales.
 /// Sin vector (no se pudo medir), 0. El resultado va de 0 a 1 (el más central).

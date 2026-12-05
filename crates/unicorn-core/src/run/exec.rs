@@ -155,6 +155,21 @@ pub fn run(
     Ok(ran)
 }
 
+/// PowerShell: `pwsh` o, si no está, `powershell`.
+pub fn powershell() -> Option<PathBuf> {
+    locate("pwsh").or_else(|| locate("powershell"))
+}
+
+/// Argumentos para correr `command` en PowerShell sin perfil ni preguntas.
+pub fn ps_args(command: String) -> Vec<String> {
+    vec![
+        "-NoProfile".to_owned(),
+        "-NonInteractive".to_owned(),
+        "-Command".to_owned(),
+        command,
+    ]
+}
+
 /// Comillas simples de PowerShell: el valor llega literal (sin variables ni subexpresiones).
 pub fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))

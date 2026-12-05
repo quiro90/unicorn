@@ -1,6 +1,6 @@
 //! Cliente HTTP compartido por las fuentes web y `read`.
 //!
-//! Un único User-Agent, sin cookies, solo GET con la consulta. Cada fuente tiene su propio
+//! Un único User-Agent, sin cookies; GET con la consulta (y POST JSON para las API de respuestas). Cada fuente tiene su propio
 //! limitador (intervalo mínimo y paralelismo), timeouts, tope de bytes y backoff en 429;
 //! se respeta `robots.txt` de cada host (se baja una vez y se cachea) y las respuestas se
 //! guardan en la caché de [`Store`] con su TTL.
@@ -23,7 +23,7 @@ use super::store::{Cached, Store};
 use crate::config::WebLimits as Limits;
 
 /// URL del proyecto: el contacto que piden las APIs (Wikimedia) sin datos de la persona.
-pub const REPOSITORY: &str = "https://github.com/quiro90/unicorn";
+const REPOSITORY: &str = "https://github.com/quiro90/unicorn";
 
 /// `unicorn/<versión> (+<repositorio>)`.
 pub fn user_agent() -> String {
@@ -248,7 +248,6 @@ impl Limiter {
 struct Shared {
     agent: ureq::Agent,
     store: Arc<Store>,
-    user_agent: String,
     limiters: Mutex<HashMap<String, Arc<Limiter>>>,
 }
 
@@ -267,9 +266,8 @@ impl Client {
     /// Como [`Client::new`], con el loopback permitido o no de forma explícita. Es la
     /// excepción de las pruebas: el resto de las direcciones internas sigue bloqueado.
     pub fn with_loopback(store: Arc<Store>, allow_loopback: bool) -> Self {
-        let user_agent = user_agent();
         let config = ureq::Agent::config_builder()
-            .user_agent(&user_agent)
+            .user_agent(user_agent())
             .http_status_as_error(false)
             // los redirects se siguen a mano, verificando cada salto
             .max_redirects(0)
@@ -281,14 +279,8 @@ impl Client {
         Self(Arc::new(Shared {
             agent,
             store,
-            user_agent,
             limiters: Mutex::new(HashMap::new()),
         }))
-    }
-
-    /// User-Agent que envía este cliente.
-    pub fn user_agent(&self) -> &str {
-        &self.0.user_agent
     }
 
     /// Cliente de la fuente `name`. Pedir el mismo nombre otra vez comparte su limitador.
@@ -372,17 +364,19 @@ impl SourceClient {
             self.ensure_allowed(&uri)?;
         }
 
-        let page = self.request(url, body, self.policy.max_bytes)?;
+        let mut page = self.request(url, body, self.policy.max_bytes)?;
         if caching {
             crate::stats::note_cache(0, 1);
+            // el cuerpo (hasta `max_bytes`) pasa a la caché y vuelve, sin copiarlo
             let value = Cached {
-                body: page.body.clone(),
+                body: std::mem::take(&mut page.body),
                 truncated: page.truncated,
                 content_type: page.content_type.clone(),
             };
             let _ = shared
                 .store
                 .cache_put(&self.name, &key, &value, self.policy.cache_ttl);
+            page.body = value.body;
         }
         Ok(page)
     }

@@ -2715,7 +2715,6 @@ dependencies = [
  "clap",
  "libc",
  "regex",
- "serde",
  "serde_json",
  "unicorn-core",
  "windows-sys 0.61.2",

@@ -36,9 +36,6 @@ const SYMBOL_ROUTE_TOKENS: usize = 500;
 /// Presupuesto de la vía mixta: las definiciones más unas pocas refs de texto.
 const MIXED_ROUTE_TOKENS: usize = 670;
 
-/// Constantes de nivel superior como fragmentos propios (paso 06 de `unicorn-familiar-tools`).
-const HEADER_CONSTANTS: bool = true;
-
 /// Comienzo del aviso de archivos que no se leyeron por el plazo.
 const PARTIAL_WARNING: &str = "partial:";
 
@@ -635,24 +632,24 @@ fn process_file(
         }
         // el esquema se calcula una vez para los dos fragmentadores
         let structure = match structure {
-            crate::syntax::Structure::Parse if HEADER_CONSTANTS && !is_markdown(&f.rel) => {
+            crate::syntax::Structure::Parse if !is_markdown(&f.rel) => {
                 crate::syntax::Structure::Known(
                     crate::syntax::outline(&f.rel, &content).map(std::sync::Arc::new),
                 )
             }
             known => known,
         };
+        // las constantes de nivel superior son fragmentos propios
         let mut chunks = chunk_file_in(&f.rel, &content, &structure, &hits, literals, max_lines);
-        if HEADER_CONSTANTS {
-            chunks.extend(constant_chunks_at_hits(
-                &f.rel, &content, &structure, &hits, terms,
-            ));
-        }
+        chunks.extend(constant_chunks_at_hits(
+            &f.rel, &content, &structure, &hits, terms,
+        ));
         chunks.into_iter().map(|c| (c, None)).collect()
     };
     let file = FileContext {
         file: f,
         mode,
+        proximity: q.proximity,
         re,
         terms,
         lines: &lines,
@@ -679,6 +676,8 @@ fn process_file(
 struct FileContext<'a> {
     file: &'a SourceFile,
     mode: Mode,
+    /// La consulta usa la proximidad (`Query::proximity`); si no, no se calcula.
+    proximity: bool,
     re: &'a Regex,
     terms: &'a [String],
     lines: &'a [&'a str],
@@ -771,7 +770,11 @@ impl FileContext<'_> {
     /// declaración. Las docs y la prosa no cuentan: subirían texto que solo menciona las palabras.
     fn proximity(&self, c: &Chunk) -> f32 {
         let terms: Vec<&String> = self.terms.iter().filter(|t| !is_stopword(t)).collect();
-        if terms.len() < 2 || self.mode != Mode::Text || !crate::run::is_code(&self.file.rel) {
+        if !self.proximity
+            || terms.len() < 2
+            || self.mode != Mode::Text
+            || !crate::chunk::is_code(&self.file.rel)
+        {
             return 0.0;
         }
         let lines = &self.lines[c.start..=c.end];

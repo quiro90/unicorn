@@ -91,6 +91,28 @@ static DEF_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// Extensiones de código (lo que el fragmentador entiende por estructura) y de configuración.
+const CODE_EXTS: &[&str] = &[
+    "rs", "dart", "cs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "kt", "kts", "swift",
+    "java", "scala", "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "inl", "cu", "cuh", "m", "mm",
+    "metal", "rb", "php", "lua", "sh", "bash", "ps1", "psm1", "wgsl", "glsl", "hlsl", "comp",
+    "vert", "frag", "sql", "vue", "svelte", "zig", "cmake", "gradle", "toml", "json", "jsonc",
+    "yaml", "yml", "ini", "cfg", "conf", "xml", "csproj", "props", "proto",
+];
+
+/// El archivo es código o configuración; lo demás es texto.
+pub fn is_code(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    if matches!(
+        name.as_str(),
+        "makefile" | "cmakelists.txt" | "dockerfile" | "justfile"
+    ) {
+        return true;
+    }
+    name.rsplit_once('.')
+        .is_some_and(|(_, e)| CODE_EXTS.contains(&e))
+}
+
 pub fn is_markdown(path: &str) -> bool {
     let p = path.to_lowercase();
     p.ends_with(".md") || p.ends_with(".mdx")
@@ -104,10 +126,10 @@ fn blank(line: &str) -> bool {
     line.trim().is_empty()
 }
 
-/// Fragmenta un archivo; `hits[i]` indica que la línea `i` coincide.
 /// Fragmenta un archivo de texto; `hits[i]` indica que la línea `i` coincide.
 /// `terms` orienta la elección del símbolo (puede estar vacío) y `max_lines`
-/// es el tope de líneas por fragmento estructural.
+/// es el tope de líneas por fragmento estructural. Producción usa [`chunk_file_in`].
+#[cfg(test)]
 pub fn chunk_file(
     path: &str,
     text: &str,
@@ -289,6 +311,7 @@ fn symbol_score(q_norm: &str, terms: &[String], name: &str, symbol: &str) -> Opt
 }
 
 /// Modo `symbol`: definiciones cuyo nombre se parece a la consulta, con su puntuación.
+#[cfg(test)]
 pub fn symbol_chunks(
     path: &str,
     text: &str,
@@ -925,5 +948,12 @@ fn f() {
         // un símbolo que solo coincide por prefijo no paga el coste del esquema
         let r = symbol_chunks("a.rs", RS, "Lay", &terms, 80);
         assert!(r.iter().all(|(c, _)| c.members.is_empty()));
+    }
+
+    #[test]
+    fn code_is_known_languages_and_configs() {
+        assert!(is_code("src/a.rs") && is_code("ggml/x.cpp") && is_code("Cargo.toml"));
+        assert!(is_code("CMakeLists.txt"));
+        assert!(!is_code("README.md") && !is_code("docs/notes.txt"));
     }
 }

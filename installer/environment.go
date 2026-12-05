@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // environment reúne lo que el manager toma del sistema, para poder reemplazarlo en los tests.
@@ -27,6 +28,10 @@ type environment struct {
 	version func(bin string) string
 	// memory habla con `unicorn memory …`; en los tests se reemplaza.
 	memory memoryRunner
+	// llama es lo que se mira del equipo para `llama-server`; schedule, la tarea programada de
+	// la memoria de sesiones. Los tests los reemplazan.
+	llama    llamaSystem
+	schedule scheduler
 }
 
 func defaultEnvironment() (environment, error) {
@@ -42,7 +47,9 @@ func defaultEnvironment() (environment, error) {
 	return environment{home: home, userHome: userHome, payload: payloadRoot(), path: newPathManager(userHome),
 		getenv: os.Getenv, models: installModels, stopEngine: stopEngine, self: self,
 		shortcutDir: defaultShortcutDir(userHome, os.Getenv), version: unicornVersion,
-		memory: defaultMemoryRunner()}, nil
+		memory: defaultMemoryRunner(), llama: defaultLlamaSystem(os.Getenv),
+		schedule: scheduler{goos: runtime.GOOS, home: home, userHome: userHome, uid: os.Getuid(),
+			system: defaultSystem}}, nil
 }
 
 // binDir es la carpeta del binario dentro de home.
@@ -56,31 +63,4 @@ func ensureLayout(home string) error {
 		}
 	}
 	return nil
-}
-
-// writeAtomic escribe path a través de un archivo temporal en la misma carpeta
-// y lo renombra al terminar, de modo que nunca queda un archivo a medias.
-func writeAtomic(path string, perm os.FileMode, write func(*os.File) error) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".unicorn-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no hace nada si el rename tuvo éxito
-	if err := write(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
-}
-
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
 }

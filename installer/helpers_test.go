@@ -69,6 +69,8 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 		stopEngine:  func(string) {},
 		shortcutDir: t.TempDir(),
 		version:     func(string) string { return "unicorn 0.0.0-test" },
+		// sin comandos del sistema: una tarea programada nunca se crea de verdad
+		schedule: scheduler{goos: "linux", system: func(string, ...string) error { return nil }},
 	}, paths
 }
 

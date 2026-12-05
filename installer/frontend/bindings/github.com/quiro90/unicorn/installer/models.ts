@@ -16,6 +16,18 @@ export interface ApplyRequest {
 }
 
 /**
+ * CalibrationTrial es cómo le fue a una configuración de `llama-server` (calibrate.rs Trial).
+ */
+export interface CalibrationTrial {
+    "args": string[] | null;
+    "ok": boolean;
+    "read": number | null;
+    "write": number | null;
+    "seconds": number;
+    "error": string | null;
+}
+
+/**
  * ClientState es un agente: Hook, si recibe hook; Skill, si tiene carpeta de skills de usuario
  * documentada (si no, solo el hook o nada); Detected, si su carpeta está en el home.
  */
@@ -43,6 +55,24 @@ export interface Diagnostics {
     "onPath": boolean;
     "shortcut": PathStatus;
     "models": ModelInfo[] | null;
+}
+
+/**
+ * LlamaServer es un `llama-server` encontrado en el equipo.
+ */
+export interface LlamaServer {
+    "path": string;
+    "build": number;
+
+    /**
+     * Old: más viejo que el del catálogo (puede no conocer el modelo).
+     */
+    "old": boolean;
+
+    /**
+     * Own: lo bajó Unicorn (está en <home>/llama).
+     */
+    "own": boolean;
 }
 
 /**
@@ -142,6 +172,20 @@ export interface PathStatus {
     "exists": boolean;
 }
 
+export interface PlanBuild {
+    "tag": string;
+    "name": string;
+    "accel": string;
+    "size": number;
+}
+
+export interface PlanModel {
+    "name": string;
+    "path": string;
+    "size": number;
+    "present": boolean;
+}
+
 export interface ProfileState {
     "path": string;
     "selected": boolean;
@@ -194,6 +238,115 @@ export interface ProviderState {
     "helpEn": string;
     "account": string;
     "configured": boolean;
+}
+
+export interface SessionsLine {
+    "text": string;
+    "replaced": boolean;
+}
+
+export interface SessionsListing {
+    "total": number;
+    "topics": SessionsTopicInfo[] | null;
+}
+
+export interface SessionsNote {
+    "id": number;
+    "at": string;
+    "agent": string;
+    "session": string;
+    "unverified": string[] | null;
+    "lines": SessionsLine[] | null;
+}
+
+/**
+ * SessionsPlan es lo que propone activar: un `llama-server` ya instalado o una build a
+ * descargar, y el modelo.
+ */
+export interface SessionsPlan {
+    "found": LlamaServer[] | null;
+
+    /**
+     * Build es la build del catálogo para este equipo (nil si no hay para este sistema).
+     */
+    "build": PlanBuild | null;
+    "model": PlanModel;
+}
+
+/**
+ * SessionsProject es un proyecto de la memoria de sesiones (store.rs ProjectInfo).
+ */
+export interface SessionsProject {
+    "root": string;
+    "topics": number;
+    "notes": number;
+    "excluded": boolean;
+}
+
+/**
+ * SessionsRun es lo que dejó la última corrida (run.rs Summary).
+ */
+export interface SessionsRun {
+    "status": string;
+    "reason": string | null;
+    "sources": number;
+    "blocks": number;
+    "notes": number;
+    "failed": number;
+    "pending": number;
+    "cleaned": number;
+    "started": number;
+    "finished": number;
+}
+
+/**
+ * SessionsStatus es run.rs Status más lo del Manager.
+ */
+export interface SessionsStatus {
+    "enabled": boolean;
+    "server": string | null;
+    "model": string | null;
+    "args": string[] | null;
+    "missing": string | null;
+    "budget_mb": number;
+    "size_bytes": number;
+    "projects": SessionsProject[] | null;
+    "running": number | null;
+    "last_run": SessionsRun | null;
+
+    /**
+     * del Manager
+     */
+    "interval": number;
+    "calibrated": string[] | null;
+    "trials": CalibrationTrial[] | null;
+    "scheduled": boolean;
+
+    /**
+     * DisabledNow: el Manager la acaba de desactivar porque faltaba algo (dice qué en Missing).
+     */
+    "disabled_now": boolean;
+}
+
+/**
+ * SessionsTopicInfo es un tema en la lista (store.rs TopicInfo).
+ */
+export interface SessionsTopicInfo {
+    "id": number;
+    "title": string;
+    "tags": string[] | null;
+    "notes": number;
+    "updated": string;
+}
+
+/**
+ * SessionsTopicView es un tema con sus notas (topics.rs TopicView).
+ */
+export interface SessionsTopicView {
+    "id": number;
+    "title": string;
+    "tags": string[] | null;
+    "notes": SessionsNote[] | null;
 }
 
 /**

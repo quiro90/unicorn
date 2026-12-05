@@ -8,8 +8,10 @@ export {
 
 export type {
     ApplyRequest,
+    CalibrationTrial,
     ClientState,
     Diagnostics,
+    LlamaServer,
     LogEvent,
     MemoryFile,
     MemoryListing,
@@ -19,11 +21,22 @@ export type {
     MemoryStatus,
     ModelInfo,
     PathStatus,
+    PlanBuild,
+    PlanModel,
     ProfileState,
     ProgressEvent,
     ProjectStats,
     ProviderRequest,
     ProviderState,
+    SessionsLine,
+    SessionsListing,
+    SessionsNote,
+    SessionsPlan,
+    SessionsProject,
+    SessionsRun,
+    SessionsStatus,
+    SessionsTopicInfo,
+    SessionsTopicView,
     State,
     Stats
 } from "./models.js";

@@ -37,6 +37,13 @@ pub fn mtime_nanos(meta: &std::fs::Metadata) -> i64 {
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
 }
 
+/// Segundos desde la época Unix (0 si el reloj está antes de 1970).
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// Normaliza `.`/`..` de forma léxica (sin tocar el sistema de archivos).
 pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();

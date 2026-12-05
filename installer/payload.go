@@ -32,10 +32,11 @@ func binaryName() string {
 }
 
 // openPayloadBinary abre el binario de unicorn embebido en payload.
-func openPayloadBinary(payload fs.FS) (fs.File, error) {
+func openPayloadBinary(payload fs.FS, lang language) (fs.File, error) {
 	file, err := payload.Open(binaryName())
 	if err != nil {
-		return nil, fmt.Errorf("este instalador no incluye el binario de unicorn (payload/%s): compílalo con installer/scripts/build.ps1", binaryName())
+		return nil, fmt.Errorf(lang.text("este instalador no incluye el binario de unicorn (payload/%s): compílalo con installer/scripts/build.ps1",
+			"this installer does not include the unicorn binary (payload/%s): build it with installer/scripts/build.ps1"), binaryName())
 	}
 	return file, nil
 }

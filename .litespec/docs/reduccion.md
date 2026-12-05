@@ -1,0 +1,32 @@
+# Reducción de una página (`crates/unicorn-core/src/distill/`)
+
+Una versión reducida, limpia y **fiel**: texto original, en su orden, con su estructura y con el contexto necesario, aunque ese contexto no nombre la pregunta. No redacta ni altera datos (test: cada línea entregada, sin las marcas de Unicorn, está en la fuente). Sin LLM. La usan `web URL` y los resultados que lee `web "pregunta"` ([fuentes.md](fuentes.md)); el prototipo de memoria de sesiones la usa para acortar respuestas largas.
+
+## Flujo
+
+- **Formato y reducción separados:** cada extractor escribe **Markdown** (`Document.content`) más las anclas de la página (`Document.anchors`). `Doc::from_markdown` arma el `Doc` tipado (`Block {kind, text, path, anchor}`: párrafo, lista, tabla, código, cita o título, con la ruta de títulos). `distill/` no conoce HTML ni red: un formato nuevo (docx, PDF) solo necesita su extractor a Markdown.
+- **Limpieza** (`clean.rs`). Se quitan:
+  - avisos cortos de relleno (cookies, suscripción, derechos), en inglés y español;
+  - notas de enlace ("See also:", "Main article:");
+  - etiquetas sueltas de hasta 2 palabras ("Python" sobre una pestaña de código). En escrituras sin espacios se cuentan palabras de ICU4X, así un párrafo japonés no es una etiqueta;
+  - secciones de referencias ("References", "External links"…);
+  - listas de 6+ enlaces cortos.
+
+  Las dos últimas se quedan si nombran la pregunta; sin esa excepción se colaban por similitud.
+- **Puntaje** (`score.rs`, `mod.rs`): léxico normalizado (BM25 + proximidad + cobertura; 1 = el mejor bloque) + 0,6 × similitud calibrada del multilingüe (similitud / umbral alto) + 0,15 × **TextRank** (`rank.rs`, sobre el grafo de cosenos entre bloques). Los tokens de cada bloque se calculan una vez por página. Sin palabras en común, un bloque necesita similitud calibrada ≥ 0,5. Una pregunta en español elige párrafos en inglés.
+- **Selección:** entra lo que llega al 35 % del mejor (`KNEE`) y cabe en el tope de `[web]`, que es un máximo: con poco relevante sale menos. Primero el mejor de cada tema (coseno ≥ 0,8), después los demás. Nunca entra un repetido (coseno ≥ 0,95; sin vectores, solapamiento de tokens > 0,8).
+  - Un párrafo largo se parte en ventanas de oraciones enteras (hasta un tercio del tope) **antes** del motor.
+  - Después, un párrafo sin señal semántica (similitud calibrada < 0,5) se recorta a las oraciones con la pregunta y sus vecinas. Uno que eligió el motor va entero: la respuesta puede ser una paráfrasis lejos de la palabra.
+  - Tablas, listas y código van enteros.
+- **Cupo de vectores** (`embedding_indices`, 300): con más candidatos, una ventana por sección y vuelta (la de mejor léxico primero). Con más secciones que cupos, secciones a intervalos uniformes, primera y última incluidas. Los títulos no gastan cupo. Cada vector vuelve a su bloque por un mapa explícito, así un hueco no corre a los siguientes. Es muestreo: no garantiza encontrar cualquier bloque.
+- **Presupuesto** (`fits_delivery`): se cuenta lo que se imprime, con la ruta y el ancla de cada sección.
+  - Un bloque puede depender de otro: el código, de la oración que lo presenta; un bloque que empieza con anáfora, de la oración anterior (del mismo bloque o del contiguo). Ese bloque entra **con su dependencia o no entra**, así el ejemplo no sale aislado. La dependencia se cobra una vez.
+  - Las siglas se definen solo con el lugar que sobra.
+- **Contexto** (`context.rs`), como extracto (`… oración`):
+  - un bloque que empieza refiriéndose a lo anterior ("This…", "However…", "Sin embargo…") trae la última oración del bloque anterior;
+  - un bloque de código trae la oración que lo presenta;
+  - una sigla que el bloque usa sin definir (`HTTP`, `ETag`) trae la oración de la página que la define.
+- **Reconstrucción:** orden original. Cada sección va con su ruta (sin el título de la página) y su ancla, `## Variants › Eager execution (#Eager_execution)`, para ampliar con `web URL#ancla`. Las demás secciones salen en `-- other sections:` con sus anclas. Si nada responde, sale el índice de secciones y la búsqueda cuenta como débil.
+- **Sin pregunta:** el comienzo de cada sección y, si sobra lugar, lo más central por TextRank. `distill::section` limita todo a una sección (`web URL#ancla`).
+
+Medición: [bench/dev/blink.md](../../bench/dev/blink.md#reducción-web-2026-12-04-paso-04).

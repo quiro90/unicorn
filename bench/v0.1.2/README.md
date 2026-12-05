@@ -2,7 +2,7 @@
 
 > **No son resultados definitivos.** Son la primera pasada del kit sobre llama.cpp y se usan para mejorar Unicorn. Al correr hubo errores del corrector (q04, q10, q11 y w03), que ya están corregidos en `questions.json`, y la skill era la versión vieja. No se citan en los README como resultado de Unicorn.
 
-Resumen y conclusiones: [`.litespec/docs/bench-dev/v0.1.2.md`](../../.litespec/docs/bench-dev/v0.1.2.md).
+Resumen y conclusiones: [`bench/dev/v0.1.2.md`](../dev/v0.1.2.md).
 
 | Agente · modelo | Datos | Notas |
 |---|---|---|

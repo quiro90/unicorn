@@ -9,22 +9,22 @@ Unicorn es un **contextualizador optimizado para agentes de IA**: una CLI en Rus
 - **Qué hace:** reordena por relevancia, quita ruido, extrae las ideas principales y entrega lo mejor dentro de un tope de tokens. Así el agente gasta menos y necesita menos turnos para encontrar lo que busca.
 - **Búsqueda web:** tiene su propio motor (WSM: DuckDuckGo, Wikipedia, Stack Overflow y Hacker News, más motores de pago con clave). Opcionalmente consulta una cadena de API inteligentes de terceros que da una respuesta con fuentes.
 - **Cómo llega al agente:** con un **hook** (reescribe los comandos del agente y su web nativa) y con una **skill**, que se instala siempre.
-- **Sin LLM propios:** el resumen es extractivo y el motor semántico son dos modelos Blink (código y multilingüe), siempre activos, con un daemon (`unicorn engine`) que los deja cargados unos minutos.
+- **Sin LLM en caliente:** el resumen es extractivo y el motor semántico son dos modelos Blink (código y multilingüe), siempre activos, con un daemon (`unicorn engine`) que los deja cargados unos minutos. La memoria de sesiones, opcional, usa un modelo local (Gemma 4 E4B con `llama-server`) en segundo plano; `unicorn recall` solo lee lo guardado.
 - **Instalador:** en Go, todo a nivel usuario (`~/.unicorn`).
 
 ## Mapa
 
 | Ruta | Qué hay |
 |---|---|
-| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `sources/` (red, motores, API, claves), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos) |
+| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `sources/` (red, motores, API, claves), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos; `memory/sessions/`, memoria de sesiones) |
 | `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `admin`, `memory` (oculto, para el Manager) |
-| `installer/` | Unicorn Manager: Go + Wails 3 (servicio, clientes y perfiles, hooks, skill, claves, estadísticas, acceso directo, desinstalación) con frontend Svelte en `installer/frontend/` (bindings TS versionados) y diseño de referencia en `installer/design/` |
+| `installer/` | Unicorn Manager: Go + Wails 3 (servicio, clientes y perfiles, hooks, skill, claves, memorias con `llama-server` y tarea programada, estadísticas, acceso directo, desinstalación) con frontend Svelte en `installer/frontend/` (bindings TS versionados) y diseño de referencia en `installer/design/` |
 | `skills/unicorn/SKILL.md` | La skill; también es la guía que da el hook al iniciar sesión. Siempre LF y menos de 450 tokens (hay test) |
-| `.litespec/docs/` | **Documentación viva**: empezá por [index.md](.litespec/docs/index.md) (principio, notas y próximos cambios) |
+| `.litespec/docs/` | **Documentación viva**: empezá por [index.md](.litespec/docs/index.md) (recorrido, notas y pendientes) |
 | `.litespec/specs/`, `.litespec/archived/` | Specs en curso y cerrados |
-| `bench/` | Kit de medición con agentes (`*.local.*` es privado y no se versiona) |
+| `bench/` | Kit de medición con agentes; `bench/dev/` guarda las mediciones de desarrollo (`*.local.*` es privado y no se versiona) |
 
-Las notas de `.litespec/docs/` son: [cli](.litespec/docs/cli.md) (superficie, salida por etapas, hook, `unicorn.toml`), [memoria](.litespec/docs/memoria.md), [busqueda](.litespec/docs/busqueda.md), [fuentes](.litespec/docs/fuentes.md) (web), [semantica](.litespec/docs/semantica.md), [instalador](.litespec/docs/instalador.md) y [benchmarks](.litespec/docs/benchmarks.md).
+Las notas de `.litespec/docs/` son: [cli](.litespec/docs/cli.md) (superficie, salida por etapas, `unicorn.toml`), [hook](.litespec/docs/hook.md), [memoria](.litespec/docs/memoria.md), [busqueda](.litespec/docs/busqueda.md), [fuentes](.litespec/docs/fuentes.md) (web), [reduccion](.litespec/docs/reduccion.md) (páginas), [semantica](.litespec/docs/semantica.md), [instalador](.litespec/docs/instalador.md), [estado](.litespec/docs/estado.md) (qué archivos deja Unicorn y quién los usa) y [benchmarks](.litespec/docs/benchmarks.md). Cada nota: flujo, reglas y excepciones, dónde está el código y lo sin verificar; sin historia (está en `archived/` y git).
 
 ## Cómo se trabaja: LiteSpec
 

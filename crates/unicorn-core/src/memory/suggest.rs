@@ -57,7 +57,12 @@ pub struct Request<'a> {
 /// La línea y los archivos sugeridos (relativos a `cwd`), o `None`.
 pub fn suggestion(req: &Request) -> Option<(String, Vec<String>)> {
     let dir = super::dir()?;
-    suggestion_in(&dir, &crate::index::temp_state_dir(), req, super::now())
+    suggestion_in(
+        &dir,
+        &crate::index::temp_state_dir(),
+        req,
+        crate::walk::unix_now(),
+    )
 }
 
 fn suggestion_in(

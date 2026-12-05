@@ -23,25 +23,14 @@ func readKey(id string) string {
 }
 
 // deleteKey borra la clave del almacén; que ya no esté no es un error.
-func deleteKey(id string) error {
+func deleteKey(id string, lang language) error {
 	if err := keyring.Delete(keyringService, id); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-		return fmt.Errorf("no se pudo borrar la clave %s del almacén seguro: %w", id, err)
+		return fmt.Errorf(lang.text("no se pudo borrar la clave %s del almacén seguro: %w", "could not delete the key %s from the secure store: %w"), id, err)
 	}
 	return nil
 }
 
 func keyStored(id string) bool { return readKey(id) != "" }
-
-// storedProviders son los proveedores que ya tienen su clave en el almacén (lo configurado antes).
-func storedProviders() map[string]bool {
-	out := map[string]bool{}
-	for _, p := range providers {
-		if keyStored(p.keyID) {
-			out[p.name] = true
-		}
-	}
-	return out
-}
 
 // installKeys guarda en el almacén seguro la clave de cada proveedor elegido (bajo su id; el
 // registro anota solo el id) y borra las de los que ya no están elegidos. Si el almacén no está
@@ -70,7 +59,7 @@ func installKeys(plan Plan, env environment, ui UI) error {
 		if chosen[p.name] || !keyStored(p.keyID) {
 			continue
 		}
-		if err := deleteKey(p.keyID); err != nil {
+		if err := deleteKey(p.keyID, ui.Lang()); err != nil {
 			return err
 		}
 		ui.Info(fmt.Sprintf(text("Clave de %s borrada del almacén seguro", "%s key deleted from the secure store"), p.label))

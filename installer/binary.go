@@ -13,20 +13,21 @@ import (
 )
 
 // installBinary copia el binario de unicorn a <home>/bin y devuelve su ruta.
-func installBinary(home string, payload fs.FS) (string, error) {
-	source, err := openPayloadBinary(payload)
+func installBinary(home string, payload fs.FS, lang language) (string, error) {
+	source, err := openPayloadBinary(payload, lang)
 	if err != nil {
 		return "", err
 	}
 	defer source.Close()
 
-	target := filepath.Join(binDir(home), binaryName())
+	target := unicornBin(home)
 	err = writeAtomic(target, 0o755, func(file *os.File) error {
 		_, err := io.Copy(file, source)
 		return err
 	})
 	if err != nil {
-		return "", fmt.Errorf("no se pudo escribir %s: %w (si unicorn está en uso, cierra los clientes que usan unicorn y reintenta)", target, err)
+		return "", fmt.Errorf(lang.text("no se pudo escribir %s: %w (si unicorn está en uso, cierra los clientes que usan unicorn y reintenta)",
+			"could not write %s: %w (if unicorn is in use, close the clients that use it and retry)"), target, err)
 	}
 	return target, nil
 }
@@ -36,7 +37,7 @@ func installBinary(home string, payload fs.FS) (string, error) {
 // Sin binario o sin daemon no hace nada; un error se ignora (lo peor es el aviso de
 // installBinary).
 func stopEngine(home string) {
-	bin := filepath.Join(binDir(home), binaryName())
+	bin := unicornBin(home)
 	if _, err := os.Stat(bin); err != nil {
 		return
 	}
@@ -49,6 +50,9 @@ func stopEngine(home string) {
 	time.Sleep(300 * time.Millisecond)
 }
 
+// unicornBin es el binario de unicorn instalado en <home>/bin.
+func unicornBin(home string) string { return filepath.Join(binDir(home), binaryName()) }
+
 // managerName es el nombre de la copia del manager en <home>/bin.
 func managerName() string {
 	if runtime.GOOS == "windows" {
@@ -59,7 +63,7 @@ func managerName() string {
 
 // copySelf deja una copia del manager en <home>/bin para modificar o desinstalar después
 // (no hace nada si ya se está ejecutando esa copia, o si no se sabe cuál es el ejecutable).
-func copySelf(home, self string) (string, error) {
+func copySelf(home, self string, lang language) (string, error) {
 	target := filepath.Join(binDir(home), managerName())
 	if self == "" || samePath(self, target, runtime.GOOS == "windows") {
 		return target, nil
@@ -74,7 +78,7 @@ func copySelf(home, self string) (string, error) {
 		return err
 	})
 	if err != nil {
-		return "", fmt.Errorf("no se pudo copiar el manager a %s: %w", target, err)
+		return "", fmt.Errorf(lang.text("no se pudo copiar el manager a %s: %w", "could not copy the manager to %s: %w"), target, err)
 	}
 	return target, nil
 }

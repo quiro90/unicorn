@@ -1,20 +1,20 @@
 //! Lo que sale a la red: búsquedas, lectura de páginas y descargas.
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::json::json_fields;
 use super::*;
 use crate::distill::{self, Doc, Picked, pick_with, question_terms};
 use crate::model::{Query, normalize_url};
 use crate::neural::NeuralOptions;
 use crate::run::exec;
 use crate::run::strikes::{self, Status};
-use crate::run::words::fold;
+use crate::sources::web::json::json_fields;
 use crate::sources::{
     Document, LocalSource, NetError, Registry, Store, WebReader, answers, default_store,
     register_web,
 };
-use crate::tokenize::tokenize;
+use crate::tokenize::{fold, fold_tokens};
 use crate::tokens::{chars_for, estimate_tokens};
 
 /// Enlaces relacionados en el pie.
@@ -24,7 +24,6 @@ pub fn execute(
     tool: Tool,
     argv: &[String],
     words: &[String],
-    _weight: &[String],
     cwd: &Path,
     config: &Config,
 ) -> Result<String> {
@@ -55,22 +54,11 @@ fn direct(tool: Tool, argv: &[String], cwd: &Path, config: &Config) -> Result<St
         Tool::Curl => (exec::locate_any("curl"), argv.to_vec()),
         _ => {
             let parsed = tool.scan(argv);
-            let program = exec::locate("pwsh").or_else(|| exec::locate("powershell"));
-            let command = crate::run::real::ps_command(tool, &parsed);
-            match command {
-                Some(c) => (
-                    program,
-                    vec![
-                        "-NoProfile".into(),
-                        "-NonInteractive".into(),
-                        "-Command".into(),
-                        c,
-                    ],
-                ),
+            match crate::run::real::ps_command(tool, &parsed) {
+                Some(c) => (exec::powershell(), exec::ps_args(c)),
                 None => {
                     return Ok(format!(
-                        "-- error ({}): invalid parameter name
-",
+                        "-- error ({}): invalid parameter name\n",
                         tool.name()
                     ));
                 }
@@ -78,11 +66,7 @@ fn direct(tool: Tool, argv: &[String], cwd: &Path, config: &Config) -> Result<St
         }
     };
     let Some(program) = program else {
-        return Ok(format!(
-            "-- error ({}): not installed
-",
-            tool.name()
-        ));
+        return Ok(format!("-- error ({}): not installed\n", tool.name()));
     };
     let ran = exec::run(
         &program,
@@ -109,11 +93,10 @@ fn web(argv: &[String], words: &[String], cwd: &Path, config: &Config) -> Result
     search(&question(argv, words), cwd, config)
 }
 
+/// Caché de fuentes. `open_default` ya cae a una base en memoria: solo falla si tampoco puede
+/// abrir esa.
 fn store() -> Arc<Store> {
-    Arc::new(
-        Store::open_default()
-            .unwrap_or_else(|_| Store::open(Path::new(":memory:")).expect("caché en memoria")),
-    )
+    Arc::new(Store::open_default().expect("caché en memoria"))
 }
 
 /// Mensaje de la etapa: `-- {summary}:`.
@@ -129,8 +112,9 @@ fn push_stop(out: &mut String, tally: &strikes::Tally) {
     }
 }
 
-/// Extractos de un documento dentro de `tokens`; con JSON y claves nombradas, solo esas.
-fn summarize(doc: &Document, q: &str, tokens: usize) -> (Vec<String>, Picked) {
+/// Extractos de un documento dentro de `tokens` (en `Picked::text`); con JSON y claves
+/// nombradas, solo esas.
+fn summarize(doc: &Document, q: &str, tokens: usize) -> Picked {
     let terms = question_terms(q);
     if doc.json {
         let raw: Vec<String> = q
@@ -148,28 +132,26 @@ fn summarize(doc: &Document, q: &str, tokens: usize) -> (Vec<String>, Picked) {
                 }
                 lines.push(l.to_owned());
             }
-            let picked = Picked {
+            return Picked {
+                text: vec![lines.join("\n")],
                 answered: true,
                 ..Default::default()
             };
-            return (vec![lines.join("\n")], picked);
         }
     }
     let mut page = Doc::from_markdown(&doc.content, &doc.anchors);
     // `web URL#ancla`: solo esa sección (entera, o lo que responde a la pregunta)
     if let Some(section) = fragment(&doc.url).and_then(|a| distill::section(&page, a)) {
         if terms.is_empty() {
-            let picked = distill::whole(&section, tokens);
-            return (picked.text.clone(), picked);
+            return distill::whole(&section, tokens);
         }
         page = section;
     }
     // Blink multilingüe: la similitud con la pregunta (también en otro idioma) y los vectores
     // de los bloques (temas, repetidos e importancia general)
-    let picked = pick_with(&page, &terms, tokens, |texts| {
+    pick_with(&page, &terms, tokens, |texts| {
         crate::neural::embed(crate::neural::Model::Text, q, texts)
-    });
-    (picked.text.clone(), picked)
+    })
 }
 
 /// El ancla de una URL (`…#install` → `install`).
@@ -197,7 +179,7 @@ fn related(doc: &Document, q: &str) -> Vec<String> {
         .iter()
         .filter(|(_, u)| host(u) == own)
         .filter_map(|(text, u)| {
-            let toks = tokenize(&fold(&format!("{text} {u}")));
+            let toks = fold_tokens(&format!("{text} {u}"));
             let n = terms.iter().filter(|t| toks.contains(t)).count();
             (n > 0).then_some((n, u.as_str()))
         })
@@ -213,6 +195,16 @@ fn related(doc: &Document, q: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Pie de una página leída: lo omitido y los enlaces relacionados.
+fn page_foot(doc: &Document, picked: &Picked, q: &str) -> Vec<String> {
+    let mut foot: Vec<String> = omitted(doc, picked).into_iter().collect();
+    let rel = related(doc, q);
+    if !rel.is_empty() {
+        foot.push(format!("-- related: {}", rel.join(" · ")));
+    }
+    foot
 }
 
 fn omitted(doc: &Document, picked: &Picked) -> Option<String> {
@@ -233,15 +225,18 @@ fn omitted(doc: &Document, picked: &Picked) -> Option<String> {
 fn footer(lines: Vec<String>, footer_tokens: usize) -> String {
     let budget = chars_for(footer_tokens.max(10));
     let mut out = String::new();
+    let mut used = 0;
     for l in lines {
         let l = if l.chars().count() > budget {
-            l.chars().take(budget).collect::<String>() + "…"
+            crate::tokens::clip(&l, budget)
         } else {
             l
         };
-        if out.chars().count() + l.chars().count() > budget && !out.is_empty() {
+        let len = l.chars().count();
+        if used + len > budget && !out.is_empty() {
             break;
         }
+        used += len + 1;
         out.push_str(&l);
         out.push('\n');
     }
@@ -256,7 +251,8 @@ fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
         doc.url = format!("{}#{anchor}", doc.url);
     }
     let limits = &config.web.limits;
-    let (text, picked) = summarize(&doc, q, limits.content_tokens);
+    let mut picked = summarize(&doc, q, limits.content_tokens);
+    let text = std::mem::take(&mut picked.text);
     let status = if q.trim().is_empty() || picked.answered {
         Status::Ok
     } else {
@@ -271,7 +267,8 @@ fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
 pub fn saved_page(url: &str, html: String, q: &str, config: &Config) -> String {
     let doc = crate::sources::html_document(url, html);
     let limits = &config.web.limits;
-    let (text, picked) = summarize(&doc, q, limits.content_tokens);
+    let mut picked = summarize(&doc, q, limits.content_tokens);
+    let text = std::mem::take(&mut picked.text);
     let tally = strikes::Tally {
         status: Status::Ok,
         streak: 0,
@@ -322,11 +319,7 @@ fn page(
             picked.other_sections.join(" · ")
         ));
     }
-    foot.extend(omitted(doc, picked));
-    let rel = related(doc, q);
-    if !rel.is_empty() {
-        foot.push(format!("-- related: {}", rel.join(" · ")));
-    }
+    foot.extend(page_foot(doc, picked, q));
     out.push_str(&footer(foot, footer_tokens));
     push_stop(&mut out, tally);
     out
@@ -511,7 +504,8 @@ fn compose(
         } else {
             tokens / (top + 1)
         };
-        let (text, picked) = summarize(doc, q, share.max(1));
+        let mut picked = summarize(doc, q, share.max(1));
+        let text = std::mem::take(&mut picked.text);
         let text: Vec<String> = text
             .into_iter()
             .filter(|t| t.starts_with("## ") || seen.insert(fold(t).split_whitespace().collect()))
@@ -531,11 +525,7 @@ fn compose(
             out.top.push_str("\n\n");
         }
         if out.read == 0 {
-            out.foot.extend(omitted(doc, &picked));
-            let rel = related(doc, q);
-            if !rel.is_empty() {
-                out.foot.push(format!("-- related: {}", rel.join(" · ")));
-            }
+            out.foot.extend(page_foot(doc, &picked, q));
         }
         shown.push(&hit.url);
         out.read += 1;
@@ -570,7 +560,7 @@ fn by_relevance(q: &str, hits: Vec<Hit>, sims: Option<Vec<Option<f32>>>) -> Vec<
         .zip(&texts)
         .enumerate()
         .filter_map(|(i, (hit, text))| {
-            let toks = tokenize(&fold(text));
+            let toks = fold_tokens(text);
             let shared = terms.iter().filter(|t| toks.contains(t)).count();
             let coverage = if terms.is_empty() {
                 0.0
@@ -701,55 +691,13 @@ fn download(
     cwd: &Path,
     config: &Config,
 ) -> Result<String> {
-    let name = url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(url)
-        .rsplit('/')
-        .next()
+    let name = Some(super::url_file_name(url))
         .filter(|n| !n.is_empty())
         .unwrap_or("download")
         .to_owned();
     let (program, args, target) = match tool {
-        Tool::Curl => {
-            let program = exec::locate_any("curl");
-            let mut args = argv.to_vec();
-            let parsed = tool.scan(argv);
-            let target = args::value(&parsed, &["-o", "--output"]).map(str::to_owned);
-            if !saves {
-                args.insert(0, "-O".into());
-            }
-            if !args::has(&parsed, &["-L", "--location"]) {
-                args.insert(0, "-L".into());
-            }
-            if !args::has(&parsed, &["-f", "--fail"]) {
-                args.insert(0, "-f".into());
-            }
-            (program, args, target.unwrap_or(name))
-        }
-        _ => {
-            let parsed = tool.scan(argv);
-            let target = args::values_ci(&parsed, &["-outfile"])
-                .first()
-                .map(|s| s.to_string())
-                .unwrap_or(name);
-            let program = exec::locate("pwsh").or_else(|| exec::locate("powershell"));
-            let command = format!(
-                "Invoke-WebRequest -Uri {} -OutFile {} -UseBasicParsing",
-                exec::ps_quote(url),
-                exec::ps_quote(&target)
-            );
-            (
-                program,
-                vec![
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-Command".into(),
-                    command,
-                ],
-                target,
-            )
-        }
+        Tool::Curl => curl_download(argv, saves, name),
+        _ => pwsh_download(tool, argv, url, name),
     };
     let Some(program) = program else {
         return Ok(format!(
@@ -769,7 +717,7 @@ fn download(
         Ok(meta) if meta.is_file() && ran.code == Some(0) => Ok(format!(
             "-- downloaded: {} ({}, {})\n",
             target.replace('\\', "/"),
-            crate::files::human_size(meta.len()),
+            human_size(meta.len()),
             mime_of(&target)
         )),
         _ => {
@@ -784,6 +732,64 @@ fn download(
                 }
             ))
         }
+    }
+}
+
+/// `curl` guardando en disco: siempre sigue redirecciones y falla con un código HTTP de error,
+/// para que un 404 no quede guardado como si fuera el archivo.
+fn curl_download(
+    argv: &[String],
+    saves: bool,
+    name: String,
+) -> (Option<PathBuf>, Vec<String>, String) {
+    let program = exec::locate_any("curl");
+    let mut args = argv.to_vec();
+    let parsed = Tool::Curl.scan(argv);
+    let target = args::value(&parsed, &["-o", "--output"]).map(str::to_owned);
+    if !saves {
+        args.insert(0, "-O".into());
+    }
+    if !args::has(&parsed, &["-L", "--location"]) {
+        args.insert(0, "-L".into());
+    }
+    if !args::has(&parsed, &["-f", "--fail"]) {
+        args.insert(0, "-f".into());
+    }
+    (program, args, target.unwrap_or(name))
+}
+
+/// `Invoke-WebRequest`/`iwr`: se rearma el comando con solo la URL y el destino.
+fn pwsh_download(
+    tool: Tool,
+    argv: &[String],
+    url: &str,
+    name: String,
+) -> (Option<PathBuf>, Vec<String>, String) {
+    let parsed = tool.scan(argv);
+    let target = args::values_ci(&parsed, &["-outfile"])
+        .first()
+        .map(|s| s.to_string())
+        .unwrap_or(name);
+    let command = format!(
+        "Invoke-WebRequest -Uri {} -OutFile {} -UseBasicParsing",
+        exec::ps_quote(url),
+        exec::ps_quote(&target)
+    );
+    (exec::powershell(), exec::ps_args(command), target)
+}
+
+/// Tamaño legible para la confirmación de una descarga.
+fn human_size(n: u64) -> String {
+    const K: f64 = 1024.0;
+    let f = n as f64;
+    if f >= K * K * K {
+        format!("{:.1} GB", f / (K * K * K))
+    } else if f >= K * K {
+        format!("{:.1} MB", f / (K * K))
+    } else if f >= K {
+        format!("{:.0} KB", f / K)
+    } else {
+        format!("{n} B")
     }
 }
 
@@ -846,7 +852,8 @@ mod tests {
         let d = doc("https://site.dev/spec");
         let q = "draft model verifies tokens";
         // presupuesto chico: entra el párrafo que responde, no la historia ni la tabla
-        let (text, picked) = summarize(&d, q, 50);
+        let mut picked = summarize(&d, q, 50);
+        let text = std::mem::take(&mut picked.text);
         let tally = strikes::Tally {
             status: Status::Ok,
             streak: 0,
@@ -930,18 +937,7 @@ mod tests {
             .collect();
         let out = compose("speculative decoding", &hits, &read, 3, 5, 600);
         assert_eq!(out.read, 3);
-        assert_eq!(
-            out.top
-                .matches(
-                    "
-["
-                )
-                .count()
-                + 1,
-            3,
-            "{}",
-            out.top
-        );
+        assert_eq!(out.top.matches("\n[").count() + 1, 3, "{}", out.top);
         assert_eq!(out.more.lines().count(), 5);
         // lo leído no se repite entre las sugerencias
         assert!(!out.more.contains("site0.dev") && out.more.contains("site3.dev"));
@@ -1001,5 +997,11 @@ mod tests {
         let ranked = by_relevance("llama.cpp b4521", hits, None);
         assert_eq!(ranked.len(), 2);
         assert_eq!(ranked[0].title, "llama.cpp b4521");
+    }
+
+    #[test]
+    fn download_sizes() {
+        assert_eq!(human_size(12), "12 B");
+        assert_eq!(human_size(545 * 1024), "545 KB");
     }
 }

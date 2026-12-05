@@ -1,10 +1,12 @@
-//! `unicorn memory …` (oculto): la memoria de archivos para el Manager. Responde en JSON; el
-//! Manager nunca abre la base, así el formato es solo de `unicorn-core`.
-use std::path::{Path, PathBuf};
+//! `unicorn memory …` (oculto): las memorias de archivos y de sesiones para el Manager y la
+//! tarea programada. Responde en JSON; el Manager nunca abre una base, así el formato es solo
+//! de `unicorn-core`.
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use serde_json::json;
+use unicorn_core::memory::sessions::{self, calibrate, run as sessions_run, topics};
 use unicorn_core::memory::{self, explore, store};
 
 #[derive(clap::Args)]
@@ -48,13 +50,117 @@ enum MemoryCommand {
         #[arg(long)]
         undo: bool,
     },
+    /// Una corrida de la memoria de sesiones (la lanza la tarea programada).
+    Sessions,
+    /// Memoria de sesiones: activada, qué falta, proyectos, tamaño y última corrida.
+    SessionsStatus,
+    /// Temas de un proyecto, filtrados por título o tags y por páginas.
+    SessionsList {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "")]
+        filter: String,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Un tema con sus notas y líneas (las reemplazadas también).
+    SessionsTopic {
+        #[arg(long)]
+        id: i64,
+    },
+    /// Borra una nota, un tema, lo de un proyecto, o todo (`--all`).
+    SessionsForget {
+        #[arg(long, conflicts_with_all = ["topic", "note", "all"])]
+        project: Option<String>,
+        #[arg(long, conflicts_with_all = ["note", "all"])]
+        topic: Option<i64>,
+        #[arg(long, conflicts_with = "all")]
+        note: Option<i64>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Excluye un proyecto de la memoria de sesiones o lo vuelve a incluir.
+    SessionsExclude {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Prueba configuraciones de `llama-server` y devuelve la más rápida que anda (lenta).
+    SessionsCalibrate {
+        #[arg(long)]
+        server: std::path::PathBuf,
+        #[arg(long)]
+        model: std::path::PathBuf,
+    },
 }
 
 pub fn run(args: MemoryArgs) -> Result<String> {
     let dir = memory::dir().context("no user folder for Unicorn")?;
     let out = match args.command {
+        MemoryCommand::Sessions => serde_json::to_value(run_sessions(&dir)?)?,
+        MemoryCommand::SessionsStatus => {
+            serde_json::to_value(sessions_run::status(&dir, &sessions_config())?)?
+        }
+        MemoryCommand::SessionsList {
+            project,
+            filter,
+            offset,
+            limit,
+        } => match open_sessions(&dir)? {
+            Some(s) => serde_json::to_value(sessions::store::list(
+                s.conn(),
+                &project,
+                &filter,
+                offset,
+                limit,
+            )?)?,
+            None => json!({"total": 0, "topics": []}),
+        },
+        MemoryCommand::SessionsTopic { id } => match open_sessions(&dir)? {
+            Some(s) => serde_json::to_value(topics::view(s.conn(), id, true)?)?,
+            None => serde_json::Value::Null,
+        },
+        MemoryCommand::SessionsForget {
+            project,
+            topic,
+            note,
+            all,
+        } => {
+            not_while_processing(&dir)?;
+            if all {
+                sessions_run::forget_all(&dir);
+                json!({"forgotten": true})
+            } else {
+                let Some(mut s) = open_sessions(&dir)? else {
+                    return Ok(json!({"forgotten": false}).to_string());
+                };
+                let done = s.write(|c| match (&project, topic, note) {
+                    (Some(p), _, _) => sessions::store::forget_project(c, p),
+                    (_, Some(t), _) => sessions::store::forget_topic(c, t),
+                    (_, _, Some(n)) => sessions::store::forget_note(c, n),
+                    _ => Ok(false),
+                })?;
+                json!({"forgotten": done})
+            }
+        }
+        MemoryCommand::SessionsExclude { project, undo } => {
+            not_while_processing(&dir)?;
+            let mut s = sessions::store::Store::open(&dir.join(sessions_run::DB))?;
+            s.write(|c| sessions::store::set_excluded(c, &project, !undo))?;
+            json!({"excluded": !undo})
+        }
+        MemoryCommand::SessionsCalibrate { server, model } => serde_json::to_value(
+            calibrate::calibrate(&server, &model, &calibrate::log_dir(&dir))?,
+        )?,
         MemoryCommand::Explore => {
-            let summary = explore::explore(&dir, &home()?, budget_mb())?;
+            let summary = explore::explore(
+                &dir,
+                &unicorn_core::index::os_home().context("no home folder")?,
+                budget_mb(),
+            )?;
             serde_json::to_value(summary)?
         }
         MemoryCommand::Status => status(&dir)?,
@@ -77,7 +183,7 @@ pub fn run(args: MemoryArgs) -> Result<String> {
         } => {
             not_while_exploring(&dir)?;
             if all {
-                forget_all(&dir);
+                memory::forget_all(&dir);
                 json!({"forgotten": true})
             } else {
                 let project = project.unwrap_or_default();
@@ -125,24 +231,53 @@ fn open(dir: &Path) -> Result<Option<store::Store>> {
     Ok(Some(store::Store::open(&path)?))
 }
 
-/// Vaciar: la base y los eventos pendientes. La memoria sigue activa y vuelve a aprender.
-fn forget_all(dir: &Path) {
-    store::remove_db(&memory::db_path(dir));
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.filter_map(std::result::Result::ok) {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("events") && name.ends_with(".jsonl") {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-}
-
 fn not_while_exploring(dir: &Path) -> Result<()> {
     if let Some(pid) = explore::running(dir) {
         bail!("an exploration is running (pid {pid}); cancel it first");
     }
     Ok(())
+}
+
+/// Una corrida con lo real: Blink, `llama-server`, la hora, la RAM y la batería del sistema.
+fn run_sessions(dir: &Path) -> Result<sessions_run::Summary> {
+    let home = unicorn_core::index::os_home().context("no home folder")?;
+    let embed = |q: &str, texts: &[String]| {
+        unicorn_core::neural::embed(unicorn_core::neural::Model::Text, q, texts)
+    };
+    let deps = sessions_run::Deps {
+        home: &home,
+        embed: &embed,
+        start: &sessions_run::start_llama,
+        now: unicorn_core::walk::unix_now(),
+        free_ram: sessions_run::free_ram(),
+        battery: sessions_run::battery(),
+    };
+    sessions_run::run(dir, &sessions_config(), &deps)
+}
+
+/// La base de sesiones si existe (sin crearla).
+fn open_sessions(dir: &Path) -> Result<Option<sessions::store::Store>> {
+    let path = dir.join(sessions_run::DB);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(sessions::store::Store::open(&path)?))
+}
+
+fn not_while_processing(dir: &Path) -> Result<()> {
+    if let Some(pid) = sessions_run::running(dir) {
+        bail!("a session memory run is in progress (pid {pid}); wait or cancel it first");
+    }
+    Ok(())
+}
+
+/// `[sessions]` del usuario.
+pub fn sessions_config() -> unicorn_core::config::Sessions {
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| unicorn_core::config::Config::load(&cwd).ok())
+        .unwrap_or_default()
+        .sessions
 }
 
 /// Tope de la configuración del usuario.
@@ -152,13 +287,4 @@ fn budget_mb() -> u64 {
         .unwrap_or_default()
         .memory
         .relations_mb
-}
-
-/// Carpeta personal, donde están los historiales de los agentes.
-fn home() -> Result<PathBuf> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var)
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .context("no home folder")
 }

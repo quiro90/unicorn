@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::Store;
-use super::net::{Client, NetError, Policy};
+use super::net::{Client, NetError, Policy, user_agent};
 use crate::config::WebLimits as Limits;
 
 /// Respuesta que da el servidor de prueba.
@@ -160,7 +160,7 @@ fn sends_user_agent_and_caches_the_second_request() {
     assert_eq!(server.count("/a?q=1"), 1);
     assert_eq!(server.count("/robots.txt"), 1);
     let agent = server.hits.lock().unwrap()[0].1.clone();
-    assert_eq!(agent, http.user_agent());
+    assert_eq!(agent, user_agent());
     assert!(agent.starts_with("unicorn/"));
     assert!(agent.ends_with("(+https://github.com/quiro90/unicorn)"));
 }

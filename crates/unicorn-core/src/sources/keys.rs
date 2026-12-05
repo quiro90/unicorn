@@ -19,6 +19,9 @@ use std::collections::{BTreeMap, HashMap};
 use anyhow::{Context, Result};
 use keyring_core::Error;
 
+use super::SourceClient;
+use crate::config::WebConfig;
+
 /// Servicio con el que el instalador guarda las keys.
 const SERVICE: &str = "unicorn";
 
@@ -143,6 +146,29 @@ pub fn default_store() -> Box<dyn KeyStore> {
     match crate::index::home_override() {
         Some(_) => Box::new(MemoryKeyStore::default()),
         None => Box::new(OsKeyStore),
+    }
+}
+
+/// Autenticación de una fuente o API que pide una key.
+pub(crate) struct Auth {
+    /// Cabecera con la que viaja la key.
+    pub header: &'static str,
+    /// Lo que va antes de la key en la cabecera (`Bearer `), o nada.
+    pub prefix: &'static str,
+    /// Id de la key por defecto (`[web.keys]` de `unicorn.toml` lo cambia).
+    pub key_id: &'static str,
+}
+
+impl Auth {
+    /// La key de `name`: el id de `[web.keys]` o el de por defecto, resuelto con [`resolve`].
+    pub fn key(&self, name: &str, config: &WebConfig, store: &dyn KeyStore) -> Option<String> {
+        let id = config.keys.get(name).map_or(self.key_id, String::as_str);
+        resolve(store, id)
+    }
+
+    /// `client` con la key en su cabecera. La key vive solo en memoria.
+    pub fn apply(&self, client: SourceClient, key: &str) -> SourceClient {
+        client.with_auth(self.header, &format!("{}{key}", self.prefix))
     }
 }
 

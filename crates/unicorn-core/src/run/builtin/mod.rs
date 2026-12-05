@@ -1,0 +1,74 @@
+//! Respaldo interno: cuando la herramienta no está instalada (Windows sin `rg`, `grep`, `find` de
+//! Unix, `cat`…), Unicorn responde con su propio motor, con los flags comunes. Un flag que no
+//! entiende se ignora con un aviso.
+use super::tool::Tool;
+
+mod files;
+mod read;
+mod search;
+
+pub use files::files;
+pub use read::{Slice, apply_slice, read, read_slices, read_text};
+pub use search::{search, single_pattern};
+
+/// Nombre del motor en la salida y en los avisos.
+fn engine(tool: Tool) -> String {
+    format!("built-in {}", tool.name())
+}
+
+/// Un flag que el respaldo no entiende.
+fn ignored(flag: &str, tool: Tool) -> String {
+    format!("NOTE: {flag} ignored ({})", engine(tool))
+}
+
+fn parse_num(v: Option<&str>) -> Option<usize> {
+    v.and_then(|v| v.trim().parse().ok())
+}
+
+/// `a,b` de PowerShell como lista.
+pub fn split_ps_list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(|p| p.trim().trim_matches(['\'', '"']).to_owned())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Regex básica de grep a la sintaxis de `regex`: `\|`, `\(`, `\)`, `\{`, `\}`, `\+`, `\?` son
+/// operadores; sus formas sin barra son literales.
+fn basic_to_extended(p: &str) -> String {
+    let mut out = String::new();
+    let mut chars = p.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(o @ ('|' | '(' | ')' | '{' | '}' | '+' | '?')) => out.push(o),
+                Some(o) => {
+                    out.push('\\');
+                    out.push(o);
+                }
+                None => out.push_str(r"\\"),
+            },
+            '|' | '(' | ')' | '{' | '}' | '+' | '?' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn is_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(8192)].contains(&0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grep_basic_regex_alternation() {
+        assert_eq!(basic_to_extended(r"foo\|bar(x)"), r"foo|bar\(x\)");
+        assert_eq!(basic_to_extended(r"a\.b"), r"a\.b");
+    }
+}

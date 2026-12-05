@@ -34,7 +34,7 @@
 - Páginas guardadas (permiso del usuario, 2026-12-03): Rust Book, Wikipedia, MDN, GeeksforGeeks (~800 KB). Stack Overflow devolvió 403 y se cambió por MDN.
 - **Vía sin red** (decisión del supuesto): `unicorn admin page ARCHIVO "pregunta" [--url URL]` (`run::web::saved_page`, misma extracción que `web URL`, sin strikes) y `unicorn admin similar "consulta" [RUTA] [--page ARCHIVO]` (similitud con los candidatos léxicos o los bloques; `run::web::saved_page_blocks`). `reader.rs::html_document` arma el `Document` igual que `read`.
 - `.gitignore`: `bench/**/*.local.*` (antes solo `bench/*.local.*`).
-- Medición base anotada en [bench-dev/blink.md](../../docs/bench-dev/blink.md#base-potion-code-16m-v2-2026-12-03). Carga de potion ≈ 200 ms por proceso.
+- Medición base anotada en [bench-dev/blink.md](../../../bench/dev/blink.md#base-potion-code-16m-v2-2026-12-03). Carga de potion ≈ 200 ms por proceso.
 - Checks: `cargo build --release` en verde; la corrida completa terminó sin errores.
 
 Docs: benchmarks (juego `bench/blink/` y `bench-dev/blink.md`); cli (`admin page` y `admin similar`, de mantenimiento).

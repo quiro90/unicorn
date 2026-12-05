@@ -5,9 +5,9 @@ import (
 	"slices"
 )
 
-// install ejecuta el plan: binario, copia del manager, unicorn.toml, PATH, acceso directo, modelos Blink, claves y,
-// por cliente, la skill (installSkills) y el hook (installHooks). En una modificación quita
-// después la skill y los hooks de lo que se desmarcó.
+// install ejecuta el plan: binario, copia del manager, unicorn.toml, PATH, acceso directo,
+// modelos Blink, claves y, por cliente, la skill (installSkills) y el hook (installHooks). Al
+// final quita la skill y los hooks registrados que no se volvieron a escribir (lo desmarcado).
 func install(plan Plan, env environment, ui UI) error {
 	text := ui.Lang().text
 	if err := ensureLayout(env.home); err != nil {
@@ -18,12 +18,12 @@ func install(plan Plan, env environment, ui UI) error {
 	}
 
 	env.stopEngine(env.home)
-	binPath, err := installBinary(env.home, env.payload)
+	binPath, err := installBinary(env.home, env.payload, plan.Lang)
 	if err != nil {
 		return err
 	}
 	ui.Info(fmt.Sprintf(text("Binario instalado en %s", "Binary installed at %s"), binPath))
-	manager, err := copySelf(env.home, env.self)
+	manager, err := copySelf(env.home, env.self, plan.Lang)
 	if err != nil {
 		return err
 	}
@@ -75,9 +75,9 @@ func pruneDeselected(kept []string, env environment, ui UI) error {
 		}
 		switch entry.Kind {
 		case kindSkill:
-			err = removeSkill(entry.File)
+			err = removeSkill(entry.File, ui.Lang())
 		case kindHook:
-			err = removeHookEntries(entry)
+			err = removeHookEntries(entry, ui.Lang())
 		default:
 			continue
 		}
@@ -94,7 +94,7 @@ func addToUserPath(env environment, ui UI) error {
 	text := ui.Lang().text
 	location, changed, err := env.path.Add(binDir(env.home))
 	if err != nil {
-		return fmt.Errorf("no se pudo agregar %s al PATH: %w", binDir(env.home), err)
+		return fmt.Errorf(text("no se pudo agregar %s al PATH: %w", "could not add %s to the PATH: %w"), binDir(env.home), err)
 	}
 	if changed {
 		ui.Warn(fmt.Sprintf(text("Se agregó %s al PATH de usuario (%s). Abre una terminal nueva para usarlo.", "Added %s to the user PATH (%s). Open a new terminal to use it."), binDir(env.home), location))

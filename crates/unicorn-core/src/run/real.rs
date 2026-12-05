@@ -1,14 +1,14 @@
 //! La herramienta real: se le suman los flags mínimos para que su salida sea legible y estable
 //! (`rg -n --no-heading --with-filename -0`, `grep -H -n --null`) sin cambiar lo que pidió la IA, se
 //! ejecuta sin shell y se lee. Si no está instalada, responde el respaldo interno.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 
 use super::args::{self, Arg};
 use super::builtin;
 use super::exec::{self, Ran, is_ps_parameter, ps_quote};
-use super::found::{Found, Output, parse_counts, parse_files, parse_null_lines};
+use super::found::{Found, Hit, Output, parse_counts, parse_files, parse_null_lines, tidy_path};
 use super::tool::{Family, Tool};
 use crate::config::Run;
 
@@ -39,18 +39,22 @@ fn search_shape(tool: Tool, parsed: &[Arg]) -> Shape {
             Shape::Raw
         };
     }
-    if has(&["-l", "--files-with-matches"]) || (tool == Tool::Rg && has(&["--files"])) {
+    if tool == Tool::Findstr {
+        return if has(&["/m"]) {
+            Shape::Files
+        } else {
+            Shape::Lines
+        };
+    }
+    if has(&["-l", "--files-with-matches", "--name-only"])
+        || (tool == Tool::Rg && has(&["--files"]))
+    {
         return Shape::Files;
     }
     if has(&["-c", "--count", "--count-matches"]) {
         return Shape::Counts;
     }
     Shape::Lines
-}
-
-/// PowerShell: `pwsh` o, si no está, `powershell`.
-fn powershell() -> Option<PathBuf> {
-    exec::locate("pwsh").or_else(|| exec::locate("powershell"))
 }
 
 /// El comando de PowerShell con cada argumento de la IA como literal: los nombres de parámetro
@@ -166,8 +170,13 @@ pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Outp
     if tool.is_powershell() {
         return run_powershell(tool, &parsed, cwd, limits);
     }
-    let Some(program) = exec::locate(tool.name()) else {
+    let Some(program) = program(tool) else {
         return fallback(tool, &parsed, cwd, limits);
+    };
+    // `git grep`: el subcomando va antes de todo lo demás
+    let sub: Vec<String> = match tool {
+        Tool::GitGrep => vec!["grep".into()],
+        _ => vec![],
     };
     match tool.family() {
         Family::Search => {
@@ -191,12 +200,22 @@ pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Outp
                     .map(String::from)
                     .to_vec(),
                 (Tool::Grep, Shape::Counts) => ["-H", "--null"].map(String::from).to_vec(),
+                // `-z` de git grep separa con `\0` el nombre y el número de línea
+                (Tool::GitGrep, Shape::Lines) => {
+                    ["-n", "-z", "--no-color"].map(String::from).to_vec()
+                }
+                (Tool::GitGrep, Shape::Counts) => vec!["-z".into()],
+                (Tool::Findstr, Shape::Lines) => vec!["/N".into()],
                 (Tool::Rg, _) => vec!["--color".into(), "never".into()],
                 _ => vec![],
             };
             real.extend(argv.iter().cloned());
+            let real = [sub, real].concat();
             let ran = exec::run(&program, &real, cwd, limits.max_lines, limits.timeout)?;
             let found = match shape {
+                Shape::Lines if tool == Tool::Findstr => {
+                    Found::Lines(parse_findstr(&ran.lines, &parsed, cwd))
+                }
                 Shape::Lines => Found::Lines(parse_null_lines(&ran.lines, cwd)),
                 Shape::Files => Found::Files(parse_files(&ran.lines, cwd)),
                 Shape::Counts => Found::Counts(parse_counts(&ran.lines, cwd)),
@@ -205,7 +224,8 @@ pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Outp
             Ok(finish(found, ran, tool, search_failed))
         }
         Family::Files => {
-            let ran = exec::run(&program, argv, cwd, limits.max_lines, limits.timeout)?;
+            let real = [listing_flags(tool), argv.to_vec()].concat();
+            let ran = exec::run(&program, &real, cwd, limits.max_lines, limits.timeout)?;
             let found = Found::Files(listing(tool, &ran.lines, cwd));
             Ok(finish(found, ran, tool, |code, _| {
                 code.is_some_and(|c| c != 0)
@@ -214,7 +234,7 @@ pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Outp
         Family::Read => {
             let ran = exec::run(&program, argv, cwd, limits.max_lines, limits.timeout)?;
             let mut notes = vec![];
-            let slices = builtin::read_slices(tool, &parsed, &mut notes).unwrap_or_default();
+            let slices = builtin::read_slices(tool, &parsed, &mut notes);
             let mut found = raw_content(&ran);
             if let (Found::Content(c), [only]) = (&mut found, slices.as_slice()) {
                 c.path = Some(only.path.clone());
@@ -233,6 +253,64 @@ pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Outp
         }
         Family::Web | Family::Fetch => unreachable!("web no pasa por aquí"),
     }
+}
+
+/// El programa de la herramienta. `locate` descarta System32: el `tree.com` de Windows tiene
+/// otro formato y no se usa; `findstr` solo existe ahí.
+fn program(tool: Tool) -> Option<std::path::PathBuf> {
+    match tool {
+        Tool::Fd => exec::locate("fd").or_else(|| exec::locate("fdfind")),
+        Tool::GitGrep => exec::locate("git"),
+        Tool::Findstr => exec::locate_any("findstr"),
+        _ => exec::locate(tool.name()),
+    }
+}
+
+/// Flags que dejan una ruta por línea: `fd` sin color; `tree` con la ruta entera, sin sangría,
+/// sin color ni el resumen final.
+fn listing_flags(tool: Tool) -> Vec<String> {
+    let flags: &[&str] = match tool {
+        Tool::Fd => &["--color", "never"],
+        Tool::Tree => &["-f", "-i", "-n", "--noreport"],
+        _ => &[],
+    };
+    flags.iter().map(|f| f.to_string()).collect()
+}
+
+/// `findstr /N`: `archivo:línea:texto`, o `línea:texto` cuando busca en un solo archivo sin
+/// comodines ni `/S`. Una ruta absoluta de Windows lleva `:` en la segunda posición.
+fn parse_findstr(lines: &[String], parsed: &[Arg], cwd: &Path) -> Vec<Hit> {
+    // con `/C:texto` el patrón no es posicional: todos los posicionales son archivos
+    let skip = usize::from(!args::has(parsed, &["/c"]));
+    let files: Vec<&str> = args::positionals(parsed).into_iter().skip(skip).collect();
+    let single = match files.as_slice() {
+        [only] if !only.contains(['*', '?']) && !args::has(parsed, &["/s"]) => Some(*only),
+        _ => None,
+    };
+    lines
+        .iter()
+        .filter_map(|l| {
+            let (path, rest) = match single {
+                Some(only) => (only, l.as_str()),
+                None => {
+                    let skip = if l.as_bytes().get(1) == Some(&b':') {
+                        2
+                    } else {
+                        0
+                    };
+                    let at = l[skip..].find(':')? + skip;
+                    (&l[..at], &l[at + 1..])
+                }
+            };
+            let (n, text) = rest.split_once(':')?;
+            Some(Hit {
+                path: tidy_path(path, cwd),
+                line: n.parse().ok()?,
+                text: text.to_owned(),
+                context: false,
+            })
+        })
+        .collect()
 }
 
 /// `ls -l` y similares: la ruta es el último campo; `ls` de una carpeta da nombres sueltos.
@@ -317,6 +395,10 @@ fn finish(
 }
 
 fn fallback(tool: Tool, parsed: &[Arg], cwd: &Path, limits: &Run) -> Result<Output> {
+    // sin respaldo interno: el motor no imita su formato ni sus reglas (git, Windows)
+    if matches!(tool, Tool::Fd | Tool::Tree | Tool::GitGrep | Tool::Findstr) {
+        anyhow::bail!("{} is not installed", tool.name());
+    }
     match tool.family() {
         Family::Search => builtin::search(tool, parsed, cwd, limits),
         Family::Files => builtin::files(tool, parsed, cwd, limits),
@@ -326,18 +408,18 @@ fn fallback(tool: Tool, parsed: &[Arg], cwd: &Path, limits: &Run) -> Result<Outp
 }
 
 fn run_powershell(tool: Tool, parsed: &[Arg], cwd: &Path, limits: &Run) -> Result<Output> {
-    let shell = powershell();
+    let shell = exec::powershell();
     let command = ps_command(tool, parsed);
     let (Some(shell), Some(command), false) = (shell, command, ps_is_simple(tool, parsed)) else {
         return fallback(tool, parsed, cwd, limits);
     };
-    let argv = vec![
-        "-NoProfile".to_owned(),
-        "-NonInteractive".to_owned(),
-        "-Command".to_owned(),
-        command,
-    ];
-    let ran = exec::run(&shell, &argv, cwd, limits.max_lines, limits.timeout)?;
+    let ran = exec::run(
+        &shell,
+        &exec::ps_args(command),
+        cwd,
+        limits.max_lines,
+        limits.timeout,
+    )?;
     let found = match tool {
         Tool::SelectString => Found::Lines(parse_null_lines(&ran.lines, cwd)),
         Tool::GetChildItem => Found::Files(parse_files(&ran.lines, cwd)),
@@ -348,9 +430,7 @@ fn run_powershell(tool: Tool, parsed: &[Arg], cwd: &Path, limits: &Run) -> Resul
     });
     if let Found::Content(c) = &mut out.found {
         let mut notes = vec![];
-        if let Ok(slices) = builtin::read_slices(tool, parsed, &mut notes)
-            && let [only] = slices.as_slice()
-        {
+        if let [only] = builtin::read_slices(tool, parsed, &mut notes).as_slice() {
             c.path = Some(only.path.clone());
         }
     }
@@ -373,6 +453,50 @@ mod tests {
         assert!(cmd.starts_with("Select-String -Pattern 'x''; Remove-Item *; ''' -Path 'a.rs'"));
         let bad = Tool::GetChildItem.scan(&s(&["-Path;Remove-Item", "x"]));
         assert!(ps_command(Tool::GetChildItem, &bad).is_none());
+    }
+
+    #[test]
+    fn findstr_lines_with_and_without_file_name() {
+        let cwd = Path::new(".");
+        let many = Tool::Findstr.scan(&s(&["/S", "/N", "decode", "*.rs"]));
+        let hits = parse_findstr(
+            &s(&["src\\a.rs:12:fn decode()", "C:\\x\\b.rs:3:decode(1)"]),
+            &many,
+            cwd,
+        );
+        assert_eq!(hits.len(), 2);
+        assert_eq!((hits[0].line, hits[0].text.as_str()), (12, "fn decode()"));
+        assert!(hits[1].path.ends_with("b.rs"), "{}", hits[1].path);
+        assert_eq!(hits[1].line, 3);
+        // un solo archivo: findstr no escribe el nombre
+        let one = Tool::Findstr.scan(&s(&["/N", "/C:fn decode", "a.rs"]));
+        let hits = parse_findstr(&s(&["7:pub fn decode() {"]), &one, cwd);
+        assert_eq!(hits[0].path, "a.rs");
+        assert_eq!(
+            (hits[0].line, hits[0].text.as_str()),
+            (7, "pub fn decode() {")
+        );
+        assert_eq!(
+            search_shape(Tool::Findstr, &Tool::Findstr.scan(&s(&["/M", "x", "*"]))),
+            Shape::Files
+        );
+    }
+
+    #[test]
+    fn git_grep_runs_as_a_search() {
+        if exec::locate("git").is_none() {
+            return;
+        }
+        let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let argv = s(&["-n", "fn join_subcommand", "--", "src/run/tool.rs"]);
+        let out = run(Tool::GitGrep, &argv, cwd, &Run::default()).unwrap();
+        let Found::Lines(hits) = &out.found else {
+            panic!("{:?}", out.found);
+        };
+        assert!(
+            hits.iter()
+                .any(|h| h.path.ends_with("tool.rs") && h.text.contains("join_subcommand"))
+        );
     }
 
     #[test]

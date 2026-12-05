@@ -5,6 +5,7 @@
 //! título, encabezados, párrafos, listas, tablas simples y bloques de código. No ejecuta
 //! JavaScript: si una página se arma en el navegador, se usan los datos que trae embebidos
 //! (`ld+json`, `__NEXT_DATA__`) y, como último recurso, su descripción (`og:description`).
+use crate::tokenize::squeeze;
 use std::fmt::Write;
 use std::sync::LazyLock;
 
@@ -251,11 +252,6 @@ fn text_len(el: ElementRef<'_>) -> usize {
 
 fn is_noise(el: ElementRef<'_>) -> bool {
     NOISE.contains(&el.value().name())
-}
-
-/// Colapsa los espacios y saltos de línea en espacios simples.
-fn squeeze(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Salida en construcción: bloques ya escritos y el texto en línea que aún no se cerró.

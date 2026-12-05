@@ -41,6 +41,6 @@
 - **Formato:** `-- related: NAME is called in N places: ruta:línea, ruta:línea` y `-- related: definitions used above:` con `ruta:línea: firma`; tope `[output] related_tokens = 120` (0 lo apaga).
 - **Decisiones:** sin tree-sitter (el patrón por línea de `definition.rs` alcanza y no suma tiempo de parseo); sin índice (la lectura de los archivos mostrados y sus carpetas cuesta 35–75 ms); la skill no cambia (el anexo se explica solo).
 - Tests: `a_called_definition_related_to_the_query_is_annexed`, `a_definition_already_shown_is_not_repeated`, `an_unrelated_definition_needs_similarity_over_the_threshold`, `a_field_or_another_language_is_not_the_definition`, `a_definition_query_counts_its_callers`, `the_annex_respects_its_budget`.
-- Medición en [bench-dev/blink.md](../../docs/bench-dev/blink.md#relaciones-de-código-2026-12-04-paso-05).
+- Medición en [bench-dev/blink.md](../../../bench/dev/blink.md#relaciones-de-código-2026-12-04-paso-05).
 
 Docs: cli (anexo `-- related:` en la salida por etapas y `related_tokens`).

@@ -23,7 +23,11 @@ fn fields(c: &Candidate) -> Fields {
 
 /// Por término: aparece en el título o en la descripción.
 pub(super) fn presence(terms: &[String], c: &Candidate) -> Vec<bool> {
-    let fields = fields(c);
+    presence_in(terms, &fields(c))
+}
+
+/// Como [`presence`], con los campos ya tokenizados.
+fn presence_in(terms: &[String], fields: &Fields) -> Vec<bool> {
     terms
         .iter()
         .map(|t| fields.iter().any(|f| f.contains(t)))
@@ -71,7 +75,7 @@ fn bm25f(docs: &[Fields], terms: &[String]) -> Vec<f32> {
 /// Posiciones de `scores` de mayor a menor (empate: el orden original).
 fn order_by_score(scores: &[f32]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..scores.len()).collect();
-    order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
+    crate::fuse::sort_by_score(&mut order, scores);
     order
 }
 
@@ -95,7 +99,7 @@ pub(super) fn rank(q: &Query, found: Vec<Candidate>) -> Retrieved {
             let candidate = slots[i].take()?;
             let score = if best > 0.0 { raw[i] / best } else { 0.0 };
             Some(Ranked {
-                present: presence(&terms, &candidate),
+                present: presence_in(&terms, &docs[i]),
                 candidate,
                 score,
                 relevance: Relevance::from_score(score),

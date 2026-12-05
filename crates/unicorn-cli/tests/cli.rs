@@ -10,22 +10,9 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic")
 }
 
+/// `unicorn` sobre el fixture con una carpeta de usuario compartida y sin configurar.
 fn unicorn(args: &[&str]) -> String {
-    let out = Command::new(cargo_bin("unicorn"))
-        .args(args)
-        .current_dir(fixture())
-        .env(
-            "UNICORN_HOME",
-            std::env::temp_dir().join("unicorn-cli-test-home"),
-        )
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
+    Home(std::env::temp_dir().join("unicorn-cli-test-home")).run(args)
 }
 
 #[test]

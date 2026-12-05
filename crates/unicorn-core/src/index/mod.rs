@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 pub use read::{FileState, Index};
 pub use schema::SCHEMA_VERSION;
+pub(crate) use schema::remove_db;
 pub use status::{IndexStatus, index_status, render_status};
 pub(crate) use write::write_gitignore;
 pub use write::{UpdateReport, render_update, update};
@@ -110,12 +111,16 @@ pub fn home_override() -> Option<PathBuf> {
 
 /// Carpeta de usuario: la de [`HOME_ENV`] o `~/.unicorn`.
 pub fn user_dir() -> Option<PathBuf> {
-    home_override().or_else(|| {
-        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        std::env::var_os(home)
-            .filter(|h| !h.is_empty())
-            .map(|h| PathBuf::from(h).join(DIR_NAME))
-    })
+    home_override().or_else(|| os_home().map(|h| h.join(DIR_NAME)))
+}
+
+/// Carpeta personal del sistema (`USERPROFILE` o `HOME`), donde están los historiales de los
+/// agentes.
+pub fn os_home() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var)
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
 }
 
 /// `<carpeta de usuario>/tmp` (junto a los modelos descargados); sin carpeta de usuario,

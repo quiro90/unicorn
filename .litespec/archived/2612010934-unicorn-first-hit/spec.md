@@ -1,6 +1,6 @@
 # unicorn-first-hit
 
-**Estado:** done (2026-12-01). Resultados en [bench-dev/first-hit](../../docs/bench-dev/first-hit.md): llama.cpp 71 % → 93 %; el repo desconocido 39 % → 56 %, todavía detrás de grep (72 %).
+**Estado:** done (2026-12-01). Resultados en [bench-dev/first-hit](../../../bench/dev/first-hit.md): llama.cpp 71 % → 93 %; el repo desconocido 39 % → 56 %, todavía detrás de grep (72 %).
 
 ## Objetivo
 
@@ -15,7 +15,7 @@ Metas:
 - no peor que **grep con los mismos patrones** que usaron los agentes, por consulta y por carácter;
 - que se sostenga en un **repo que el modelo no conoce**.
 
-Origen: las conclusiones de [bench-dev/v0.1.3](../../docs/bench-dev/v0.1.3.md) y de la charla del 2026-12-01:
+Origen: las conclusiones de [bench-dev/v0.1.3](../../../bench/dev/v0.1.3.md) y de la charla del 2026-12-01:
 - el costo del bench lo domina el contexto fijo;
 - grep es barato porque devuelve poco (unos 550 caracteres por llamada) y el modelo conoce llama.cpp, así que confirma más de lo que descubre;
 - la ventaja de Unicorn tiene que ser el ranking, no la brevedad.

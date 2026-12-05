@@ -59,10 +59,7 @@ impl Doc {
             }
             out.push(Block {
                 kind: kind_of(para[0]),
-                text: para.join(
-                    "
-",
-                ),
+                text: para.join("\n"),
                 path,
                 anchor: anchor.clone(),
             });
@@ -82,10 +79,7 @@ impl Doc {
                 }
                 out.push(Block {
                     kind: Kind::Code,
-                    text: code.join(
-                        "
-",
-                    ),
+                    text: code.join("\n"),
                     path: path(&open),
                     anchor: anchor.clone(),
                 });
@@ -140,7 +134,7 @@ fn kind_of(first: &str) -> Kind {
 
 /// Ancla de un título como la arman GitHub y la mayoría de los generadores: minúsculas,
 /// letras, números y guiones.
-pub fn slug(title: &str) -> String {
+fn slug(title: &str) -> String {
     let mut out = String::new();
     for c in title.trim().chars().flat_map(char::to_lowercase) {
         if c.is_alphanumeric() {

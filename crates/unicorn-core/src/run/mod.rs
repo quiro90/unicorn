@@ -6,7 +6,6 @@
 //! (ejecución sin shell), [`builtin`] (respaldo), [`found`] (salida normalizada), [`analyze`]
 //! (ranking), [`page`] (render) y [`strikes`].
 mod analyze;
-pub(crate) use analyze::is_code;
 mod args;
 mod builtin;
 mod exec;
@@ -30,30 +29,24 @@ use anyhow::Result;
 
 use self::args::Arg;
 use self::found::{Content, Found, Output};
+use self::page::plural;
 use self::strikes::Status;
 use self::tool::{Family, Tool};
 use crate::config::Config;
 use crate::model::{Mode, Query};
+use crate::tokenize::{fold, fold_tokens};
 
-pub use split::split_command;
-pub use tool::reserved;
-pub(crate) use words::fold;
-pub use wrap::{Shell, wraps};
+pub use wrap::{Shell, rewrite};
 
-/// Cómo se usa Unicorn: lo mismo en la skill, el hook de inicio de sesión y el bloque de
-/// `AGENTS.md`. La skill del repositorio (`skills/unicorn/SKILL.md`): la que instala el instalador.
+/// Cómo se usa Unicorn: lo mismo en la skill y en el hook de inicio de sesión. La skill del
+/// repositorio (`skills/unicorn/SKILL.md`): la que instala el instalador.
 const SKILL: &str = include_str!("../../../../skills/unicorn/SKILL.md");
 
 /// Texto para la IA (lo inyecta `unicorn hook session-start`): la skill sin su frontmatter.
 pub fn guide() -> &'static str {
     SKILL
         .strip_prefix("---")
-        .and_then(|rest| {
-            rest.split_once(
-                "
----",
-            )
-        })
+        .and_then(|rest| rest.split_once("\n---"))
         .map_or(SKILL, |(_, body)| body.trim_start_matches('-').trim_start())
 }
 
@@ -73,20 +66,18 @@ pub const COMMANDS: &[&str] = &[
     "web",
     "curl",
     "Invoke-WebRequest",
+    "fd",
+    "tree",
+    "git grep",
+    "findstr",
 ];
 
-/// Ejecuta la línea de comando ya separada en argumentos (sin `unicorn`) en la carpeta actual.
-pub fn execute(argv: &[String]) -> Result<String> {
-    let cwd = std::env::current_dir()?;
-    execute_in(argv, &cwd)
-}
-
-/// Como [`execute`], en `cwd`.
+/// Ejecuta la línea de comando ya separada en argumentos (sin `unicorn`) en `cwd`.
 pub fn execute_in(argv: &[String], cwd: &Path) -> Result<String> {
     execute_in_measured(argv, cwd).map(|(text, _)| text)
 }
 
-/// Como [`execute`], con lo medido para las estadísticas (no escribe nada: eso lo hace quien
+/// Como [`execute_in`] en la carpeta actual, con lo medido para las estadísticas (no escribe nada: eso lo hace quien
 /// llama, después de responder, con [`crate::stats::record`]).
 pub fn execute_measured(argv: &[String]) -> Result<(String, crate::stats::Sample)> {
     let cwd = std::env::current_dir()?;
@@ -95,6 +86,7 @@ pub fn execute_measured(argv: &[String]) -> Result<(String, crate::stats::Sample
 
 /// Como [`execute_in`], con lo medido para las estadísticas.
 pub fn execute_in_measured(argv: &[String], cwd: &Path) -> Result<(String, crate::stats::Sample)> {
+    let argv = &tool::join_subcommand(argv);
     let (text, mut sample) = crate::stats::measure(
         cwd,
         query_fingerprint(argv, cwd),
@@ -158,7 +150,7 @@ fn run_in(argv: &[String], cwd: &Path) -> Result<String> {
     let (rest, words, weight) = tool::reserved(&argv[1..]);
     let config = Config::load(cwd)?;
     match tool.family() {
-        Family::Web | Family::Fetch => web::execute(tool, &rest, &words, &weight, cwd, &config),
+        Family::Web | Family::Fetch => web::execute(tool, &rest, &words, cwd, &config),
         _ => local(tool, &rest, &words, &weight, cwd, &config),
     }
 }
@@ -174,7 +166,7 @@ fn unsupported(cmd: &str) -> String {
 fn patterns(tool: Tool, parsed: &[Arg]) -> Vec<String> {
     let own = |v: Vec<&str>| v.into_iter().map(str::to_owned).collect::<Vec<_>>();
     match tool {
-        Tool::Rg | Tool::Grep => {
+        Tool::Rg | Tool::Grep | Tool::GitGrep => {
             let e = args::values(parsed, &["-e", "--regexp"]);
             if e.is_empty() {
                 own(args::positionals(parsed).into_iter().take(1).collect())
@@ -195,6 +187,16 @@ fn patterns(tool: Tool, parsed: &[Arg]) -> Vec<String> {
             &["-name", "-iname", "-path", "-ipath"],
         )),
         Tool::GetChildItem => own(args::values_ci(parsed, &["-filter", "-include"])),
+        Tool::Findstr => {
+            let c = args::values(parsed, &["/c"]);
+            if c.is_empty() {
+                own(args::positionals(parsed).into_iter().take(1).collect())
+            } else {
+                own(c)
+            }
+        }
+        Tool::Fd => own(args::positionals(parsed).into_iter().take(1).collect()),
+        Tool::Tree => own(args::values(parsed, &["-P"])),
         _ => vec![],
     }
 }
@@ -233,14 +235,14 @@ fn words_search(tool: Tool, argv: &[String], words: &[String], cwd: &Path) -> Op
         // En chino, japonés o tailandés no hay espacios: una pregunta entera llega como una sola
         // "palabra" y nunca coincide. Ahí van sus palabras, como las parte el tokenizador.
         if crate::tokenize::has_unspaced(w) {
-            for part in crate::tokenize::tokenize(&words::fold(w)) {
+            for part in fold_tokens(w) {
                 if part.chars().count() >= 2 && !base.contains(&part) {
                     base.push(part);
                 }
             }
             continue;
         }
-        let w: String = words::fold(w)
+        let w: String = fold(w)
             .chars()
             .map(|c| {
                 if c.is_alphanumeric() || c == '_' {
@@ -260,7 +262,7 @@ fn words_search(tool: Tool, argv: &[String], words: &[String], cwd: &Path) -> Op
     }
     let mut terms = base.clone();
     for t in crate::expand::Synonyms::new(&base, true).terms() {
-        let t = words::fold(&t.text);
+        let t = fold(&t.text);
         if pattern_term(&t) && t.chars().all(char::is_alphanumeric) && !terms.contains(&t) {
             terms.push(t);
         }
@@ -379,10 +381,7 @@ fn memory_relates(intent: &analyze::Intent, path: &str, text: &str) -> bool {
     if intent.has_ranking_words() {
         return intent.relates(path, text);
     }
-    let hay = fold(&format!(
-        "{path}
-{text}"
-    ));
+    let hay = fold(&format!("{path}\n{text}"));
     intent
         .pattern
         .iter()
@@ -445,14 +444,7 @@ impl Paging<'_> {
                 limits.related_tokens,
                 |q, texts| crate::neural::similarities(crate::neural::Model::Code, q, texts),
             );
-            lines.extend(self.memory_line(
-                top,
-                hits,
-                &lines.join(
-                    "
-",
-                ),
-            ));
+            lines.extend(self.memory_line(top, hits, &lines.join("\n")));
             lines
         };
         page::lines(
@@ -476,13 +468,14 @@ impl Paging<'_> {
         hits: &[found::Hit],
         also: &str,
     ) -> Option<String> {
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut shown: Vec<String> = Vec::new();
         for path in top
             .iter()
             .map(|u| &u.path)
             .chain(hits.iter().map(|h| &h.path))
         {
-            if !shown.contains(path) {
+            if seen.insert(path) {
                 shown.push(path.clone());
             }
         }
@@ -585,10 +578,6 @@ impl Paging<'_> {
             page::content_words(out, c, &kept, omitted, intent, limits, &tally)
         }
     }
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Rutas ordenadas por relevancia, sin las que no tienen relación (desde 2, si queda alguna), la
@@ -705,13 +694,15 @@ mod tests {
         // breve: la inyecta el hook al iniciar cada sesión y puede convivir con la skill
         let tokens = crate::tokens::tokens_for(text.chars().count());
         assert!(tokens < 450, "la guía ocupa {tokens} tokens");
-        let re = regex::Regex::new(r"(?:unicorn |· )(?:unicorn )?([A-Za-z][A-Za-z-]*)").unwrap();
+        let re = regex::Regex::new(r"(?:unicorn |· )(?:unicorn )?([A-Za-z][A-Za-z-]*(?: grep)?)")
+            .unwrap();
         let named: Vec<&str> = re
             .captures_iter(text)
             .map(|c| c.get(1).unwrap().as_str())
             .collect();
         assert!(named.len() >= 14, "{named:?}");
-        for name in named {
+        // `recall` es un comando propio de Unicorn, no una herramienta envuelta
+        for name in named.into_iter().filter(|n| *n != "recall") {
             assert!(Tool::recognize(name).is_some(), "la skill nombra `{name}`");
         }
         // y la lista blanca entera está en la skill

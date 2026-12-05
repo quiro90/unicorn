@@ -1,50 +1,99 @@
-# Unicorn · Memoria de sesiones (borrador)
+# Unicorn · Memoria de sesiones (conocimiento destilado)
 
-Estado: **borrador** (2026-12-04). Nada se implementa hasta cerrar la [memoria de archivos](../../archived/2612041420-unicorn-memoria-archivos/spec.md) y pasar la puerta del paso 00. Modelo y proveedores **sin elegir** (pendiente por licencias).
+Estado del cambio: **in-progress** (2026-12-04). Diseño acordado en la charla del 2026-12-04 (reescritura completa del borrador anterior, a pedido del usuario); implementación autorizada («aplica el spec»), empezando por el prototipo del paso 00; el paso 00 es una **puerta**: si ningún modelo local la pasa, el cambio se replantea. Es independiente de la [memoria de archivos](../../archived/2612041420-unicorn-memoria-archivos/spec.md) (sin LLM, `relations.db`): comparte carpeta, lectores de historiales y patrones, no la base.
 
-## Idea
+## Resultado
 
-Que un agente nuevo, u otro agente en el mismo proyecto, pueda retomar lo que se habló en sesiones anteriores: objetivos, propuestas con su estado (propuesta, aceptada, descartada, abierta), tareas y archivos, con fecha y fuente. Unicorn **no interpreta en caliente**: un proceso en segundo plano con un LLM chico arma fichas y temas, y en caliente solo se busca y se presenta como sugerencia.
+Un agente nuevo, u otro agente en el mismo proyecto, retoma lo que se habló en sesiones anteriores **sin revivirlas**: el estado vigente de cada tema (decisiones, pendientes, descubrimientos, restricciones, ideas abiertas), con fecha y fuente verificable. No se resumen conversaciones: se **destila el conocimiento** que dejaron. Una charla de dos horas puede terminar en tres líneas, o en ninguna.
 
-## Lo decidido en la charla del 2026-12-04
+Qué se conserva, por prioridad. El modelo escribe una **memoria breve en Markdown**: un `#` por tema y una línea corta por idea que dice en qué estado quedó (decidido, propuesto, hecho, descartado o pendiente). No importa quién lo dijo: importa en qué quedó. Unicorn pone la fecha y la hora, y después agrupa por tema:
 
-- **Hace falta un LLM generativo.** Blink da vectores, no puede escribir una ficha. Detectar decisiones con reglas ("dale", "perfecto") se descartó: lo que dice el usuario es ambiguo y puede dejar algo a medio cerrar o darlo vuelta.
-- **El LLM corre solo en segundo plano**, nunca en el camino de una consulta. Se actualiza "Sin LLM propios" en `AGENTS.md` y en los docs cuando se implemente.
-- **Proveedores, uno a la vez y con orden de respaldo:** local por un servidor que el usuario ya tenga (Ollama, LM Studio; Unicorn no descarga modelos) o de terceros con clave (OpenRouter, NVIDIA, Groq, Ollama Cloud…). Casi todos aceptan chat compatible con OpenAI y salida con esquema JSON: un solo cliente, clave en el almacén seguro.
-- **De terceros = se envían conversaciones.** Apagado por defecto, aviso claro en el Manager, desactivable por proyecto y censura de secretos antes de enviar.
-- **Blink** agrupa fichas en temas (vectores + etiquetas). Sin otro modelo de embeddings.
-- Base aparte: `~/.unicorn/memory/sessions.db`. Presupuesto propio (1 GB por defecto como referencia), separado del de relaciones.
-
-## Flujo del daemon (lento, siempre en segundo plano)
-
-1. **Leer:** encontrar los historiales de los agentes activos (Claude Code y Codex primero), con hash y offset por archivo, como en la memoria de archivos. Hay que leer antes de que el agente borre: Claude Code borra a los 30 días.
-2. **Ficha por sesión (LLM):** solo texto del usuario y respuestas finales de la IA, nunca resultados de herramientas ni páginas web (privacidad, y que no se cuelen instrucciones). Si la sesión tiene un resumen de compactación, se usa ese. Salida con esquema fijo: objetivos, propuestas con estado, tareas, archivos y etiquetas, cada uno con la fuente (sesión, agente, fecha).
-3. **Tema (Blink):** asignar la ficha a uno o más temas existentes, o crear uno.
-4. **Integrar (LLM):** tema actual + ficha nueva, ambos con fecha → tema actualizado, con lo reemplazado marcado. Se graba solo al terminar, en una transacción por tema.
-5. Las sugerencias que inyectó Unicorn no entran al resumen (evita bucles).
-
-## Cuándo habla (en caliente, sin LLM)
-
-- **A pedido:** `unicorn recall "tema"`. La skill le dice a la IA que lo use cuando el usuario habla de sesiones anteriores; la IA entiende el pedido en cualquier idioma, sin listas de frases.
-- **Al iniciar sesión:** como mucho una línea si hubo una sesión reciente en el proyecto (`hint: last session here (fecha): …; run unicorn recall for details`).
-- **Formato de sugerencia, nunca de verdad:** `hint (2026-10-10, user said): …`, con fuente, para que la IA pueda preguntar o verificar.
-- Antirruido: umbral alto, sin repetir en la misma sesión, y que las recuperaciones automáticas no suban la importancia.
-
-## Pasos tentativos
-
-| ID | Resultado | Estado |
+| Información | Prioridad | Cómo queda |
 |---|---|---|
-| 00 | **Puerta:** 10 sesiones reales del usuario, 2 o 3 modelos (uno local y uno de terceros), fichas calificadas a mano. Si no separan bien lo descartado de lo elegido, la memoria de sesiones no sigue | draft |
-| 01 | Lectores (los de la memoria de archivos, ampliados a texto) y censura de secretos | draft |
-| 02 | Cliente de proveedores, claves y orden de respaldo | draft |
-| 03 | Fichas, temas e integración en el daemon | draft |
-| 04 | `recall`, línea de inicio de sesión y skill | draft |
-| 05 | Manager: tarjeta Memoria de sesiones, proveedores, presupuesto, borrar | draft |
-| 06 | Medición y docs | draft |
+| Decisiones tomadas y vigentes | Muy alta | «se eligió `egui`» (una propuesta no es decisión hasta que el usuario la acepta) |
+| Tareas pendientes y compromisos | Alta | una línea que dice qué quedó pendiente |
+| Descubrimientos técnicos relevantes | Alta | una línea; nombres, comandos, rutas y números exactos entre comillas invertidas |
+| Motivos y restricciones de una decisión | Media-alta | en la misma línea de la decisión |
+| Ideas todavía no resueltas | Media | una línea |
+| Alternativas descartadas y motivos | Media-baja | «se propuso X; se descartó por …» |
+| Explicaciones técnicas genéricas | Baja | no se guardan |
+| Divagaciones, saludos, repeticiones | Descartable | no se guardan |
 
-## Abiertos
+**Cambio de diseño (2026-12-05).** El borrador pedía operaciones en JSON con esquema, tipos, estados y una cita literal por ítem. En la calibración, ese prompt largo y estricto resultó lento y orientado a código, así que se reemplazó por la memoria en Markdown. Los pasos 01–05 ya describen el diseño en Markdown.
 
-- Qué modelo y qué licencia.
-- Formato y retención real de Cursor, Antigravity, Gemini CLI y opencode.
-- Si se guardan extractos de la historia original antes de que el agente la borre, y cuánto.
-- Contradicciones entre temas: por ahora se muestran las dos versiones con fecha.
+## Principios
+
+- **LLM solo en segundo plano.** Nunca en el camino de una búsqueda ni de `recall`. La memoria puede llegar con retraso; no hay consistencia inmediata.
+- **El LLM escribe, Unicorn ordena.** El modelo devuelve Markdown libre con una estructura mínima. Unicorn lo lee, pone fecha, sesión y agente desde el historial, agrupa por tema con Blink (sin LLM) y es el único que escribe la base.
+- **Nada inventado.** Lo exacto (nombres, comandos, rutas, números) va entre comillas invertidas, y Unicorn controla que esté en la conversación; lo que no aparece queda marcado.
+- **Entrada reducida, con el mismo extractor que la web.** Los mensajes del usuario van completos. Las respuestas largas de la IA se acortan con `distill`, el mismo motor que reduce páginas web: conserva el comienzo y el cierre, y elige lo relevante del medio según el mensaje del usuario. Entrega texto original, no un resumen. Así el modelo lee menos y lo que dijo el usuario pesa más.
+- **Idioma original.** Enunciados y citas en el idioma de la conversación, sin traducir. Lo que Unicorn agrega alrededor (etiquetas, formato de `recall`) va en inglés, como toda su salida.
+- **Tres criterios separados:** **importancia** (qué merece guardarse: tipo y estado), **relevancia** (qué sirve para una consulta: motor de Unicorn en caliente) e **interés** (cuánto merece quedarse: eventos con peso, paso 04). Recuperar algo nunca le sube el interés por sí solo.
+- **Opcional y a prueba de faltantes.** Se activa desde el Manager. Antes de lanzar cualquier proceso se verifica que existan `llama-server` y el modelo; si falta alguno, la memoria de sesiones se **desactiva sola** (sin borrar datos) y el Manager vuelve a ofrecer la descarga.
+- **Privacidad.** Solo texto del usuario y respuestas finales de la IA; nunca resultados de herramientas, páginas web ni lo que inyectó Unicorn. Secretos censurados antes de cualquier modelo. Todo corre en la PC; los proveedores remotos quedan fuera de este cambio.
+- **Sin retrocompatibilidad.** Esquema nuevo; otra versión de la base se descarta.
+- Se actualiza "Sin LLM propios" en `AGENTS.md` y en los docs (paso 07): Unicorn sigue sin LLM en caliente.
+
+## Flujo
+
+```
+ Manager (al iniciar sesión del SO y cada N min)
+   └─ unicorn memory sessions            ← proceso corto, prioridad baja
+        1. verificar llama-server + modelo  → si falta: desactivar y salir
+        2. exploración liviana (tamaño, fecha, offset)  → nada nuevo: salir   [ms]
+        3. bloques listos (contenido nuevo + 10 min quieto | ≥ 6.000 palabras | ≥ 4 h)
+        4. por bloque: limpiar → acortar respuestas largas de la IA (distill)
+        5. si hay bloques: levantar llama-server, procesar en lote (recientes primero)
+        6. LLM → memoria en Markdown → leer, controlar `…`, agrupar por tema (Blink + tags)
+           → guardar (1 transacción por bloque)
+        7. cerrar llama-server (la RAM vuelve al sistema) y salir
+```
+
+En caliente, sin LLM: `unicorn recall "tema"` y, como mucho, una línea al iniciar sesión con los títulos de temas que tienen pendientes abiertos.
+
+## Almacenamiento
+
+`~/.unicorn/memory/sessions.db` (con `UNICORN_HOME` en los tests): SQLite, WAL, `auto_vacuum = INCREMENTAL`, `user_version` propio. Por proyecto, con la raíz de `stats::project_root`. Nombres orientativos; el paso 02 los fija.
+
+| Tabla | Qué guarda |
+|---|---|
+| `projects` | raíz, excluido, bloques procesados |
+| `sources` | historial: ruta, agente, sesión, proyecto, `head_hash`, `offset`, tamaño, fecha |
+| `seen` | hash de cada mensaje ya procesado (evita reprocesar si un historial se reescribe) |
+| `topics` | título, vector promedio (Blink), tags, interés, piso, fechas |
+| `notes` | tema, título, líneas, tags, fragmentos sin respaldo, fuente (agente, sesión, offset, fecha y hora) |
+| `lines` | nota, tema, texto, vector, reemplazada por |
+| `events` | tema, tipo de evento, sesión, bloque del proyecto (alimenta el interés) |
+| `state` | estado de la última corrida y motivo de desactivación |
+
+**Presupuesto:** `[sessions] budget_mb`, entre **300 y 3072**, **500** por defecto. Al pasar el 90 % se borra hasta el 75 % (orden en el paso 04) y se hace `incremental_vacuum`. Borrado manual desde el Manager: una nota, un tema, un proyecto o todo.
+
+## Modelo e inferencia
+
+- **Motor:** `llama-server` (llama.cpp) como **proceso aparte**, lanzado solo cuando hay bloques y cerrado al terminar. Misma velocidad que integrarlo, sin compilar C++ en Unicorn, y cerrar el proceso garantiza que la RAM vuelve. Escucha en `127.0.0.1` con puerto libre. El cliente es compatible con OpenAI.
+- **Instalación:** el Manager busca primero un `llama-server` instalado (PATH, winget, brew) con versión suficiente; si no hay, propone la build según placa y procesador (Vulkan si hay controlador, CPU si no, Metal en macOS; CUDA opcional; en macOS también MLX con `mlx-lm`, que tiene el mismo formato de OpenAI) y la descarga con revisión fija y sha256. Siempre se puede elegir otra a mano. **Detectar el controlador no alcanza:** en la calibración, Vulkan sobre una Intel Iris Xe cayó con `ErrorDeviceLost` usando el lote por defecto, y con `-ub 256` anduvo estable y leyendo 3 veces más rápido. Por eso el Manager **calibra** al instalar (paso 06): prueba configuraciones con una entrada del tamaño real y se queda con la más rápida que no se cae. Esos valores quedan por defecto y se pueden cambiar a mano.
+- **Candidatos** (licencias Apache 2.0, sin condiciones de uso): **Qwen3.5-2B**, **Qwen3.5-4B**, **Gemma 4 E2B**, **Gemma 4 E4B**, en GGUF Q6_K los chicos y Q5_K_M los grandes; cada uno con y sin razonamiento. LFM3 queda afuera por licencia (gratis solo bajo USD 10M de facturación); Phi-4-mini por rendimiento. **Elegido (2026-12-05): Gemma 4 E4B Q5_K_M, único modelo.** Distingue lo decidido de lo propuesto y guarda el porqué. En la PC de prueba tarda ~3,5 min por bloque en Vulkan. Quedan descartados Q4, Gemma 4 E2B (se equivoca demasiado) y Qwen3.5 (rinde peor con el mismo prompt); números en el paso 00.
+- **Recursos:** un modelo a la vez, prioridad baja, la mitad de los núcleos, contexto de ~16K, tope de RAM adaptable a la PC (E4B usa ~6–8 GB; con placa integrada, la RAM del sistema) y nada con batería baja.
+
+## Pasos
+
+| ID | Resultado | Requiere | Estado |
+|---|---|---|---|
+| 00 | [Prototipo y puerta: elegir modelo con historiales reales](00-prototipo-puerta.md) | — | done (falta calificar `grading.csv`) |
+| 01 | [Lectura de historiales en texto](01-lectura.md) | 00 | done |
+| 02 | [Base `sessions.db`, segmentación y coincidencia con Blink](02-base-temas.md) | 01 | done |
+| 03 | [Ciclo del proceso: exploración, bloques, lotes y modelo](03-ciclo.md) | 02 | done |
+| 04 | [Notas, validación, interés y limpieza](04-operaciones-interes.md) | 02, 03 | done |
+| 05 | [`recall`, línea de inicio y skill](05-recall.md) | 04 | done |
+| 06 | [Manager: activar, `llama-server`, modelos y programación](06-manager.md) | 03 | in-progress (falta: bajar escalón en uso; CUDA y MLX) |
+| 07 | [Medición y documentación](07-medicion-docs.md) | 01–06 | in-progress (docs hechos; falta medición) |
+
+**Aceptación global:** con la memoria activada sobre historiales reales del usuario, `recall` de un tema trabajado en varias sesiones devuelve su estado vigente (decisiones confirmadas, pendientes abiertos, ideas abiertas) sin decisiones reemplazadas ni contenido inventado, y un agente nuevo responde con eso al menos 4 de 5 preguntas sobre el estado del tema. Ninguna búsqueda de Unicorn cambia ni tarda más por esta memoria. Con la memoria apagada o sin `llama-server`, la salida es idéntica byte a byte a la actual.
+
+## Fuera de este cambio
+
+- Lectores de Cursor, Antigravity, Gemini CLI y opencode (después de confirmar formato y retención). Este cambio lee **Claude Code y Codex**.
+- Guardar copias de los historiales originales antes de que el agente los borre: solo se guardan las notas.
+- LFM3 y otros modelos con licencia restringida, salvo pedido explícito del usuario.
+- Integrar llama.cpp dentro del binario (`llama-cpp-2`): solo si el proceso aparte demuestra un problema real.
+- Mejoras de código ya encontradas en `memory/sessions/` y en el lector de `history.rs`, para aplicar cuando se estabilice: [orden del código](../../archived/2612050259-unicorn-orden-codigo/spec.md#para-el-spec-de-sesiones-no-se-hace-acá).

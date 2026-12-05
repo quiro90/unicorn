@@ -1,6 +1,6 @@
 # unicorn-lean-output
 
-**Estado:** done (2026-12-01). Resultados de la prueba básica en [bench-dev/v0.1.3](../../docs/bench-dev/v0.1.3.md).
+**Estado:** done (2026-12-01). Resultados de la prueba básica en [bench-dev/v0.1.3](../../../bench/dev/v0.1.3.md).
 
 ## Objetivo
 
@@ -9,7 +9,7 @@ Que Unicorn cueste menos que la búsqueda nativa, o lo mismo, sin perder precisi
 - **señales claras para cortar a tiempo**, para que no entre en loops de búsqueda;
 - **resultados más relevantes**: que un resultado débil se diga débil y que el regex se comporte como el que ya usa la IA.
 
-Origen: las corridas de desarrollo con v0.1.2 ([resumen](../../docs/bench-dev/v0.1.2.md), datos en [`bench/v0.1.2/`](../../../bench/v0.1.2/README.md)):
+Origen: las corridas de desarrollo con v0.1.2 ([resumen](../../../bench/dev/v0.1.2.md), datos en [`bench/v0.1.2/`](../../../bench/v0.1.2/README.md)):
 - **El acierto es el mismo** en las tres variantes.
 - **Costo:** solo-Unicorn cuesta +45 % con Opus.
 - **Tamaño de la salida:** unos 2.000 a 2.450 caracteres por llamada, contra unos 550 de grep. Hacen la misma cantidad de llamadas.

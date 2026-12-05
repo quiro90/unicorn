@@ -1,0 +1,791 @@
+//! Una corrida de la memoria de sesiones (`unicorn memory sessions`, la lanza la tarea
+//! programada del Manager): verifica, explora los historiales, arma los bloques listos y, solo
+//! si hay alguno, levanta el modelo una vez, los procesa en lote y lo cierra. Es un proceso
+//! corto: no queda nada residente.
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use super::super::explore::Lock;
+use super::super::history::{self, Agent, Source};
+use super::block::{self, Block};
+use super::llm::Chat;
+use super::pipeline::{self, Embed, Origin};
+use super::redact::redact;
+use super::store::{self, SourceRow, Store};
+use super::topics::{self, Event};
+use super::transcript::{self, Message};
+use crate::config::Sessions;
+
+/// Archivos de la memoria de sesiones dentro de `memory/`.
+pub const DB: &str = "sessions.db";
+const LOCK: &str = "sessions.lock";
+/// Lo que mostró `recall` (solo agregar); la corrida lo integra y lo borra.
+pub const EVENTS: &str = "sessions-events.jsonl";
+
+/// Palabras de un bloque.
+pub const BLOCK_WORDS: usize = 6_000;
+/// Una sesión quieta este tiempo ya se puede procesar aunque el bloque no esté lleno.
+const IDLE: u64 = 10 * 60;
+/// Lo pendiente más viejo que esto se procesa igual (sesiones que nunca quedan quietas).
+const MAX_PENDING_AGE: u64 = 4 * 60 * 60;
+/// Si `recall` mostró un tema y esta cantidad de segundos después se amplió, se usó.
+const USED_WINDOW: u64 = 30 * 60;
+/// Bloques fallidos seguidos tras los que el lote se corta (el servidor se habrá caído).
+const MAX_FAILED_IN_A_ROW: usize = 2;
+/// Margen de RAM libre por encima del tamaño del modelo.
+const RAM_MARGIN: u64 = 1 << 30;
+/// Batería desde la que no se procesa (sin cargador).
+const LOW_BATTERY: u8 = 30;
+/// Contexto de `llama-server`: un bloque acortado y la respuesta entran con holgura.
+const CONTEXT: usize = 16_384;
+
+/// Cómo terminó una corrida.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Summary {
+    /// `off`, `disabled`, `skipped`, `idle` o `done`.
+    pub status: String,
+    /// Por qué no procesó (`disabled` y `skipped`).
+    pub reason: Option<String>,
+    pub sources: usize,
+    pub blocks: usize,
+    pub notes: usize,
+    pub failed: usize,
+    /// Bloques listos que quedaron para la próxima corrida.
+    pub pending: usize,
+    pub cleaned: usize,
+    pub started: u64,
+    pub finished: u64,
+}
+
+/// Lo que la corrida necesita de afuera (inyectado para probar sin red, modelo ni sistema).
+pub struct Deps<'a> {
+    /// Carpeta de usuario donde están `.claude*` y `.codex`.
+    pub home: &'a Path,
+    pub embed: Embed<'a>,
+    /// Levanta el modelo: la URL del servidor y, si es propio, el proceso a cerrar.
+    pub start: &'a dyn Fn(&Sessions, &Path) -> Result<Backend>,
+    /// Segundos Unix de ahora.
+    pub now: u64,
+    pub free_ram: Option<u64>,
+    /// Porcentaje de batería si está sin cargador.
+    pub battery: Option<u8>,
+}
+
+/// El modelo levantado.
+pub struct Backend {
+    pub base: String,
+    pub server: Option<super::server::Server>,
+}
+
+/// `llama-server` de la configuración, con los flags de la calibración.
+pub fn start_llama(cfg: &Sessions, dir: &Path) -> Result<Backend> {
+    let launch = super::server::Launch {
+        binary: cfg.server.clone().unwrap_or_default(),
+        model: cfg.model.clone().unwrap_or_default(),
+        context: CONTEXT,
+        threads: None,
+        extra: cfg.args.clone(),
+        log: dir.join("llama-server.log"),
+    };
+    let server = super::server::Server::start(&launch)?;
+    Ok(Backend {
+        base: server.base.clone(),
+        server: Some(server),
+    })
+}
+
+/// La memoria está en `dir` (`~/.unicorn/memory`). Falla si ya hay otra corrida.
+pub fn run(dir: &Path, cfg: &Sessions, deps: &Deps) -> Result<Summary> {
+    std::fs::create_dir_all(dir)?;
+    let _lock = Lock::take(&dir.join(LOCK), "a session memory run")?;
+    let mut summary = Summary {
+        started: deps.now,
+        ..Summary::default()
+    };
+    if !cfg.enabled {
+        summary.status = "off".into();
+        return Ok(summary);
+    }
+    let mut store = Store::open(&dir.join(DB))?;
+    if let Some(reason) = missing(cfg) {
+        summary.status = "disabled".into();
+        summary.reason = Some(reason);
+        return finish(&mut store, summary, deps.now);
+    }
+    integrate_events(dir, &mut store)?;
+    let mut ready = explore(&mut store, deps)?;
+    summary.sources = ready.len();
+    let total: usize = ready.iter().map(|r| r.blocks.len()).sum();
+    if total == 0 {
+        summary.status = "idle".into();
+        return finish(&mut store, summary, deps.now);
+    }
+    if let Some(reason) = no_resources(cfg, deps) {
+        summary.status = "skipped".into();
+        summary.reason = Some(reason);
+        summary.pending = total;
+        return finish(&mut store, summary, deps.now);
+    }
+    // lo más reciente primero; dentro de un historial, en orden (el offset avanza en orden)
+    ready.sort_by_key(|r| std::cmp::Reverse(r.modified));
+    process(dir, cfg, deps, &mut store, &ready, &mut summary)?;
+    summary.pending = total - summary.blocks - summary.failed;
+    summary.cleaned = store.write(|c| topics::cleanup(c, cfg.budget_mb << 20))?;
+    if summary.cleaned > 0 {
+        store.conn().execute_batch("PRAGMA incremental_vacuum")?;
+    }
+    summary.status = "done".into();
+    finish(&mut store, summary, deps.now)
+}
+
+/// Estado de la última corrida (lo muestra el Manager).
+pub fn last(store: &Store) -> Option<Summary> {
+    serde_json::from_str(&store::state(store.conn(), "last_run").ok()??).ok()
+}
+
+/// Lo que muestra el Manager de la memoria de sesiones.
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub enabled: bool,
+    pub server: Option<PathBuf>,
+    pub model: Option<PathBuf>,
+    pub args: Vec<String>,
+    /// Qué falta para correr; `None` si está todo.
+    pub missing: Option<String>,
+    pub budget_mb: u64,
+    pub size_bytes: u64,
+    pub projects: Vec<store::ProjectInfo>,
+    /// PID de la corrida en curso.
+    pub running: Option<u32>,
+    pub last_run: Option<Summary>,
+}
+
+pub fn status(dir: &Path, cfg: &Sessions) -> Result<Status> {
+    let store = Store::open_existing(&dir.join(DB), Duration::from_secs(2));
+    let (projects, size_bytes, last_run) = match &store {
+        Some(s) => (
+            store::projects(s.conn())?,
+            store::size_bytes(s.conn())?,
+            last(s),
+        ),
+        None => (vec![], 0, None),
+    };
+    Ok(Status {
+        enabled: cfg.enabled,
+        server: cfg.server.clone(),
+        model: cfg.model.clone(),
+        args: cfg.args.clone(),
+        missing: missing(cfg),
+        budget_mb: cfg.budget_mb,
+        size_bytes,
+        projects,
+        running: running(dir),
+        last_run,
+    })
+}
+
+/// Vacía la memoria de sesiones (la base y lo que mostró `recall`). Sigue activa: lo ya leído se
+/// vuelve a procesar desde cero.
+pub fn forget_all(dir: &Path) {
+    let _ = crate::index::remove_db(&dir.join(DB));
+    let _ = std::fs::remove_file(dir.join(EVENTS));
+}
+
+/// PID de la corrida en curso, si hay una viva.
+pub fn running(dir: &Path) -> Option<u32> {
+    super::super::explore::holder(&dir.join(LOCK))
+}
+
+fn finish(store: &mut Store, mut summary: Summary, now: u64) -> Result<Summary> {
+    summary.finished = now.max(crate::walk::unix_now());
+    let text = serde_json::to_string(&summary)?;
+    store.write(|c| store::set_state(c, "last_run", &text))?;
+    Ok(summary)
+}
+
+/// Qué falta para correr; `None` si está todo.
+fn missing(cfg: &Sessions) -> Option<String> {
+    let exists = |p: &Option<PathBuf>| p.as_deref().is_some_and(Path::is_file);
+    if !exists(&cfg.server) {
+        return Some("llama-server not found".into());
+    }
+    if !exists(&cfg.model) {
+        return Some("model not found".into());
+    }
+    None
+}
+
+/// Por qué no conviene levantar el modelo ahora; `None` si se puede.
+fn no_resources(cfg: &Sessions, deps: &Deps) -> Option<String> {
+    if deps.battery.is_some_and(|b| b < LOW_BATTERY) {
+        return Some("low battery".into());
+    }
+    let model = cfg
+        .model
+        .as_deref()
+        .and_then(|m| std::fs::metadata(m).ok())
+        .map_or(0, |m| m.len());
+    if deps.free_ram.is_some_and(|free| free < model + RAM_MARGIN) {
+        return Some("not enough free RAM".into());
+    }
+    None
+}
+
+// ---- exploración ----
+
+/// Un historial con bloques listos.
+struct Ready {
+    source: Source,
+    path: String,
+    project: i64,
+    session: String,
+    /// Fecha del archivo (para procesar lo reciente primero).
+    modified: u64,
+    head_hash: u64,
+    size: u64,
+    /// Cada bloque con el offset donde sigue el historial después de él.
+    blocks: Vec<(Block, u64)>,
+    /// `true` si después del último bloque no queda nada sin leer.
+    complete: bool,
+}
+
+/// Compara cada historial con lo guardado y arma los bloques listos. Lo que no tiene nada
+/// listo queda como estaba (o anotado, si solo cambió su fecha).
+fn explore(store: &mut Store, deps: &Deps) -> Result<Vec<Ready>> {
+    let mut out = Vec::new();
+    for source in history::discover(deps.home) {
+        let path = source.path.to_string_lossy().to_string();
+        let Ok(meta) = std::fs::metadata(&source.path) else {
+            continue;
+        };
+        let size = meta.len();
+        let modified = super::super::explore::modified(&source.path);
+        let row = store::source(store.conn(), &path)?;
+        if row.is_some_and(|r| r.size == size && r.modified == modified) {
+            continue;
+        }
+        let head_hash = history::head_hash(&source.path);
+        // un historial reemplazado o achicado se relee entero; lo ya visto se reconoce
+        let (offset, reread) = match row {
+            Some(r) if r.head_hash == head_hash && r.offset <= size => (r.offset, false),
+            Some(_) => (0, true),
+            None => (0, false),
+        };
+        let Ok((messages, end)) = transcript::read(&source, offset) else {
+            continue;
+        };
+        let messages = fresh(store, &path, messages, reread)?;
+        let unchanged = SourceRow {
+            head_hash,
+            offset: end,
+            size,
+            modified,
+        };
+        let Some(first) = messages.first() else {
+            store.write(|c| store::set_source(c, &path, unchanged))?;
+            continue;
+        };
+        let root = crate::stats::project_root(&first.cwd);
+        let root = root.to_string_lossy().to_string();
+        let (project, excluded) = store.write(|c| {
+            Ok((
+                store::project_id(c, &root, true)?.expect("proyecto recién creado"),
+                store::is_excluded(c, &root)?,
+            ))
+        })?;
+        if excluded || first.cwd.as_os_str().is_empty() {
+            store.write(|c| store::set_source(c, &path, unchanged))?;
+            continue;
+        }
+        let pending_since = pending_since(store, &path, deps.now)?;
+        let quiet = deps.now.saturating_sub(modified) >= IDLE;
+        let old = deps.now.saturating_sub(pending_since) >= MAX_PENDING_AGE;
+        let (blocks, complete) = ready_blocks(&messages, end, quiet || old);
+        if blocks.is_empty() {
+            // nada listo: se anota cuándo empezó a esperar, sin avanzar el offset
+            store.write(|c| {
+                store::set_source(
+                    c,
+                    &path,
+                    SourceRow {
+                        head_hash,
+                        offset,
+                        size: 0,
+                        modified: 0,
+                    },
+                )
+            })?;
+            continue;
+        }
+        out.push(Ready {
+            session: session_id(&source),
+            source,
+            path,
+            project,
+            modified,
+            head_hash,
+            size,
+            blocks,
+            complete,
+        });
+    }
+    Ok(out)
+}
+
+/// Los mensajes nuevos con los secretos censurados; si se relee desde 0, sin los ya vistos.
+fn fresh(store: &Store, path: &str, messages: Vec<Message>, reread: bool) -> Result<Vec<Message>> {
+    let mut out = Vec::with_capacity(messages.len());
+    for mut m in messages {
+        if reread && store::seen(store.conn(), path, m.hash())? {
+            continue;
+        }
+        m.text = redact(&m.text);
+        out.push(m);
+    }
+    Ok(out)
+}
+
+/// Desde cuándo espera lo pendiente de un historial (lo anota la primera vez).
+fn pending_since(store: &mut Store, path: &str, now: u64) -> Result<u64> {
+    let key = format!("pending:{path}");
+    store.write(|c| match store::state(c, &key)? {
+        Some(v) => Ok(v.parse().unwrap_or(now)),
+        None => {
+            store::set_state(c, &key, &now.to_string())?;
+            Ok(now)
+        }
+    })
+}
+
+/// Los bloques que ya se pueden procesar: todos si la sesión está quieta o lo pendiente es
+/// viejo; si no, solo los completos (el último puede seguir creciendo).
+fn ready_blocks(messages: &[Message], end: u64, all: bool) -> (Vec<(Block, u64)>, bool) {
+    let blocks = block::split(messages, BLOCK_WORDS);
+    let take = if all {
+        blocks.len()
+    } else {
+        blocks.len().saturating_sub(1)
+    };
+    let mut out = Vec::with_capacity(take);
+    for i in 0..take {
+        let next = blocks
+            .get(i + 1)
+            .and_then(|b| b.messages.first())
+            .map_or(end, |m| m.offset);
+        out.push((blocks[i].clone(), next));
+    }
+    (out, take == blocks.len())
+}
+
+/// Id de la sesión: el nombre del historial sin extensión.
+pub fn session_id(source: &Source) -> String {
+    source
+        .path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+pub fn agent_name(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+    }
+}
+
+// ---- proceso ----
+
+/// Procesa los bloques listos hasta los topes, con el modelo levantado una sola vez.
+fn process(
+    dir: &Path,
+    cfg: &Sessions,
+    deps: &Deps,
+    store: &mut Store,
+    ready: &[Ready],
+    summary: &mut Summary,
+) -> Result<()> {
+    let backend = (deps.start)(cfg, dir)?;
+    let chat = Chat::new(
+        &backend.base,
+        "local",
+        pipeline::MAX_TOKENS,
+        pipeline::TIMEOUT,
+    );
+    let started = Instant::now();
+    let deadline = Duration::from_secs(cfg.max_minutes * 60);
+    let mut failed_in_a_row = 0;
+    'sources: for r in ready {
+        for (i, (block, next)) in r.blocks.iter().enumerate() {
+            if summary.blocks >= cfg.max_blocks || started.elapsed() >= deadline {
+                break 'sources;
+            }
+            let origin = Origin {
+                agent: agent_name(r.source.agent),
+                session: &r.session,
+            };
+            let extracted = pipeline::extract_block(block, &origin, &chat, deps.embed, true);
+            if extracted.error.is_some() {
+                summary.failed += 1;
+                failed_in_a_row += 1;
+                if failed_in_a_row >= MAX_FAILED_IN_A_ROW {
+                    break 'sources;
+                }
+                // el resto de este historial espera: el offset tiene que avanzar en orden
+                continue 'sources;
+            }
+            failed_in_a_row = 0;
+            let last = i + 1 == r.blocks.len();
+            let row = SourceRow {
+                head_hash: r.head_hash,
+                offset: *next,
+                // incompleto: tamaño y fecha en 0 para que la próxima corrida lo vuelva a mirar
+                size: if last && r.complete { r.size } else { 0 },
+                modified: if last && r.complete { r.modified } else { 0 },
+            };
+            summary.notes += extracted.notes.len();
+            store.write(|c| {
+                save_block(c, r, block, extracted.notes, row, deps.now)?;
+                if last && r.complete {
+                    c.execute(
+                        "DELETE FROM state WHERE key = ?1",
+                        [format!("pending:{}", r.path)],
+                    )?;
+                }
+                Ok(())
+            })?;
+            summary.blocks += 1;
+        }
+    }
+    drop(backend);
+    Ok(())
+}
+
+/// Guarda un bloque entero en una transacción: sus notas, los mensajes vistos y el offset.
+fn save_block(
+    c: &rusqlite::Connection,
+    r: &Ready,
+    block: &Block,
+    notes: Vec<topics::NewNote>,
+    row: SourceRow,
+    now: u64,
+) -> Result<()> {
+    let clock = store::clock(c, r.project)?;
+    for note in notes {
+        let session = note.session.clone();
+        let saved = topics::save(c, r.project, note, topics::JOIN)?;
+        let shown = topics::last_retrieved(c, saved.topic)?;
+        if shown.is_some_and(|at| now.saturating_sub(at) <= USED_WINDOW) {
+            topics::record(c, saved.topic, Event::Used, &session, clock, now)?;
+        }
+    }
+    for m in &block.messages {
+        store::mark_seen(c, &r.path, m.hash())?;
+    }
+    store::tick(c, r.project)?;
+    store::set_source(c, &r.path, row)
+}
+
+/// Una línea de `sessions-events.jsonl`: `recall` mostró un tema.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Shown {
+    pub topic: i64,
+    pub session: String,
+    pub at: u64,
+}
+
+/// Suma a la base lo que mostró `recall` desde la corrida anterior.
+fn integrate_events(dir: &Path, store: &mut Store) -> Result<()> {
+    let path = dir.join(EVENTS);
+    let taken = dir.join(format!("{EVENTS}.taking"));
+    if std::fs::rename(&path, &taken).is_err() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&taken).unwrap_or_default();
+    store.write(|c| {
+        for line in text.lines() {
+            let Ok(shown) = serde_json::from_str::<Shown>(line) else {
+                continue;
+            };
+            let clock: Option<i64> = c
+                .query_row(
+                    "SELECT p.clock FROM topics t JOIN projects p ON t.project = p.id WHERE t.id = ?1",
+                    [shown.topic],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(clock) = clock {
+                topics::record(c, shown.topic, Event::Retrieved, &shown.session, clock, shown.at)?;
+            }
+        }
+        Ok(())
+    })?;
+    let _ = std::fs::remove_file(&taken);
+    Ok(())
+}
+
+// ---- recursos del sistema ----
+
+/// RAM libre en bytes; `None` donde no se sabe medir (macOS).
+#[cfg(windows)]
+pub fn free_ram() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: la estructura es de datos planos; ceros es un valor válido antes de llenarla
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: `status` está inicializada y su tamaño va en `dwLength`
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
+}
+
+#[cfg(target_os = "linux")]
+pub fn free_ram() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn free_ram() -> Option<u64> {
+    None
+}
+
+/// Porcentaje de batería si la PC está sin cargador; `None` enchufada, sin batería o donde no
+/// se sabe (macOS).
+#[cfg(windows)]
+pub fn battery() -> Option<u8> {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    // SAFETY: la estructura es de datos planos; ceros es un valor válido antes de llenarla
+    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    // SAFETY: `status` vive mientras dura la llamada
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return None;
+    }
+    // ACLineStatus 0 = sin cargador; BatteryLifePercent 255 = desconocido
+    (status.ACLineStatus == 0 && status.BatteryLifePercent <= 100)
+        .then_some(status.BatteryLifePercent)
+}
+
+#[cfg(target_os = "linux")]
+pub fn battery() -> Option<u8> {
+    let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    for entry in dir.filter_map(Result::ok) {
+        let read = |f: &str| std::fs::read_to_string(entry.path().join(f)).ok();
+        if read("type").is_some_and(|t| t.trim() == "Battery")
+            && read("status").is_some_and(|s| s.trim() == "Discharging")
+        {
+            return read("capacity")?.trim().parse().ok();
+        }
+    }
+    None
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn battery() -> Option<u8> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::sessions::llm::tests::{completion, fake_server};
+    use crate::test_util::TempPath;
+    use serde_json::json;
+
+    /// Un historial de Claude Code de un proyecto en `tmp/repo`.
+    fn history(tmp: &Path) -> PathBuf {
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let dir = tmp
+            .join("home")
+            .join(".claude")
+            .join("projects")
+            .join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = repo.to_string_lossy().to_string();
+        let lines = [
+            json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z",
+                "message":{"content":"¿SQLite o Postgres? mi clave es sk-abcdefghijklmnop1234"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Propongo SQLite."}]}}),
+            json!({"type":"user","timestamp":"2026-12-05T10:01:00Z","message":{"content":"Dale, SQLite."}}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let path = dir.join("sess1.jsonl");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// Configuración activa con un servidor y un modelo que existen (archivos vacíos).
+    fn config(tmp: &Path) -> Sessions {
+        let server = tmp.join("llama-server");
+        let model = tmp.join("model.gguf");
+        std::fs::write(&server, "").unwrap();
+        std::fs::write(&model, "").unwrap();
+        Sessions {
+            enabled: true,
+            server: Some(server),
+            model: Some(model),
+            ..Sessions::default()
+        }
+    }
+
+    fn deps<'a>(
+        home: &'a Path,
+        start: &'a dyn Fn(&Sessions, &Path) -> Result<Backend>,
+    ) -> Deps<'a> {
+        Deps {
+            home,
+            embed: &|_, _| None,
+            start,
+            // una hora después: la sesión de prueba ya está quieta
+            now: crate::walk::unix_now() + 3600,
+            free_ram: None,
+            battery: None,
+        }
+    }
+
+    fn never(_: &Sessions, _: &Path) -> Result<Backend> {
+        panic!("no tenía que levantar el modelo")
+    }
+
+    #[test]
+    fn off_and_missing_files_do_not_start_anything() {
+        let tmp = TempPath::new("sess-run-off");
+        let home = tmp.join("home");
+        let dir = tmp.join("memory");
+        let off = run(&dir, &Sessions::default(), &deps(&home, &never)).unwrap();
+        assert_eq!(off.status, "off");
+        let mut cfg = config(&tmp);
+        cfg.model = Some(tmp.join("falta.gguf"));
+        let disabled = run(&dir, &cfg, &deps(&home, &never)).unwrap();
+        assert_eq!(disabled.status, "disabled");
+        assert_eq!(disabled.reason.as_deref(), Some("model not found"));
+        let store = Store::open(&dir.join(DB)).unwrap();
+        assert_eq!(last(&store).unwrap().status, "disabled");
+    }
+
+    #[test]
+    fn a_quiet_session_is_processed_once_and_then_there_is_nothing_new() {
+        let tmp = TempPath::new("sess-run-e2e");
+        history(&tmp);
+        let home = tmp.join("home");
+        let dir = tmp.join("memory");
+        let cfg = config(&tmp);
+        let reply = "# Base\n- Se eligió `SQLite`; `Postgres` quedó descartado.\nTags: sqlite";
+        let (base, seen) = fake_server(vec![completion(reply)]);
+        let start = move |_: &Sessions, _: &Path| -> Result<Backend> {
+            Ok(Backend {
+                base: base.clone(),
+                server: None,
+            })
+        };
+        let first = run(&dir, &cfg, &deps(&home, &start)).unwrap();
+        assert_eq!(first.status, "done");
+        assert_eq!(
+            (first.blocks, first.notes, first.failed, first.pending),
+            (1, 1, 0, 0)
+        );
+        let sent = seen.lock().unwrap()[0].clone();
+        assert!(sent.contains("[secret]") && !sent.contains("sk-abcdef"));
+        let store = Store::open(&dir.join(DB)).unwrap();
+        let topic: i64 = store
+            .conn()
+            .query_row("SELECT id FROM topics", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            topics::current_lines(store.conn(), topic).unwrap(),
+            vec!["Se eligió `SQLite`; `Postgres` quedó descartado."]
+        );
+        drop(store);
+        // sin cambios en el historial: no levanta el modelo
+        let second = run(&dir, &cfg, &deps(&home, &never)).unwrap();
+        assert_eq!(second.status, "idle");
+    }
+
+    #[test]
+    fn a_session_still_being_written_waits() {
+        let tmp = TempPath::new("sess-run-wait");
+        history(&tmp);
+        let home = tmp.join("home");
+        let mut d = deps(&home, &never);
+        d.now = crate::walk::unix_now();
+        let summary = run(&tmp.join("memory"), &config(&tmp), &d).unwrap();
+        assert_eq!(summary.status, "idle");
+    }
+
+    #[test]
+    fn low_battery_skips_and_keeps_the_blocks_pending() {
+        let tmp = TempPath::new("sess-run-battery");
+        history(&tmp);
+        let home = tmp.join("home");
+        let mut d = deps(&home, &never);
+        d.battery = Some(12);
+        let summary = run(&tmp.join("memory"), &config(&tmp), &d).unwrap();
+        assert_eq!(summary.status, "skipped");
+        assert_eq!(summary.reason.as_deref(), Some("low battery"));
+        assert_eq!(summary.pending, 1);
+    }
+
+    #[test]
+    fn a_failed_block_does_not_advance_and_is_retried_later() {
+        let tmp = TempPath::new("sess-run-fail");
+        history(&tmp);
+        let home = tmp.join("home");
+        let dir = tmp.join("memory");
+        let cfg = config(&tmp);
+        // un servidor que no responde nada
+        let start = |_: &Sessions, _: &Path| -> Result<Backend> {
+            Ok(Backend {
+                base: "http://127.0.0.1:9".into(),
+                server: None,
+            })
+        };
+        let failed = run(&dir, &cfg, &deps(&home, &start)).unwrap();
+        assert_eq!((failed.blocks, failed.failed), (0, 1));
+        let (base, _) = fake_server(vec![completion("nothing")]);
+        let ok = move |_: &Sessions, _: &Path| -> Result<Backend> {
+            Ok(Backend {
+                base: base.clone(),
+                server: None,
+            })
+        };
+        let retried = run(&dir, &cfg, &deps(&home, &ok)).unwrap();
+        assert_eq!((retried.blocks, retried.notes), (1, 0));
+    }
+
+    #[test]
+    fn what_recall_showed_becomes_an_event() {
+        let tmp = TempPath::new("sess-run-events");
+        let dir = tmp.join("memory");
+        let topic = {
+            let mut store = Store::open(&dir.join(DB)).unwrap();
+            store
+                .write(|c| {
+                    let p = store::project_id(c, "/r", true)?.unwrap();
+                    c.execute(
+                        "INSERT INTO topics(project, title, tags, updated) VALUES(?1, 'T', '[]', '')",
+                        [p],
+                    )?;
+                    Ok(c.last_insert_rowid())
+                })
+                .unwrap()
+        };
+        let line = serde_json::to_string(&Shown {
+            topic,
+            session: "s9".into(),
+            at: 50,
+        })
+        .unwrap();
+        std::fs::write(dir.join(EVENTS), format!("{line}\nbasura\n")).unwrap();
+        let home = tmp.join("home");
+        run(&dir, &config(&tmp), &deps(&home, &never)).unwrap();
+        let store = Store::open(&dir.join(DB)).unwrap();
+        assert_eq!(
+            topics::last_retrieved(store.conn(), topic).unwrap(),
+            Some(50)
+        );
+        assert!(!dir.join(EVENTS).exists());
+    }
+}

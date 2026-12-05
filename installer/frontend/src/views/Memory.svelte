@@ -1,6 +1,7 @@
 <script lang="ts">
   // Memorias: la de archivos (siempre activa: se explora, se controla y se vacía, no se apaga)
-  // y la de sesiones (en diseño). Todo pasa por `unicorn memory …`; acá no se abre la base.
+  // y la de sesiones (opcional, en Sessions.svelte). Todo pasa por `unicorn memory …`; acá no se
+  // abre la base.
   import { onDestroy } from 'svelte'
   import { app, errorText, fmt } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
@@ -9,6 +10,7 @@
   import Metric from '../components/Metric.svelte'
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
+  import Sessions from './Sessions.svelte'
 
   const PAGE = 25
   const BUDGETS = [300, 400, 500, 600, 700, 800, 900, 1024]
@@ -127,17 +129,12 @@
     <Icon name="folder" />{app.t('Relaciones de archivos', 'File relations')}
   </button>
   <button type="button" role="tab" aria-selected={tab === 'sessions'} class:active={tab === 'sessions'} onclick={() => (tab = 'sessions')}>
-    <Icon name="brain" />{app.t('Sesiones', 'Sessions')}<span class="tag neutral">{app.t('En diseño', 'In design')}</span>
+    <Icon name="brain" />{app.t('Sesiones', 'Sessions')}
   </button>
 </div>
 
 {#if tab === 'sessions'}
-  <div class="glass empty soon-box" aria-disabled="true">
-    <div class="tile-icon"><Icon name="brain" /></div>
-    <h2>{app.t('Memoria de sesiones', 'Session memory')}</h2>
-    <p>{app.t('Objetivos, propuestas y decisiones de sesiones anteriores, compartidos entre agentes. Todavía no existe: será opcional.', 'Goals, proposals and decisions from earlier sessions, shared between agents. It does not exist yet: it will be optional.')}</p>
-    <span class="tag neutral">{app.t('No disponible todavía', 'Not available yet')}</span>
-  </div>
+  <Sessions />
 {:else}
   <div class="grid four">
     <Metric label={app.t('Proyectos', 'Projects')} value={fmt.num(totals.projects)} sub={`${app.t('Última exploración', 'Last exploration')}: ${fmt.date(lastExplored)}`} icon="folder" />

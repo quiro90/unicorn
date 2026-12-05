@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 
-use super::analyze::{Intent, Unit, is_code};
+use super::analyze::{Intent, Unit};
 use super::found::Hit;
+use crate::chunk::is_code;
 use crate::neural::Model;
 use crate::tokenize::split_identifier;
 use crate::tokens::chars_for;

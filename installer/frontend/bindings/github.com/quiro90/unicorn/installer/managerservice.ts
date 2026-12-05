@@ -98,6 +98,113 @@ export function Reapply(): $CancellablePromise<void> {
 }
 
 /**
+ * SessionsCancel termina la corrida en curso: lo guardado por bloque queda completo.
+ */
+export function SessionsCancel(): $CancellablePromise<void> {
+    return $Call.ByID(108988745);
+}
+
+/**
+ * SessionsDisable la apaga y quita la tarea; lo guardado queda.
+ */
+export function SessionsDisable(): $CancellablePromise<void> {
+    return $Call.ByID(2153093153);
+}
+
+/**
+ * SessionsEnable deja todo listo: `server` es un `llama-server` elegido ("" baja la build del
+ * catálogo), verifica o descarga el modelo, calibra, escribe [sessions] y programa la tarea.
+ * La ventana ya mostró los tamaños y pidió confirmación.
+ */
+export function SessionsEnable(server: string, interval: number): $CancellablePromise<void> {
+    return $Call.ByID(1112518808, server, interval);
+}
+
+export function SessionsExclude(project: string, excluded: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3685742563, project, excluded);
+}
+
+/**
+ * SessionsForget borra una nota, un tema, un proyecto o todo (kind: note, topic, project, all).
+ */
+export function SessionsForget(kind: string, value: string): $CancellablePromise<void> {
+    return $Call.ByID(3240491734, kind, value);
+}
+
+export function SessionsList(project: string, filter: string, offset: number, limit: number): $CancellablePromise<$models.SessionsListing> {
+    return $Call.ByID(589865943, project, filter, offset, limit);
+}
+
+/**
+ * SessionsPlan dice qué hay instalado y qué se descargaría, con su tamaño.
+ */
+export function SessionsPlan(): $CancellablePromise<$models.SessionsPlan> {
+    return $Call.ByID(129764168);
+}
+
+/**
+ * SessionsRecalibrate vuelve a probar los flags con el `llama-server` y el modelo de
+ * [sessions] y deja los nuevos (reemplaza los personalizados).
+ */
+export function SessionsRecalibrate(): $CancellablePromise<void> {
+    return $Call.ByID(1061415803);
+}
+
+/**
+ * SessionsResetArgs vuelve a los flags de la última calibración.
+ */
+export function SessionsResetArgs(): $CancellablePromise<void> {
+    return $Call.ByID(2391544471);
+}
+
+/**
+ * SessionsRunNow lanza una corrida desprendida y vuelve enseguida.
+ */
+export function SessionsRunNow(): $CancellablePromise<void> {
+    return $Call.ByID(3753026864);
+}
+
+/**
+ * SessionsSetArgs personaliza los flags de `llama-server` (separados por espacios).
+ */
+export function SessionsSetArgs(args: string): $CancellablePromise<void> {
+    return $Call.ByID(2570916076, args);
+}
+
+/**
+ * SessionsSetBudget cambia el tope de la memoria de sesiones.
+ */
+export function SessionsSetBudget(mb: number): $CancellablePromise<void> {
+    return $Call.ByID(1670744376, mb);
+}
+
+/**
+ * SessionsSetInterval cambia cada cuántos minutos corre (si está activada, reprograma).
+ */
+export function SessionsSetInterval(minutes: number): $CancellablePromise<void> {
+    return $Call.ByID(444356424, minutes);
+}
+
+/**
+ * SessionsSetServer cambia el `llama-server` (otra build o uno propio).
+ */
+export function SessionsSetServer(path: string): $CancellablePromise<void> {
+    return $Call.ByID(2110176130, path);
+}
+
+/**
+ * SessionsStatus pide el estado al binario. Si estaba activada y falta `llama-server` o el
+ * modelo, la desactiva (los datos quedan) y quita la tarea.
+ */
+export function SessionsStatus(): $CancellablePromise<$models.SessionsStatus> {
+    return $Call.ByID(2300360345);
+}
+
+export function SessionsTopic(id: number): $CancellablePromise<$models.SessionsTopicView | null> {
+    return $Call.ByID(3394915826, id);
+}
+
+/**
  * SetLanguage guarda el idioma en unicorn.toml (si ya hay instalación; si no, va con Apply).
  */
 export function SetLanguage(lang: string): $CancellablePromise<void> {

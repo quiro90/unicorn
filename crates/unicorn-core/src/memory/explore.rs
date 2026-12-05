@@ -4,7 +4,7 @@
 //!
 //! Una sola a la vez (`explore.lock` con el PID). Guarda en lotes cortos: si se corta, lo
 //! guardado queda completo y la próxima retoma desde los offsets y commits anotados.
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -19,8 +19,6 @@ const LOCK: &str = "explore.lock";
 const PROGRESS: &str = "explore.json";
 /// Commits por transacción: corta, para no frenar a otro escritor.
 const COMMITS_PER_BATCH: usize = 500;
-/// Más archivos que esto en un turno no relaciona nada (un barrido del repo).
-const MAX_FILES_PER_TURN: usize = 20;
 
 /// Fase en curso, en el orden en que corren.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,11 +61,12 @@ pub struct Summary {
 
 /// PID de la exploración en curso, si hay una viva.
 pub fn running(dir: &Path) -> Option<u32> {
-    let pid: u32 = std::fs::read_to_string(dir.join(LOCK))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
+    holder(&dir.join(LOCK))
+}
+
+/// PID vivo que tiene el lock `path`.
+pub(super) fn holder(path: &Path) -> Option<u32> {
+    let pid: u32 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
     alive(pid).then_some(pid)
 }
 
@@ -80,7 +79,7 @@ pub fn progress(dir: &Path) -> Option<Progress> {
 /// guardados). Falla si ya hay otra exploración en curso.
 pub fn explore(dir: &Path, home: &Path, budget_mb: u64) -> Result<Summary> {
     std::fs::create_dir_all(dir)?;
-    let _lock = Lock::take(dir)?;
+    let _lock = Lock::take(&dir.join(LOCK), "an exploration")?;
     let mut report = Report::new(dir);
     let result = run(dir, home, budget_mb, &mut report);
     match &result {
@@ -95,10 +94,35 @@ fn run(dir: &Path, home: &Path, budget_mb: u64, report: &mut Report) -> Result<S
     events::integrate(&mut store, &super::events_path(dir))?;
     let mut summary = Summary::default();
 
-    // agentes: turnos nuevos de cada historial, por proyecto
+    let mut roots = learn_agents(&mut store, home, report, &mut summary)?;
+
+    // proyectos: los encontrados más los que ya estaban
+    report.phase(Phase::Projects, 0);
+    for root in store::roots(store.conn())? {
+        roots.insert(PathBuf::from(root));
+    }
+    let roots: Vec<PathBuf> = roots.into_iter().collect();
+    summary.projects = roots.len();
+
+    learn_git(&mut store, &roots, report, &mut summary)?;
+    cleanup(&mut store, &roots, report, &mut summary)?;
+
+    report.phase(Phase::Saving, 0);
+    store.write(store::drop_empty_projects)?;
+    store::enforce_budget(&mut store, budget_mb * 1024 * 1024)?;
+    Ok(summary)
+}
+
+/// Agentes: turnos nuevos de cada historial, por proyecto. Devuelve las raíces encontradas.
+fn learn_agents(
+    store: &mut Store,
+    home: &Path,
+    report: &mut Report,
+    summary: &mut Summary,
+) -> Result<BTreeSet<PathBuf>> {
     let sources = history::discover(home);
     report.phase(Phase::Agents, sources.len());
-    let mut roots: BTreeMap<PathBuf, ()> = BTreeMap::new();
+    let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
     for (i, source) in sources.iter().enumerate() {
         report.step(&source.path.to_string_lossy(), i);
         let key = source.path.to_string_lossy().to_string();
@@ -114,7 +138,7 @@ fn run(dir: &Path, home: &Path, budget_mb: u64, report: &mut Report) -> Result<S
         store.write(|c| {
             for turn in &turns {
                 if let Some(root) = learn_turn(c, turn, when)? {
-                    roots.insert(root, ());
+                    roots.insert(root);
                 }
             }
             store::set_source(c, &key, new_offset, head)
@@ -122,16 +146,16 @@ fn run(dir: &Path, home: &Path, budget_mb: u64, report: &mut Report) -> Result<S
         summary.sources += 1;
         summary.turns += turns.len();
     }
+    Ok(roots)
+}
 
-    // proyectos: los encontrados más los que ya estaban
-    report.phase(Phase::Projects, 0);
-    for root in store::roots(store.conn())? {
-        roots.insert(PathBuf::from(root), ());
-    }
-    let roots: Vec<PathBuf> = roots.into_keys().collect();
-    summary.projects = roots.len();
-
-    // Git: commits nuevos de cada proyecto con repositorio
+/// Git: commits nuevos de cada proyecto con repositorio.
+fn learn_git(
+    store: &mut Store,
+    roots: &[PathBuf],
+    report: &mut Report,
+    summary: &mut Summary,
+) -> Result<()> {
     report.phase(Phase::Git, roots.len());
     let mut git_missing = false;
     for (i, root) in roots.iter().enumerate() {
@@ -159,10 +183,18 @@ fn run(dir: &Path, home: &Path, budget_mb: u64, report: &mut Report) -> Result<S
     if git_missing {
         report.note("git not found or a repository could not be read");
     }
+    Ok(())
+}
 
-    // limpieza: archivos y proyectos que ya no existen
+/// Limpieza: archivos y proyectos que ya no existen.
+fn cleanup(
+    store: &mut Store,
+    roots: &[PathBuf],
+    report: &mut Report,
+    summary: &mut Summary,
+) -> Result<()> {
     report.phase(Phase::Cleanup, roots.len());
-    let now = super::now();
+    let now = crate::walk::unix_now();
     for (i, root) in roots.iter().enumerate() {
         report.step(&root.to_string_lossy(), i);
         let key = crate::stats::key(root);
@@ -174,11 +206,7 @@ fn run(dir: &Path, home: &Path, budget_mb: u64, report: &mut Report) -> Result<S
             Ok(pruned)
         })?;
     }
-
-    report.phase(Phase::Saving, 0);
-    store.write(store::drop_empty_projects)?;
-    store::enforce_budget(&mut store, budget_mb * 1024 * 1024)?;
-    Ok(summary)
+    Ok(())
 }
 
 /// Aprende de un turno: los archivos tocados juntos y en qué terminó cada búsqueda. Devuelve
@@ -194,18 +222,11 @@ pub(super) fn learn_turn(
     let root = crate::stats::project_root(&turn.cwd);
     let key = crate::stats::key(&root);
     let rel = |p: &PathBuf| super::relative(&root, p);
-    let mut touched: Vec<String> = Vec::new();
-    for step in &turn.steps {
-        if let Step::Touch(p) = step
-            && let Some(r) = rel(p).filter(|r| !touched.contains(r))
-        {
-            touched.push(r);
-        }
-    }
+    let touched = touched(turn, &root);
     if touched.is_empty() {
         return Ok(None);
     }
-    if (2..=MAX_FILES_PER_TURN).contains(&touched.len()) {
+    if (2..=store::MAX_FILES_TOGETHER).contains(&touched.len()) {
         store::add_use(c, &key, &touched, when)?;
     }
     // una búsqueda termina en el primer archivo que se tocó después
@@ -224,6 +245,19 @@ pub(super) fn learn_turn(
     Ok(Some(root))
 }
 
+/// Archivos que tocó un turno, relativos a `root` y sin repetir, en orden.
+pub(super) fn touched(turn: &Turn, root: &Path) -> Vec<String> {
+    let mut touched: Vec<String> = Vec::new();
+    for step in &turn.steps {
+        if let Step::Touch(p) = step
+            && let Some(r) = super::relative(root, p).filter(|r| !touched.contains(r))
+        {
+            touched.push(r);
+        }
+    }
+    touched
+}
+
 /// Fecha de modificación de un archivo (segundos); el "cuándo" de un historial.
 pub(super) fn modified(path: &Path) -> u64 {
     std::fs::metadata(path)
@@ -235,15 +269,17 @@ pub(super) fn modified(path: &Path) -> u64 {
 
 // ---- bloqueo y avance ----
 
-/// `explore.lock` mientras dura la exploración; se borra al terminar (también si falla).
-struct Lock(PathBuf);
+/// Un archivo con el PID mientras dura un proceso largo de la memoria (`explore.lock`,
+/// `sessions.lock`); se borra al terminar, también si falla.
+pub(super) struct Lock(PathBuf);
 
 impl Lock {
-    fn take(dir: &Path) -> Result<Self> {
-        if let Some(pid) = running(dir) {
-            bail!("an exploration is already running (pid {pid})");
+    /// `what` nombra el proceso en el error («an exploration»).
+    pub(super) fn take(path: &Path, what: &str) -> Result<Self> {
+        if let Some(pid) = holder(path) {
+            bail!("{what} is already running (pid {pid})");
         }
-        let path = dir.join(LOCK);
+        let path = path.to_path_buf();
         // un PID muerto se reemplaza; dos que arrancan a la vez: gana el que crea el archivo
         let _ = std::fs::remove_file(&path);
         let mut file = std::fs::OpenOptions::new()
@@ -277,7 +313,7 @@ impl Report {
                 current: String::new(),
                 done: 0,
                 total: 0,
-                started: super::now(),
+                started: crate::walk::unix_now(),
                 finished: 0,
                 notes: vec![],
                 error: None,
@@ -311,7 +347,7 @@ impl Report {
         self.progress.error = error;
         self.progress.done = self.progress.total;
         self.progress.current.clear();
-        self.progress.finished = super::now();
+        self.progress.finished = crate::walk::unix_now();
         self.save();
     }
 

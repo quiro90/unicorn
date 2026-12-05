@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -25,6 +26,10 @@ func main() {
 	env, err := defaultEnvironment()
 	if err != nil {
 		log.Fatal(err)
+	}
+	if len(os.Args) == 2 && os.Args[1] == sessionsFlag {
+		runSessionsOnce(env.home)
+		return
 	}
 	var app *application.App
 	service := newManagerService(env, func(name string, data any) { app.Event.Emit(name, data) })

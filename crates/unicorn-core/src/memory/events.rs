@@ -18,8 +18,6 @@ use super::store;
 pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Eventos del mismo proyecto separados por menos de esto son el mismo período de trabajo.
 const WINDOW_SECS: u64 = 10 * 60;
-/// Más archivos que esto en un período no relaciona nada: es un barrido, no un tema.
-const MAX_FILES_TOGETHER: usize = 20;
 
 /// Qué pasó.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,7 +151,7 @@ fn apply_window(c: &Connection, root: &str, window: &[Event]) -> Result<()> {
         .flat_map(|e| &e.files)
         .collect();
     let last = window.last().map_or(0, |e| e.t);
-    if (2..=MAX_FILES_TOGETHER).contains(&used.len()) {
+    if (2..=super::store::MAX_FILES_TOGETHER).contains(&used.len()) {
         let used: Vec<String> = used.iter().map(|s| (*s).clone()).collect();
         store::add_use(c, root, &used, last)?;
     }

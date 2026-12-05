@@ -13,7 +13,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use super::explore::{learn_turn, modified};
-use super::history::{self, Step, Turn};
+use super::history::{self, Turn};
 use super::store::{self, Store};
 use super::{git, suggest};
 
@@ -30,6 +30,31 @@ pub struct Report {
     /// Aciertos que el agente recién tocó en su 3.ª búsqueda o lectura o más tarde: lo que la
     /// línea le habría ahorrado.
     pub saved: usize,
+}
+
+/// Una línea por variante: turnos, cuántas veces salió la línea, aciertos y ahorro.
+pub fn render(reports: &[Report], days: u64) -> String {
+    let pct = |a: usize, b: usize| {
+        if b == 0 {
+            0.0
+        } else {
+            100.0 * a as f64 / b as f64
+        }
+    };
+    let mut out = format!("cutoff: {days} days ago\n");
+    for r in reports {
+        out.push_str(&format!(
+            "{:<5} turns {:>5}  line shown {:>5} ({:>5.1}%)  hits {:>5} ({:>5.1}% of shown)  saved {:>5}\n",
+            r.variant,
+            r.turns,
+            r.shown,
+            pct(r.shown, r.turns),
+            r.hits,
+            pct(r.hits, r.shown),
+            r.saved
+        ));
+    }
+    out
 }
 
 /// Las tres variantes: solo Git, solo uso y ambas.
@@ -62,7 +87,7 @@ pub fn evaluate(home: &Path, cutoff: u64, work: &Path) -> Result<Vec<Report>> {
         ("both", true, true),
     ] {
         let path = work.join(format!("eval-{variant}.db"));
-        store::remove_db(&path);
+        let _ = crate::index::remove_db(&path);
         let mut store = Store::open(&path)?;
         if use_history {
             store.write(|c| {
@@ -89,7 +114,7 @@ pub fn evaluate(home: &Path, cutoff: u64, work: &Path) -> Result<Vec<Report>> {
         report.variant = variant.to_owned();
         reports.push(report);
         drop(store);
-        store::remove_db(&path);
+        let _ = crate::index::remove_db(&path);
     }
     Ok(reports)
 }
@@ -100,14 +125,7 @@ fn score(store: &Store, test: &[Turn]) -> Report {
     for turn in test {
         let root = crate::stats::project_root(&turn.cwd);
         let key = crate::stats::key(&root);
-        let mut touched: Vec<String> = Vec::new();
-        for step in &turn.steps {
-            if let Step::Touch(p) = step
-                && let Some(r) = super::relative(&root, p).filter(|r| !touched.contains(r))
-            {
-                touched.push(r);
-            }
-        }
+        let touched = super::explore::touched(turn, &root);
         if touched.len() < 2 {
             continue;
         }
@@ -121,7 +139,7 @@ fn score(store: &Store, test: &[Turn]) -> Report {
         if let Some(i) = later.iter().position(|f| line.contains(f)) {
             report.hits += 1;
             // touched[0] fue el 1.º; el acierto es el (i + 2).º archivo del turno
-            if i + 2 >= 3 {
+            if i >= 1 {
                 report.saved += 1;
             }
         }

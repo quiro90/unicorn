@@ -22,6 +22,7 @@ use anyhow::{Context, Result, bail};
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{ConnectOptions, ListenerNonblockingMode, ListenerOptions, Name};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::neural::Model;
@@ -43,45 +44,20 @@ enum Request {
     /// Carga el modelo (si hace falta) y devuelve su id y dimensión.
     Info {
         build: String,
-        model: ModelName,
+        model: Model,
     },
     Query {
         build: String,
-        model: ModelName,
+        model: Model,
         text: String,
     },
     Documents {
         build: String,
-        model: ModelName,
+        model: Model,
         texts: Vec<String>,
     },
     Status,
     Stop,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum ModelName {
-    Code,
-    Text,
-}
-
-impl From<Model> for ModelName {
-    fn from(m: Model) -> Self {
-        match m {
-            Model::Code => ModelName::Code,
-            Model::Text => ModelName::Text,
-        }
-    }
-}
-
-impl From<ModelName> for Model {
-    fn from(m: ModelName) -> Self {
-        match m {
-            ModelName::Code => Model::Code,
-            ModelName::Text => Model::Text,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Default)]
@@ -123,7 +99,6 @@ impl Endpoint {
         }
         #[cfg(unix)]
         {
-            let _ = xxh3_64;
             Self {
                 path: home.join("run").join("engine.sock"),
             }
@@ -198,14 +173,7 @@ pub fn build_id() -> String {
     let exe = std::env::current_exe().ok();
     let meta = exe.as_deref().and_then(|e| std::fs::metadata(e).ok());
     let stamp = meta
-        .map(|m| {
-            let t = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            format!("{}-{t}", m.len())
-        })
+        .map(|m| format!("{}-{}", m.len(), crate::walk::mtime_nanos(&m)))
         .unwrap_or_default();
     format!("{}+{stamp}", env!("CARGO_PKG_VERSION"))
 }
@@ -315,7 +283,7 @@ impl Server {
             Request::Status => return Ok((self.status_reply(), vec![])),
             Request::Info { build, model }
             | Request::Query { build, model, .. }
-            | Request::Documents { build, model, .. } => (build, Model::from(*model)),
+            | Request::Documents { build, model, .. } => (build, *model),
         };
         if *build != self.build {
             self.stop.store(true, Ordering::SeqCst);
@@ -393,7 +361,7 @@ impl Remote {
     ) -> Result<Self> {
         let info = Request::Info {
             build: build.to_owned(),
-            model: model.into(),
+            model,
         };
         let reply = match call(endpoint, &info) {
             Ok((reply, _)) => reply,
@@ -441,7 +409,7 @@ impl EmbedEngine for Remote {
     fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
         let request = Request::Query {
             build: self.build.clone(),
-            model: self.model.into(),
+            model: self.model,
             text: query.to_owned(),
         };
         self.vectors(&request)?
@@ -451,7 +419,7 @@ impl EmbedEngine for Remote {
     fn embed_documents(&self, texts: &[String], _: Instant) -> Result<Vec<Vec<f32>>> {
         let request = Request::Documents {
             build: self.build.clone(),
-            model: self.model.into(),
+            model: self.model,
             texts: texts.to_vec(),
         };
         self.vectors(&request)
@@ -613,6 +581,24 @@ fn write_frame(stream: &mut impl Write, body: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn models_travel_as_snake_case_names() {
+        let request = Request::Info {
+            build: "b".into(),
+            model: Model::Code,
+        };
+        let line = serde_json::to_string(&request).unwrap();
+        assert!(line.contains(r#""model":"code""#), "{line}");
+        let back: Request = serde_json::from_str(&line.replace("code", "text")).unwrap();
+        assert!(matches!(
+            back,
+            Request::Info {
+                model: Model::Text,
+                ..
+            }
+        ));
+    }
 
     /// Motor falso: el vector depende del largo del texto; cuenta las cargas.
     struct Fake {

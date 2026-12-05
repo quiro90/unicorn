@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use super::util::{json, json_hits, text_at};
+use super::util::{hits_at, json, text_at};
 use super::{Ctx, Hit, Reply, Request, Spec};
 
 pub(super) static SPEC: Spec = Spec {
@@ -34,7 +34,8 @@ fn requests(ctx: &Ctx) -> Vec<Request> {
 }
 
 fn parse(body: &str, ctx: &Ctx) -> Result<Reply> {
-    let mut reply = json_hits(body, "items", ctx, |item| {
+    let root = json(body)?;
+    let mut reply = hits_at(&root, "items", ctx, |item| {
         let tags: Vec<&str> = item["tags"]
             .as_array()?
             .iter()
@@ -49,6 +50,6 @@ fn parse(body: &str, ctx: &Ctx) -> Result<Reply> {
         ))
     })?;
     // el campo `backoff` pide silencio (en segundos) antes de la próxima petición
-    reply.backoff = json(body)?["backoff"].as_u64().map(Duration::from_secs);
+    reply.backoff = root["backoff"].as_u64().map(Duration::from_secs);
     Ok(reply)
 }

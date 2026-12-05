@@ -44,7 +44,7 @@ func status(path string) PathStatus {
 }
 
 func diagnose(env environment) Diagnostics {
-	bin := filepath.Join(binDir(env.home), binaryName())
+	bin := unicornBin(env.home)
 	out := Diagnostics{
 		Binary:   status(bin),
 		Manager:  status(filepath.Join(binDir(env.home), managerName())),
@@ -62,9 +62,8 @@ func diagnose(env environment) Diagnostics {
 		return out
 	}
 	for _, m := range catalog {
-		info := ModelInfo{Name: m.Name, Dir: m.dir(env.home), License: m.License, Present: true}
+		info := ModelInfo{Name: m.Name, Dir: m.dir(env.home), License: m.License, Bytes: m.bytes(), Present: true}
 		for _, file := range m.Files {
-			info.Bytes += file.Size
 			stat, err := os.Stat(filepath.Join(m.dir(env.home), file.Name))
 			if err != nil || stat.Size() != file.Size {
 				info.Present = false

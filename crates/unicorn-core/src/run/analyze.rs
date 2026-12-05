@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::found::{Content, Hit};
-use super::words::{self, fold, is_zone};
+use super::words::{self, is_zone};
 use crate::model::{Mode, Query, QueryExpansion, Ranked};
 use crate::retrieve::is_noise_path;
-use crate::tokenize::tokenize;
+use crate::tokenize::{fold, fold_tokens, tokenize};
 
 /// Archivos de la salida que se analizan como máximo (el resto queda en el orden de la herramienta).
 const MAX_FILES: usize = 300;
@@ -24,28 +24,6 @@ const DOCS_WHEN_CODE: f32 = 0.75;
 /// Puntaje de una línea que el motor no ubicó en ningún fragmento, por término que contiene.
 const LOOSE_LINE: f32 = 0.15;
 
-/// Extensiones de código (lo que el fragmentador entiende por estructura) y de configuración.
-const CODE_EXTS: &[&str] = &[
-    "rs", "dart", "cs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "kt", "kts", "swift",
-    "java", "scala", "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "inl", "cu", "cuh", "m", "mm",
-    "metal", "rb", "php", "lua", "sh", "bash", "ps1", "psm1", "wgsl", "glsl", "hlsl", "comp",
-    "vert", "frag", "sql", "vue", "svelte", "zig", "cmake", "gradle", "toml", "json", "jsonc",
-    "yaml", "yml", "ini", "cfg", "conf", "xml", "csproj", "props", "proto",
-];
-
-/// El archivo es código o configuración; lo demás es texto.
-pub fn is_code(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    if matches!(
-        name.as_str(),
-        "makefile" | "cmakelists.txt" | "dockerfile" | "justfile"
-    ) {
-        return true;
-    }
-    name.rsplit_once('.')
-        .is_some_and(|(_, e)| CODE_EXTS.contains(&e))
-}
-
 /// Lo que se sabe de la consulta.
 #[derive(Debug, Clone, Default)]
 pub struct Intent {
@@ -55,6 +33,9 @@ pub struct Intent {
     pub words: Vec<String>,
     /// `--weight`: zonas (rutas, globs) y palabras.
     pub zones: Vec<String>,
+    /// Regex de cada zona que es un glob (`None` si no lo es o no compila), en el orden de
+    /// `zones`: se compila una vez y no por cada ruta.
+    zone_globs: Vec<Option<regex::Regex>>,
     pub weight_words: Vec<String>,
     /// El patrón pide código.
     pub code: bool,
@@ -105,7 +86,7 @@ impl WordForms {
 
 /// Tokens y raíces de un texto, para buscar varias palabras sin repetir el trabajo.
 fn tokens_and_roots(text: &str) -> (Vec<String>, HashSet<String>) {
-    let tokens = tokenize(&fold(text));
+    let tokens = fold_tokens(text);
     let roots = tokens
         .iter()
         .flat_map(|t| crate::expand::stem_keys(t))
@@ -125,6 +106,15 @@ impl Intent {
         }
         let (zones, weight_words): (Vec<String>, Vec<String>) =
             weight.iter().cloned().partition(|w| is_zone(w));
+        let zones: Vec<String> = zones.iter().map(|z| fold(&z.replace('\\', "/"))).collect();
+        let zone_globs = zones
+            .iter()
+            .map(|z| {
+                super::glob::is_glob(z)
+                    .then(|| super::glob::to_regex(z, true, true))
+                    .flatten()
+            })
+            .collect();
         let normalized = words::normalize(words);
         let synonyms = crate::expand::Synonyms::new(&normalized, true);
         let forms = normalized
@@ -138,7 +128,8 @@ impl Intent {
             phrase: words.join(" "),
             fill: crate::config::Output::default().max_candidates,
             words: normalized,
-            zones: zones.iter().map(|z| fold(&z.replace('\\', "/"))).collect(),
+            zones,
+            zone_globs,
             weight_words: words::normalize(&weight_words),
             code: patterns.iter().any(|p| words::wants_code(p)),
             idents: words
@@ -208,9 +199,14 @@ impl Intent {
     /// Bono de `--weight` para una ruta y su texto.
     fn weight_bonus(&self, path: &str, text: &str) -> f32 {
         let path = fold(path);
-        let zone =
-            self.zones.iter().filter(|z| zone_matches(z, &path)).count() as f32 * WEIGHT_ZONE;
-        let tokens = tokenize(&fold(text));
+        let zone = self
+            .zones
+            .iter()
+            .zip(&self.zone_globs)
+            .filter(|(z, glob)| zone_matches(z, glob.as_ref(), &path))
+            .count() as f32
+            * WEIGHT_ZONE;
+        let tokens = fold_tokens(text);
         let word = self
             .weight_words
             .iter()
@@ -248,12 +244,12 @@ impl Intent {
     }
 }
 
-/// `src/` está en la ruta, `*.rs` coincide con el nombre.
-fn zone_matches(zone: &str, path: &str) -> bool {
+/// `src/` está en la ruta, `*.rs` coincide con el nombre. `glob` es la regex ya compilada de
+/// una zona glob.
+fn zone_matches(zone: &str, glob: Option<&regex::Regex>, path: &str) -> bool {
     if super::glob::is_glob(zone) {
         let name = path.rsplit('/').next().unwrap_or(path);
-        super::glob::to_regex(zone, true, true)
-            .is_some_and(|r| r.is_match(path) || r.is_match(name))
+        glob.is_some_and(|r| r.is_match(path) || r.is_match(name))
     } else {
         let z = zone.trim_matches('/');
         !z.is_empty()
@@ -302,11 +298,9 @@ pub fn unrelated_files<'a>(
     files: impl IntoIterator<Item = (&'a str, bool)>,
 ) -> (HashSet<&'a str>, bool) {
     let mut related: HashSet<&str> = HashSet::new();
-    let mut all: Vec<&str> = vec![];
+    let mut all: HashSet<&str> = HashSet::new();
     for (path, rel) in files {
-        if !all.contains(&path) {
-            all.push(path);
-        }
+        all.insert(path);
         if rel {
             related.insert(path);
         }
@@ -386,15 +380,39 @@ fn key(path: &str, cwd: &Path) -> String {
 
 /// Ordena las líneas de `rg`/`grep`/`Select-String` por relevancia.
 pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut files: Vec<String> = vec![];
     for h in hits {
-        if !files.contains(&h.path) {
+        if seen.insert(&h.path) {
             files.push(h.path.clone());
         }
     }
     files.truncate(MAX_FILES);
     let found = engine(&files, intent, cwd);
-    let ranked = &found.ranked;
+    let query = intent.query_text();
+    let (units, first_seen) = build_units(hits, intent, cwd, &found.ranked, &query);
+    let units = score_units(units, &first_seen, hits, intent, &found, cwd, &query);
+    let (units, omitted_files, nothing_related) = keep_related(units, hits, intent);
+    RankedLines {
+        units,
+        ranked: found.ranked,
+        omitted_files,
+        nothing_related,
+    }
+}
+
+/// Fragmento del motor (o línea suelta) por ruta y rango.
+type UnitKey = (String, u32, u32);
+
+/// Agrupa cada línea en el fragmento del motor que la contiene, o en una unidad de una línea;
+/// devuelve también en qué posición de la salida apareció cada unidad.
+fn build_units(
+    hits: &[Hit],
+    intent: &Intent,
+    cwd: &Path,
+    ranked: &[Ranked],
+    query: &str,
+) -> (BTreeMap<UnitKey, Unit>, HashMap<UnitKey, usize>) {
     // fragmentos del motor por archivo
     let mut by_file: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, r) in ranked.iter().enumerate() {
@@ -405,7 +423,7 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
     }
     // definición de lo buscado: la IA ya eligió las líneas, así que el bono va sin el umbral de
     // relevancia del motor (que lo deja afuera cuando muchas llamadas le ganan a la definición)
-    let definitions = crate::definition::Definitions::of_query(&intent.query_text());
+    let definitions = crate::definition::Definitions::of_query(query);
     let definition_bonus = |r: &Ranked| {
         let lines: Vec<&str> = r.candidate.content.lines().collect();
         let bonus = match definitions.classify(&lines) {
@@ -423,9 +441,10 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
         .chain(&intent.pattern)
         .cloned()
         .collect();
+    let mut keys: HashMap<&str, String> = HashMap::new();
     for (i, h) in hits.iter().enumerate() {
-        let k = key(&h.path, cwd);
-        let best = by_file.get(&k).and_then(|ids| {
+        let k = keys.entry(&h.path).or_insert_with(|| key(&h.path, cwd));
+        let best = by_file.get(k.as_str()).and_then(|ids| {
             ids.iter()
                 .copied()
                 .filter(|&id| {
@@ -470,8 +489,8 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
                 // una línea de contexto sin fragmento se pega a la coincidencia más cercana
                 if h.context {
                     let near = units
-                        .iter_mut()
-                        .filter(|(k, _)| k.0 == h.path)
+                        .range_mut((h.path.clone(), 0, 0)..)
+                        .take_while(|(k, _)| k.0 == h.path)
                         .find(|(k, _)| k.1.abs_diff(h.line) <= 3 || k.2.abs_diff(h.line) <= 3);
                     if let Some((_, u)) = near {
                         u.hits.push(i);
@@ -479,7 +498,7 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
                         continue;
                     }
                 }
-                let tokens = tokenize(&fold(&h.text));
+                let tokens = fold_tokens(&h.text);
                 let present = terms.iter().filter(|t| tokens.contains(t)).count() as f32;
                 (
                     (h.path.clone(), h.line, h.line),
@@ -499,7 +518,19 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
         first_seen.entry(unit_key.clone()).or_insert(i);
         units.entry(unit_key).or_insert(unit).hits.push(i);
     }
-    let query = intent.query_text();
+    (units, first_seen)
+}
+
+/// Puntaje final de cada unidad y orden: con relación primero, después mayor puntaje.
+fn score_units(
+    units: BTreeMap<UnitKey, Unit>,
+    first_seen: &HashMap<UnitKey, usize>,
+    hits: &[Hit],
+    intent: &Intent,
+    found: &Engine,
+    cwd: &Path,
+    query: &str,
+) -> Vec<Unit> {
     let mut units: Vec<(usize, Unit)> = units
         .into_iter()
         .map(|(k, mut u)| {
@@ -521,10 +552,10 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
             u.score += intent.weight_bonus(&u.path, &text);
             let matches = u.hits.iter().filter(|&&i| !hits[i].context).count();
             u.score += 0.02 * (matches as f32).ln_1p();
-            if intent.code && !is_code(&u.path) {
+            if intent.code && !crate::chunk::is_code(&u.path) {
                 u.score *= DOCS_WHEN_CODE;
             }
-            if u.body.is_none() && is_noise_path(&u.path, &query) {
+            if u.body.is_none() && is_noise_path(&u.path, query) {
                 u.score *= 0.5;
             }
             (first_seen[&k], u)
@@ -537,14 +568,19 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
             .then(b.score.total_cmp(&a.score))
             .then(fa.cmp(fb))
     });
+    units.into_iter().map(|(_, u)| u).collect()
+}
+
+/// Omite los archivos sin relación, pero rescata la definición exacta que se iba con ellos.
+fn keep_related(units: Vec<Unit>, hits: &[Hit], intent: &Intent) -> (Vec<Unit>, usize, bool) {
     // un archivo tiene relación si alguna de sus partes la tiene
     let (omit, nothing_related) =
-        unrelated_files(units.iter().map(|(_, u)| (u.path.as_str(), u.related)));
+        unrelated_files(units.iter().map(|u| (u.path.as_str(), u.related)));
     let omit: HashSet<String> = omit.into_iter().map(str::to_owned).collect();
     let mut kept = Vec::new();
     let mut rescue = None;
     let mut kept_definition = false;
-    for (_, unit) in units {
+    for unit in units {
         let exact = unit
             .hits
             .iter()
@@ -573,12 +609,7 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
         kept.insert(kept.len().min(1), unit);
         omitted_files -= 1;
     }
-    RankedLines {
-        units: kept,
-        ranked: found.ranked,
-        omitted_files,
-        nothing_related,
-    }
+    (kept, omitted_files, nothing_related)
 }
 
 /// Líneas a mostrar de un fragmento: entero si es corto; si no, la primera (la firma) y
@@ -646,7 +677,7 @@ pub fn rank_paths(paths: &[String], intent: &Intent) -> Vec<usize> {
         s + intent.weight_bonus(p, name) * 10.0
     };
     let scores: Vec<f32> = paths.iter().map(|p| score(p)).collect();
-    order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
+    crate::fuse::sort_by_score(&mut order, &scores);
     order
 }
 
@@ -679,13 +710,6 @@ pub fn rank_content(content: &Content, intent: &Intent, cwd: &Path) -> Vec<(Rank
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn code_is_known_languages_and_configs() {
-        assert!(is_code("src/a.rs") && is_code("ggml/x.cpp") && is_code("Cargo.toml"));
-        assert!(is_code("CMakeLists.txt"));
-        assert!(!is_code("README.md") && !is_code("docs/notes.txt"));
-    }
 
     #[test]
     fn weight_zones_and_words() {

@@ -1,6 +1,5 @@
 //! Oraciones de un párrafo: partir, recortar a las que nombran la pregunta y tomar el comienzo.
-use crate::run::fold;
-use crate::tokenize::tokenize;
+use crate::tokenize::fold_tokens;
 use crate::tokens::estimate_tokens;
 
 /// Un párrafo con más oraciones que esto se recorta a las que nombran la pregunta.
@@ -45,7 +44,7 @@ pub(super) fn focus(text: &str, terms: &[String]) -> String {
         .iter()
         .enumerate()
         .filter(|(_, s)| {
-            let toks = tokenize(&fold(s));
+            let toks = fold_tokens(s);
             terms.iter().any(|t| toks.contains(t))
         })
         .map(|(i, _)| i)

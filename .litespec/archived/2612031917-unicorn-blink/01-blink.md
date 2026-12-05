@@ -50,7 +50,7 @@
 - **Carga del multilingüe:** 4,4 s → ~0,7 s quitando los 30.000 tokens agregados no especiales (todos CJK, kana) antes de armar el tokenizador (`neural::without_added_words`); en texto latino las similitudes son idénticas.
 - `neural.rs`: `Model {Code, Text}` (`of_path` con `run::is_code`, `dir_name`, `high`, `max_tokens` 256/512), `Blink` (reemplaza a `Potion`), `Engines` (carga perezosa por modelo, inyectable en tests), `similarities(model, …)`, `candidate_similarities`, `apply_embeddings` por grupos, aviso `SEMANTIC:` si falta un modelo, `semantic_status` con los dos.
 - **Decisión (cambia el contrato):** los dos modelos no se unen por RRF sino por similitud / umbral alto de su modelo: con RRF, en c02 un README flojo quedaba a la par del mejor código. Sigue sin comparar cosenos crudos.
-- **Umbrales:** code `high` 0,5; text `high` 0,45; `UNRELATED_SIMILARITY` 0,2 (motivo en [bench-dev/blink.md](../../docs/bench-dev/blink.md#blink-code-16m--multilingual-64m-2026-12-03-paso-01)).
+- **Umbrales:** code `high` 0,5; text `high` 0,45; `UNRELATED_SIMILARITY` 0,2 (motivo en [bench-dev/blink.md](../../../bench/dev/blink.md#blink-code-16m--multilingual-64m-2026-12-03-paso-01)).
 - **Español sobre código:** c05 y c06 con la evidencia primera; no se suma la comparación de comentarios con el modelo de texto. `candidate_text` no cambia (prosa 4/4 primera).
 - `admin status` muestra los dos modelos; `admin eval --embed-model` se borró; `admin similar` muestra el modelo de cada fila.
 - Instalador: `models.json` con los dos Blink (revisión, tamaños y sha256 verificados contra lo bajado), `modelBlinkCode`/`modelBlinkText`, plan "Blink (code 16M + multilingual 64M, ~318 MB)".

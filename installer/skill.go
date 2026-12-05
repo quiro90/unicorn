@@ -46,7 +46,7 @@ func installSkills(plan Plan, env environment, ui UI) ([]string, error) {
 	if len(targets) == 0 && len(unsupported) == 0 {
 		return nil, nil
 	}
-	content, err := readSkill(env.payload)
+	content, err := readSkill(env.payload, ui.Lang())
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func installSkills(plan Plan, env environment, ui UI) ([]string, error) {
 	for _, target := range targets {
 		path, err := writeSkill(target.root, content)
 		if err != nil {
-			return installed, fmt.Errorf("no se pudo escribir la skill en %s: %w", target.root, err)
+			return installed, fmt.Errorf(text("no se pudo escribir la skill en %s: %w", "could not write the skill to %s: %w"), target.root, err)
 		}
 		ui.Info(fmt.Sprintf(text("Skill instalada en %s", "Skill installed at %s"), path))
 		installed = append(installed, path)
@@ -69,10 +69,11 @@ func installSkills(plan Plan, env environment, ui UI) ([]string, error) {
 }
 
 // readSkill lee la skill del payload.
-func readSkill(payload fs.FS) (string, error) {
+func readSkill(payload fs.FS, lang language) (string, error) {
 	data, err := fs.ReadFile(payload, skillFileName)
 	if err != nil {
-		return "", fmt.Errorf("este instalador no incluye la skill (payload/%s): compílalo con installer/scripts/build.ps1", skillFileName)
+		return "", fmt.Errorf(lang.text("este instalador no incluye la skill (payload/%s): compílalo con installer/scripts/build.ps1",
+			"this installer does not include the skill (payload/%s): build it with installer/scripts/build.ps1"), skillFileName)
 	}
 	return string(data), nil
 }

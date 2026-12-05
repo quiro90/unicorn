@@ -1,0 +1,25 @@
+{
+  "tag": "b12999",
+  "build": 12999,
+  "builds": [
+    { "os": "windows", "arch": "amd64", "accel": "vulkan", "name": "llama-b12999-bin-win-vulkan-x64.zip", "size": 38603532, "sha256": "84eb4c9bc913e451ffec2827028660bf02235e5ebba06f9a2208d861a3796480" },
+    { "os": "windows", "arch": "amd64", "accel": "cpu", "name": "llama-b12999-bin-win-cpu-x64.zip", "size": 25604899, "sha256": "0daf4c7e0001f6ed7081d75460b7dac935936756cc9041daa7f7d224ef94ef25" },
+    { "os": "windows", "arch": "arm64", "accel": "vulkan", "name": "llama-b12999-bin-win-vulkan-arm64.zip", "size": 26097894, "sha256": "996a0b6464944a2ce29a888fff4c6a832b1805ade513943206f59246ed4786bc" },
+    { "os": "windows", "arch": "arm64", "accel": "cpu", "name": "llama-b12999-bin-win-cpu-arm64.zip", "size": 13541416, "sha256": "c434256d81020bcfccef3b901b8d461cc61b5349f8997f294e80a16db09b9177" },
+    { "os": "linux", "arch": "amd64", "accel": "vulkan", "name": "llama-b12999-bin-ubuntu-vulkan-x64.tar.gz", "size": 36515278, "sha256": "a533d090279df694768ec89a013afb580c84eb7a9a1e1f191988da86f43ad62f" },
+    { "os": "linux", "arch": "amd64", "accel": "cpu", "name": "llama-b12999-bin-ubuntu-x64.tar.gz", "size": 23776081, "sha256": "16a3ec3b6a6ebde4360a359456e5fe138f0ec92b5cc9b0d6e930092404a6e6a4" },
+    { "os": "linux", "arch": "arm64", "accel": "vulkan", "name": "llama-b12999-bin-ubuntu-vulkan-arm64.tar.gz", "size": 29307771, "sha256": "effcabe5a910d8a68069d2d7349efdb385139f91ce3a9147691f40a694fd40b3" },
+    { "os": "linux", "arch": "arm64", "accel": "cpu", "name": "llama-b12999-bin-ubuntu-arm64.tar.gz", "size": 19319202, "sha256": "a50c8b3c7da42d8a8dd0a5dfe50fe0cd6cb0afc198331198b75e0ecc7d1fcd3a" },
+    { "os": "darwin", "arch": "arm64", "accel": "metal", "name": "llama-b12999-bin-macos-arm64.tar.gz", "size": 17070694, "sha256": "15f79fa2a8f1e88c6f4ab19be99bcf185d43038391e7343afc720bb951c61049" },
+    { "os": "darwin", "arch": "amd64", "accel": "cpu", "name": "llama-b12999-bin-macos-x64.tar.gz", "size": 12786797, "sha256": "55e49237ec441fa3594b1cd4d47da9ee531ab181d29ccafcc36dba4c01fbfb4f" }
+  ],
+  "model": {
+    "name": "gemma-4-e4b",
+    "repo": "unsloth/gemma-4-E4B-it-GGUF",
+    "revision": "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
+    "license": "apache-2.0",
+    "files": [
+      { "name": "gemma-4-E4B-it-Q5_K_M.gguf", "size": 5481798784, "sha256": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36" }
+    ]
+  }
+}

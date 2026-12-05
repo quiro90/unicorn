@@ -183,27 +183,7 @@ pub fn render_compact(r: &Response) -> String {
         s.pop();
         s.push_str(&format!("  STALE: {}\n", r.stale));
     }
-    if r.stale > STALE_WARN_THRESHOLD {
-        s.push_str(&format!(
-            "WARNING: {} files changed since the last index; run `unicorn admin index`\n",
-            r.stale
-        ));
-    }
-    // avisos del motor semántico (p. ej. `SEMANTIC: timeout`) van en la cabecera
-    for warning in r
-        .warnings
-        .iter()
-        .filter(|w| w.starts_with("SEMANTIC:") || w.starts_with("NOTE:"))
-    {
-        s.push_str(warning);
-        s.push('\n');
-    }
-    if let Some(f) = &r.filters {
-        s.push_str(&render_filters(f));
-    }
-    if !r.sources.is_empty() {
-        s.push_str(&render_sources(&r.sources));
-    }
+    push_notices(&mut s, r);
     if !r.coverage.is_empty() {
         s.push_str(&render_coverage(&r.coverage));
     }
@@ -212,23 +192,13 @@ pub fn render_compact(r: &Response) -> String {
         s.push_str(&r.expanded.join(",+"));
         s.push('\n');
     }
-    if !r.suggestions.is_empty() {
-        s.push_str("TRY: ");
-        s.push_str(&r.suggestions.join(", "));
-        s.push('\n');
-    }
+    push_try(&mut s, r);
     for (i, f) in r.fragments.iter().enumerate() {
         s.push_str(&render_fragment(i + 1, f));
     }
     // los avisos (archivos binarios/grandes omitidos) solo viajan en JSON
     if r.omitted_count > 0 {
-        s.push_str("OMITTED: ");
-        s.push_str(&r.omitted.join(", "));
-        let rest = r.omitted_count.saturating_sub(r.omitted.len());
-        if rest > 0 {
-            s.push_str(&format!(" (+{rest})"));
-        }
-        s.push('\n');
+        push_omitted(&mut s, r);
     }
     s
 }
@@ -256,12 +226,35 @@ fn render_lean(r: &Response) -> String {
         Status::Empty => s.push_str("EMPTY: nothing matched this search\n"),
         _ => {}
     }
+    push_notices(&mut s, r);
+    // solo si algún término quedó sin ver: es lo que obliga a decidir algo
+    if r.coverage.iter().any(|c| c.visible == 0) {
+        s.push_str(&render_coverage(&r.coverage));
+    }
+    push_try(&mut s, r);
+    for (i, f) in r.fragments.iter().enumerate() {
+        s.push_str(&render_fragment(i + 1, f));
+    }
+    if r.omitted_count > 0 && r.list_omitted {
+        push_omitted(&mut s, r);
+    } else if r.omitted_count > 0 {
+        s.push_str(&format!(
+            "MORE: {} → repeat the same search for the next ones, or `unicorn read` a ref\n",
+            r.omitted_count
+        ));
+    }
+    s
+}
+
+/// Avisos de la cabecera: índice viejo, motor semántico y notas, filtros y fuentes.
+fn push_notices(s: &mut String, r: &Response) {
     if r.stale > STALE_WARN_THRESHOLD {
         s.push_str(&format!(
             "WARNING: {} files changed since the last index; run `unicorn admin index`\n",
             r.stale
         ));
     }
+    // avisos del motor semántico (p. ej. `SEMANTIC: timeout`)
     for warning in r
         .warnings
         .iter()
@@ -276,130 +269,29 @@ fn render_lean(r: &Response) -> String {
     if !r.sources.is_empty() {
         s.push_str(&render_sources(&r.sources));
     }
-    // solo si algún término quedó sin ver: es lo que obliga a decidir algo
-    if r.coverage.iter().any(|c| c.visible == 0) {
-        s.push_str(&render_coverage(&r.coverage));
-    }
+}
+
+/// `TRY:` con las sugerencias, si hay.
+fn push_try(s: &mut String, r: &Response) {
     if !r.suggestions.is_empty() {
         s.push_str("TRY: ");
         s.push_str(&r.suggestions.join(", "));
         s.push('\n');
     }
-    for (i, f) in r.fragments.iter().enumerate() {
-        s.push_str(&render_fragment(i + 1, f));
+}
+
+/// `OMITTED:` con los archivos que no entraron y cuántos más.
+fn push_omitted(s: &mut String, r: &Response) {
+    s.push_str("OMITTED: ");
+    s.push_str(&r.omitted.join(", "));
+    let rest = r.omitted_count.saturating_sub(r.omitted.len());
+    if rest > 0 {
+        s.push_str(&format!(" (+{rest})"));
     }
-    if r.omitted_count > 0 && r.list_omitted {
-        s.push_str("OMITTED: ");
-        s.push_str(&r.omitted.join(", "));
-        let rest = r.omitted_count.saturating_sub(r.omitted.len());
-        if rest > 0 {
-            s.push_str(&format!(" (+{rest})"));
-        }
-        s.push('\n');
-    } else if r.omitted_count > 0 {
-        s.push_str(&format!(
-            "MORE: {} → repeat the same search for the next ones, or `unicorn read` a ref\n",
-            r.omitted_count
-        ));
-    }
-    s
+    s.push('\n');
 }
 
 /// Formato `json` (una línea).
 pub fn render_json(r: &Response) -> String {
     serde_json::to_string(r).expect("Response es serializable")
-}
-
-/// `NAMES: 3/12 · walked 9571 · 412 ms` y una línea por archivo o directorio. `max_chars` corta
-/// la lista (con `MORE`) para respetar el presupuesto de `unicorn files`.
-pub fn render_names(n: &crate::files::Names, max_chars: usize) -> String {
-    let mut s = format!(
-        "NAMES: {}/{} · walked {} · {} ms{}\n",
-        n.items.len(),
-        n.found,
-        n.walked,
-        n.ms,
-        if n.partial {
-            " · partial (--timeout)"
-        } else {
-            ""
-        }
-    );
-    let mut shown = 0;
-    for h in &n.items {
-        let line = if h.kind == "dir" {
-            format!("- {} · {} files · dir\n", h.path, h.files.unwrap_or(0))
-        } else {
-            format!(
-                "- {} · {} · {} · {}\n",
-                h.path,
-                crate::files::human_size(h.size),
-                crate::files::ymd(h.mtime),
-                h.kind
-            )
-        };
-        if s.chars().count() + line.chars().count() > max_chars {
-            break;
-        }
-        s.push_str(&line);
-        shown += 1;
-    }
-    let rest = n.found - shown;
-    if rest > 0 {
-        s.push_str(&format!(
-            "MORE: {rest} more · narrow with --include/--exclude or raise --limit\n"
-        ));
-    }
-    s
-}
-
-/// Versión del formato de `NamesResponse` (JSON).
-pub const NAMES_SCHEMA: u32 = 5;
-
-/// Salida de `unicorn files`.
-#[derive(serde::Serialize)]
-pub struct NamesResponse<'a> {
-    pub schema_version: u32,
-    pub query: &'a str,
-    pub status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filters: Option<&'a Filters>,
-    pub names: &'a crate::files::Names,
-}
-
-impl<'a> NamesResponse<'a> {
-    pub fn new(names: &'a crate::files::Names, filters: Option<&'a Filters>) -> Self {
-        let status = if names.partial {
-            "partial"
-        } else if names.found == 0 {
-            "empty"
-        } else {
-            "ok"
-        };
-        Self {
-            schema_version: NAMES_SCHEMA,
-            query: "",
-            status,
-            filters,
-            names,
-        }
-    }
-
-    pub fn compact(&self, max_chars: usize) -> String {
-        let mut s = format!(
-            "FILES: {}\nSTATUS: {}\n",
-            self.names.patterns.join(","),
-            self.status
-        );
-        if let Some(f) = self.filters {
-            s.push_str(&render_filters(f));
-        }
-        let used = s.chars().count();
-        s.push_str(&render_names(self.names, max_chars.saturating_sub(used)));
-        s
-    }
-
-    pub fn json(&self) -> String {
-        serde_json::to_string(self).expect("NamesResponse es serializable")
-    }
 }

@@ -70,6 +70,15 @@ func loadCatalog() ([]model, error) {
 	return catalog, nil
 }
 
+// bytes es lo que pesa el modelo según el catálogo.
+func (m model) bytes() int64 {
+	var total int64
+	for _, file := range m.Files {
+		total += file.Size
+	}
+	return total
+}
+
 func (m model) dir(home string) string { return filepath.Join(home, "models", m.Name) }
 
 func (m model) baseURL(host string) string {
@@ -161,24 +170,25 @@ func (d modelDownloader) fetchModel(m model, home string, ui UI) error {
 			ui.Info(fmt.Sprintf(text("%s/%s ya está descargado y verificado.", "%s/%s is already downloaded and verified."), m.Name, file.Name))
 			continue
 		}
-		if err := d.download(m, file, target, ui); err != nil {
+		url := m.baseURL(d.host) + file.remoteName()
+		if err := fetchVerified(d.client, url, target, file, m.Name+"/"+file.Name, ui); err != nil {
 			return err
 		}
 	}
 	return writeManifest(m, d.host, dir)
 }
 
-// download escribe a <destino>.part calculando el sha256 en streaming y solo
-// renombra al nombre final si coincide; si no, borra el .part.
-func (d modelDownloader) download(m model, file modelFile, target string, ui UI) (err error) {
-	url := m.baseURL(d.host) + file.remoteName()
-	response, err := d.client.Get(url)
+// fetchVerified descarga url a <destino>.part calculando el sha256 en streaming y solo
+// renombra al nombre final si coincide con file; si no, borra el .part.
+func fetchVerified(client *http.Client, url, target string, file modelFile, label string, ui UI) (err error) {
+	text := ui.Lang().text
+	response, err := client.Get(url)
 	if err != nil {
-		return fmt.Errorf("no se pudo descargar %s: %w", url, err)
+		return fmt.Errorf(text("no se pudo descargar %s: %w", "could not download %s: %w"), url, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("no se pudo descargar %s: %s", url, response.Status)
+		return fmt.Errorf(text("no se pudo descargar %s: %s", "could not download %s: %s"), url, response.Status)
 	}
 
 	part := target + ".part"
@@ -194,13 +204,12 @@ func (d modelDownloader) download(m model, file modelFile, target string, ui UI)
 	}()
 
 	hash := sha256.New()
-	label := m.Name + "/" + file.Name
 	body := &progressReader{reader: response.Body, ui: ui, label: label, total: file.Size}
 	if _, err = io.Copy(io.MultiWriter(out, hash), body); err != nil {
-		return fmt.Errorf("descarga interrumpida de %s: %w", url, err)
+		return fmt.Errorf(text("descarga interrumpida de %s: %w", "download of %s interrupted: %w"), url, err)
 	}
 	if got := hex.EncodeToString(hash.Sum(nil)); got != file.SHA256 {
-		return fmt.Errorf("sha256 incorrecto en %s: esperado %s, recibido %s", label, file.SHA256, got)
+		return fmt.Errorf(text("sha256 incorrecto en %s: esperado %s, recibido %s", "wrong sha256 in %s: expected %s, got %s"), label, file.SHA256, got)
 	}
 	if err = out.Close(); err != nil {
 		return err

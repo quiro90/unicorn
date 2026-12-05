@@ -99,11 +99,6 @@ impl Fields {
     }
 
     /// El término aparece en el contenido del fragmento (la ruta no cuenta).
-    /// Tokens de contenido (nombre, firma, doc y cuerpo; sin la ruta).
-    pub fn content_slices(&self) -> [&[String]; CONTENT_FIELDS] {
-        [&self.name, &self.signature, &self.doc, &self.body]
-    }
-
     pub fn has_content(&self, term: &str) -> bool {
         self.slices()[..CONTENT_FIELDS]
             .iter()

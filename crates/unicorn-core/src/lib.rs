@@ -9,7 +9,6 @@ pub mod distill;
 pub mod engine;
 pub mod eval;
 pub mod expand;
-pub mod files;
 pub mod fuse;
 pub mod index;
 pub mod memory;

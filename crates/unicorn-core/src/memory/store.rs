@@ -79,7 +79,7 @@ impl Store {
             std::fs::create_dir_all(dir)?;
         }
         if version_of(path)?.is_some_and(|v| v != SCHEMA_VERSION) {
-            remove_db(path);
+            let _ = crate::index::remove_db(path);
         }
         let mut conn = Connection::open(path)
             .with_context(|| format!("no se pudo abrir {}", path.display()))?;
@@ -144,12 +144,9 @@ fn version_of(path: &Path) -> Result<Option<i64>> {
 }
 
 /// Borra la base y sus archivos de WAL.
-pub fn remove_db(path: &Path) {
-    let _ = std::fs::remove_file(path);
-    for ext in ["db-wal", "db-shm"] {
-        let _ = std::fs::remove_file(path.with_extension(ext));
-    }
-}
+/// Más archivos que esto juntos (un turno, un período) no relaciona nada: es un barrido del
+/// repo, no un tema.
+pub(super) const MAX_FILES_TOGETHER: usize = 20;
 
 // ---- proyectos y archivos ----
 
@@ -494,7 +491,12 @@ pub fn neighbors(c: &Connection, root: &str, path: &str, limit: usize) -> Result
     let Some(id) = file_id(c, project, path, false)? else {
         return Ok(vec![]);
     };
-    let mut stmt = c.prepare(&format!(
+    neighbors_of(c, id, limit)
+}
+
+/// Como [`neighbors`], con el id del archivo ya resuelto.
+fn neighbors_of(c: &Connection, id: i64, limit: usize) -> Result<Vec<Related>> {
+    let mut stmt = c.prepare_cached(&format!(
         "SELECT f.path, {SCORE}, p.seen, p.git, p.used, p.last_use FROM pairs AS p
          JOIN files AS f ON f.id = CASE WHEN p.a = ?1 THEN p.b ELSE p.a END
          WHERE p.a = ?1 OR p.b = ?1
@@ -611,19 +613,19 @@ pub fn list(
         |r| r.get(0),
     )?;
     let mut stmt = c.prepare(&format!(
-        "SELECT f.path FROM files AS f WHERE f.project = ?1 AND f.path LIKE ?2
+        "SELECT f.id, f.path FROM files AS f WHERE f.project = ?1 AND f.path LIKE ?2
          ORDER BY (SELECT coalesce(sum({SCORE}), 0) FROM pairs AS p WHERE p.a = f.id OR p.b = f.id)
          DESC, f.path LIMIT ?3 OFFSET ?4"
     ))?;
-    let paths: Vec<String> = stmt
+    let rows: Vec<(i64, String)> = stmt
         .query_map(params![project, like, limit as i64, offset as i64], |r| {
-            r.get(0)
+            Ok((r.get(0)?, r.get(1)?))
         })?
         .filter_map(std::result::Result::ok)
         .collect();
-    let mut files = Vec::with_capacity(paths.len());
-    for path in paths {
-        let relations = neighbors(c, root, &path, LIST_RELATIONS)?;
+    let mut files = Vec::with_capacity(rows.len());
+    for (id, path) in rows {
+        let relations = neighbors_of(c, id, LIST_RELATIONS)?;
         files.push(FileEntry { path, relations });
     }
     Ok(Listing { total, files })

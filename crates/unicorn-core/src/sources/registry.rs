@@ -107,41 +107,28 @@ impl Registry {
         }
         let mut statuses = vec![];
         let mut lists = vec![];
-        let mut warnings = vec![];
         for (source, outcome) in selected.iter().zip(run(&selected, q)) {
-            let settled = self.settle(source.as_ref(), outcome);
-            statuses.push(settled.status);
-            lists.extend(settled.lists);
-            warnings.extend(settled.warnings);
+            let (status, found) = settle(source.as_ref(), outcome);
+            statuses.push(status);
+            lists.extend(found);
         }
         let mut merged = merge(lists);
         merged.sources = statuses;
-        merged.warnings.extend(warnings);
         Ok(merged)
-    }
-
-    /// Cierra la consulta de una fuente: su estado y su lista para la fusión.
-    fn settle(&self, source: &dyn Source, outcome: Result<Retrieved, String>) -> Settled {
-        let name = source.name();
-        let warnings = vec![];
-        let status = match &outcome {
-            Ok(found) => SourceStatus::found(name, found.ranked.len()),
-            Err(reason) => SourceStatus::failed(name, reason),
-        };
-        let lists: Vec<Retrieved> = outcome.into_iter().collect();
-        Settled {
-            status,
-            lists,
-            warnings,
-        }
     }
 }
 
-/// Lo que aporta una fuente a la fusión.
-struct Settled {
-    status: SourceStatus,
-    lists: Vec<Retrieved>,
-    warnings: Vec<String>,
+/// Cierra la consulta de una fuente: su estado y su lista para la fusión.
+fn settle(
+    source: &dyn Source,
+    outcome: Result<Retrieved, String>,
+) -> (SourceStatus, Option<Retrieved>) {
+    let name = source.name();
+    let status = match &outcome {
+        Ok(found) => SourceStatus::found(name, found.ranked.len()),
+        Err(reason) => SourceStatus::failed(name, reason),
+    };
+    (status, outcome.ok())
 }
 
 /// Consulta todas las fuentes a la vez; cada una responde dentro de su timeout o falla.

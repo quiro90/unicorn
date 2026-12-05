@@ -4,7 +4,6 @@
 //! bueno o tras [`RESET_AFTER`] sin llamadas. Nunca bloquean: solo agregan `STOP:` al pie.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -48,12 +47,6 @@ impl Tally {
     }
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 fn state_file() -> PathBuf {
     crate::index::temp_state_dir().join(FILE)
 }
@@ -63,7 +56,14 @@ fn state_file() -> PathBuf {
 pub fn record(cwd: &Path, status: Status, limits: &Strikes) -> Tally {
     let root = crate::stats::project_root(cwd);
     let words = crate::stats::current_fingerprint();
-    record_in(&state_file(), &root, &words, status, limits, now())
+    record_in(
+        &state_file(),
+        &root,
+        &words,
+        status,
+        limits,
+        crate::walk::unix_now(),
+    )
 }
 
 fn record_in(
