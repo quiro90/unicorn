@@ -16,7 +16,7 @@ Unicorn works with any agent model and runs no LLM of its own: it ranks, removes
 - **Agent integration:** every client (14 in total) gets a short skill, and those that allow it also get a **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… go through Unicorn on their own, the agent's own web search (WebSearch, WebFetch) is sent to `unicorn web`, and each session starts with the short usage guide.
 - **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, and `.env*` files, keys and certificates never appear in results.
 
-> **Experimental (v0.4.3).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.5.1).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## Install
 
