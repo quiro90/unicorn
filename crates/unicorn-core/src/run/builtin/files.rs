@@ -10,8 +10,9 @@ use super::super::args::{self, Arg};
 use super::super::found::{Found, Output, tidy_path};
 use super::super::glob;
 use super::super::tool::Tool;
-use super::{engine, ignored, parse_num, split_ps_list};
+use super::{Scope, engine, ignored, parse_num, split_ps_list};
 use crate::config::Run;
+use crate::content::{self, Target, archive};
 
 /// Una condición de `find`.
 #[derive(Debug)]
@@ -240,8 +241,137 @@ fn ls_spec(parsed: &[Arg], notes: &mut Vec<String>) -> Listing {
     l
 }
 
+/// Una entrada del recorrido: real o dentro de un comprimido.
+struct Visit {
+    path: PathBuf,
+    depth: usize,
+    is_dir: bool,
+}
+
+/// El recorrido del disco; cada comprimido suma sus entradas justo después de él.
+fn disk_visits(root: &Path, l: &Listing) -> Box<dyn Iterator<Item = Visit>> {
+    let mut walk = WalkBuilder::new(root);
+    walk.standard_filters(false)
+        .hidden(!l.hidden)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .max_depth(l.max_depth);
+    walk.filter_entry(|e| e.file_name() != ".git" && e.file_name() != ".unicorn");
+    Box::new(walk.build().flatten().flat_map(|e| {
+        let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+        let size = e.metadata().map_or(0, |m| m.len());
+        let mut out = vec![Visit {
+            path: e.path().to_path_buf(),
+            depth: e.depth(),
+            is_dir,
+        }];
+        if !is_dir && archive::expands(&e.path().to_string_lossy(), size, e.depth() == 0) {
+            out.extend(archive_visits(e.path(), "", e.path(), e.depth()));
+        }
+        out
+    }))
+}
+
+/// Las visitas de `candidates` bajo `root`, sin recorrer el disco: cada archivo con sus carpetas
+/// (así `-prune` y la profundidad funcionan igual) y, si es un comprimido, sus entradas.
+fn candidate_visits(root: &Path, candidates: &[PathBuf]) -> Vec<Visit> {
+    let mut visits: std::collections::BTreeMap<PathBuf, Visit> = Default::default();
+    for c in candidates {
+        let Ok(rel) = c.strip_prefix(root) else {
+            continue;
+        };
+        let parts: Vec<_> = rel.components().collect();
+        let mut dir = root.to_path_buf();
+        for (depth, part) in parts.iter().enumerate().take(parts.len().saturating_sub(1)) {
+            dir.push(part);
+            visits.entry(dir.clone()).or_insert(Visit {
+                path: dir.clone(),
+                depth: depth + 1,
+                is_dir: true,
+            });
+        }
+        let depth = parts.len();
+        visits.insert(
+            c.clone(),
+            Visit {
+                path: c.clone(),
+                depth,
+                is_dir: false,
+            },
+        );
+        let size = std::fs::metadata(c).map_or(0, |m| m.len());
+        if archive::expands(&c.to_string_lossy(), size, depth == 0) {
+            for v in archive_visits(c, "", c, depth) {
+                visits.insert(v.path.clone(), v);
+            }
+        }
+    }
+    visits.into_values().collect()
+}
+
+/// Carpetas y archivos de `archive` bajo `prefix`, con la profundidad que tendrían colgando de
+/// `base` (que está a `depth`).
+fn archive_visits(archive: &Path, prefix: &str, base: &Path, depth: usize) -> Vec<Visit> {
+    let Ok(listing) = archive::list(archive) else {
+        return vec![];
+    };
+    archive::tree(&listing, prefix)
+        .into_iter()
+        .map(|(rel, is_dir)| Visit {
+            depth: depth + 1 + rel.matches('/').count(),
+            path: base.join(rel),
+            is_dir,
+        })
+        .collect()
+}
+
 /// `find`, `ls` o `Get-ChildItem` con el motor interno.
 pub fn files(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run) -> Result<Output> {
+    files_in(tool, parsed, cwd, run, None)
+}
+
+/// El mismo listado, solo con lo que hay dentro de los comprimidos de `opaque` (los documentos
+/// y comprimidos del alcance, ya juntados): se suma a la salida de la herramienta real, que
+/// lista lo demás. `None` si no hay nada o la herramienta no tiene motor interno.
+pub fn files_opaque(
+    tool: Tool,
+    parsed: &[Arg],
+    cwd: &Path,
+    run: &Run,
+    opaque: &[PathBuf],
+) -> Option<Output> {
+    if !matches!(tool, Tool::Find | Tool::Ls | Tool::GetChildItem) {
+        return None;
+    }
+    let out = files_in(tool, parsed, cwd, run, Some(opaque)).ok()?;
+    (!out.found.is_empty()).then_some(out)
+}
+
+/// Qué recorre un listado (raíces `.` si no nombra ninguna); `None` sin motor interno. Los
+/// listados no respetan `.gitignore`, como `find` y `ls`.
+pub fn files_scope(tool: Tool, parsed: &[Arg]) -> Option<Scope> {
+    let l = match tool {
+        Tool::Find => find_spec(parsed, &mut vec![]),
+        Tool::GetChildItem => gci_spec(parsed, &mut vec![]).ok()?,
+        Tool::Ls => ls_spec(parsed, &mut vec![]),
+        _ => return None,
+    };
+    Some(Scope {
+        roots: l.roots,
+        hidden: l.hidden,
+        ignore: false,
+        max_depth: l.max_depth,
+    })
+}
+
+/// El listado del alcance o, con `candidates`, solo lo que hay dentro de esos comprimidos.
+fn files_in(
+    tool: Tool,
+    parsed: &[Arg],
+    cwd: &Path,
+    run: &Run,
+    candidates: Option<&[PathBuf]>,
+) -> Result<Output> {
+    let keep = |p: &Path| candidates.is_none() || archive::split(&p.to_string_lossy()).is_some();
     let mut notes = vec![];
     let l = match tool {
         Tool::Find => find_spec(parsed, &mut notes),
@@ -254,38 +384,47 @@ pub fn files(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run) -> Result<Output
     let mut cut = false;
     'roots: for root in &l.roots {
         let root_path = cwd.join(root);
-        if !root_path.exists() {
-            notes.push(format!(
-                "{}: {root}: No such file or directory",
-                tool.name()
-            ));
-            continue;
-        }
-        let mut walk = WalkBuilder::new(&root_path);
-        walk.standard_filters(false)
-            .hidden(!l.hidden)
-            .sort_by_file_path(|a, b| a.cmp(b))
-            .max_depth(l.max_depth);
-        walk.filter_entry(|e| e.file_name() != ".git" && e.file_name() != ".unicorn");
+        let visits: Box<dyn Iterator<Item = Visit>> = match content::resolve(&root_path) {
+            Target::Missing => {
+                notes.push(format!(
+                    "{}: {root}: No such file or directory",
+                    tool.name()
+                ));
+                continue;
+            }
+            // dentro de un comprimido: sus entradas, como una carpeta
+            Target::Entry { archive, name } => {
+                Box::new(archive_visits(&archive, &name, &root_path, 0).into_iter())
+            }
+            Target::Disk(_) => match candidates {
+                Some(c) => Box::new(candidate_visits(&root_path, c).into_iter()),
+                None => disk_visits(&root_path, &l),
+            },
+        };
         let mut pruned: Vec<PathBuf> = vec![];
-        for e in walk.build().flatten() {
+        for v in visits {
             if Instant::now() >= deadline || out_paths.len() >= run.max_lines {
                 cut = true;
                 break 'roots;
             }
-            if e.depth() < l.min_depth || pruned.iter().any(|p| e.path().starts_with(p)) {
+            let too_deep = l.max_depth.is_some_and(|m| v.depth > m);
+            if too_deep || v.depth < l.min_depth || pruned.iter().any(|p| v.path.starts_with(p)) {
                 continue;
             }
-            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-            let rel = e.path().strip_prefix(&root_path).unwrap_or(e.path());
+            let is_dir = v.is_dir;
+            let rel = v.path.strip_prefix(&root_path).unwrap_or(&v.path);
             let rel = rel.to_string_lossy().replace('\\', "/");
             let shown = match tool {
                 Tool::Find if rel.is_empty() => root.clone(),
                 Tool::Find => format!("{}/{rel}", root.trim_end_matches('/')),
                 _ if l.names_only => rel.clone(),
-                _ => tidy_path(&e.path().to_string_lossy(), cwd),
+                _ => tidy_path(&v.path.to_string_lossy(), cwd),
             };
-            let name = e.file_name().to_string_lossy();
+            let name = v
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
             let ok = l
                 .groups
                 .iter()
@@ -295,10 +434,10 @@ pub fn files(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run) -> Result<Output
                     && g.iter().all(|p| p.holds(&name, &shown, is_dir))
             });
             if prunes {
-                pruned.push(e.path().to_path_buf());
+                pruned.push(v.path.clone());
                 continue;
             }
-            if ok {
+            if ok && keep(&v.path) {
                 let shown = tidy_path(&shown, cwd);
                 out_paths.push(if is_dir && tool != Tool::Find {
                     format!("{shown}/")

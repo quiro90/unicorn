@@ -7,9 +7,18 @@ mod files;
 mod read;
 mod search;
 
-pub use files::files;
-pub use read::{Slice, apply_slice, read, read_slices, read_text};
-pub use search::{search, single_pattern};
+pub use files::{files, files_opaque, files_scope};
+pub use read::{Slice, apply_slice, converted_note, read, read_slices};
+pub use search::{search, search_opaque, search_scope, single_pattern};
+
+/// Qué recorre un comando: sus raíces y las reglas de ocultos, ignore y profundidad.
+pub struct Scope {
+    pub roots: Vec<String>,
+    pub hidden: bool,
+    /// Respeta `.gitignore` y `.ignore` (como `rg`).
+    pub ignore: bool,
+    pub max_depth: Option<usize>,
+}
 
 /// Nombre del motor en la salida y en los avisos.
 fn engine(tool: Tool) -> String {
@@ -56,10 +65,6 @@ fn basic_to_extended(p: &str) -> String {
         }
     }
     out
-}
-
-fn is_binary(bytes: &[u8]) -> bool {
-    bytes[..bytes.len().min(8192)].contains(&0)
 }
 
 #[cfg(test)]

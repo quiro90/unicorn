@@ -2,6 +2,7 @@
 pub mod chunk;
 pub mod config;
 pub mod container;
+pub mod content;
 pub mod context;
 pub mod corpus;
 pub mod definition;

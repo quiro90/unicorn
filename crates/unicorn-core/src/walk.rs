@@ -1,5 +1,6 @@
 //! Enumeración de archivos: `.gitignore` (sin exigir repo), ocultos fuera,
-//! exclusiones sensibles fijas y filtros `--include`/`--exclude`.
+//! exclusiones sensibles fijas y filtros `--include`/`--exclude`. Un comprimido suma sus
+//! entradas como archivos virtuales (`backup.zip/src/a.rs`).
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,10 +11,8 @@ use anyhow::{Result, bail};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{Match, WalkBuilder, WalkState};
 
+use crate::content::{self, Target, archive};
 use crate::model::{Filters, Query};
-
-/// Tamaño máximo de archivo legible (1 MB).
-pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -27,6 +26,19 @@ pub struct SourceFile {
     pub size: u64,
     /// Última modificación en nanosegundos desde la época Unix (0 si no se conoce).
     pub mtime: i64,
+    /// El archivo está dentro de un comprimido: `abs`, `rel` y `display` llevan la ruta virtual
+    /// (`backup.zip/src/a.rs`) y la fecha es la del comprimido.
+    pub inside: Option<Inside>,
+}
+
+/// Dónde está un archivo que vive dentro de un comprimido.
+#[derive(Debug, Clone)]
+pub struct Inside {
+    pub archive: PathBuf,
+    /// Ruta interna con `/`.
+    pub name: String,
+    /// El comprimido pasa los topes de contenido: se lista, pero no se lee al buscar.
+    pub readable: bool,
 }
 
 /// Nanosegundos desde la época Unix de una fecha de modificación.
@@ -415,6 +427,7 @@ impl Scan<'_> {
             display: display_path(path, self.cwd),
             size,
             mtime,
+            inside: None,
         })
     }
 }
@@ -456,14 +469,111 @@ fn scan_root(root: &Path, hidden: bool, scan: &Scan) -> Vec<SourceFile> {
                     return WalkState::Skip;
                 }
                 if let Some(file) = scan.accept(&entry) {
+                    let named = entry.depth() == 0;
+                    let inner = expand(&file, named, "", scan);
                     // el receptor vive hasta el final del recorrido
                     let _ = tx.send(file);
+                    for f in inner {
+                        let _ = tx.send(f);
+                    }
                 }
                 WalkState::Continue
             })
         });
     drop(tx);
     rx.into_iter().collect()
+}
+
+/// Entradas de `file` si es un comprimido, bajo `prefix` (vacío = todas), con los mismos filtros
+/// que un archivo real. `named`: la IA nombró el comprimido, así que se abre aunque sea grande.
+fn expand(file: &SourceFile, named: bool, prefix: &str, scan: &Scan) -> Vec<SourceFile> {
+    if !archive::expands(&file.rel, file.size, named) {
+        return vec![];
+    }
+    let Ok(listing) = archive::list(&file.abs) else {
+        return vec![];
+    };
+    listing
+        .under(prefix)
+        .filter(|e| !is_sensitive_file(e.name.rsplit('/').next().unwrap_or(&e.name)))
+        .map(|e| SourceFile {
+            abs: file.abs.join(&e.name),
+            rel: format!("{}/{}", file.rel, e.name),
+            display: format!("{}/{}", file.display, e.name),
+            size: e.size,
+            mtime: file.mtime,
+            inside: Some(Inside {
+                archive: file.abs.clone(),
+                name: e.name.clone(),
+                readable: !listing.names_only,
+            }),
+        })
+        .filter(|f| scan.filter.allows(&f.rel, scan.stats))
+        .collect()
+}
+
+/// Una raíz que apunta dentro de un comprimido (`backup.zip/src`): sus entradas.
+fn virtual_root(archive: &Path, prefix: &str, scan: &Scan) -> Vec<SourceFile> {
+    let Ok(meta) = std::fs::metadata(archive) else {
+        return vec![];
+    };
+    let file = SourceFile {
+        abs: archive.to_path_buf(),
+        rel: archive
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        display: display_path(archive, scan.cwd),
+        size: meta.len(),
+        mtime: mtime_nanos(&meta),
+        inside: None,
+    };
+    expand(&file, true, prefix, scan)
+}
+
+/// Los documentos y comprimidos bajo `roots` (con esas reglas de ocultos, ignore y
+/// profundidad), en orden de ruta. Un recorrido en paralelo que solo mira nombres: el motor
+/// interno trabaja después sobre esta lista sin volver a recorrer el árbol.
+pub fn opaque_files(
+    roots: &[PathBuf],
+    hidden: bool,
+    ignore: bool,
+    max_depth: Option<usize>,
+) -> Vec<PathBuf> {
+    let Some((first, rest)) = roots.split_first() else {
+        return vec![];
+    };
+    let mut builder = WalkBuilder::new(first);
+    for r in rest {
+        builder.add(r);
+    }
+    builder
+        .hidden(!hidden)
+        .git_ignore(ignore)
+        .git_exclude(ignore)
+        .git_global(ignore)
+        .ignore(ignore)
+        .parents(ignore)
+        .require_git(false)
+        .max_depth(max_depth)
+        .filter_entry(|e| !is_excluded_entry(e));
+    let (tx, rx) = mpsc::channel();
+    builder.build_parallel().run(|| {
+        let tx = tx.clone();
+        Box::new(move |entry| {
+            if let Ok(entry) = entry
+                && entry.file_type().is_some_and(|t| t.is_file())
+                && content::is_opaque_file(&entry.path().to_string_lossy())
+            {
+                let _ = tx.send(entry.into_path());
+            }
+            WalkState::Continue
+        })
+    });
+    drop(tx);
+    let mut files: Vec<PathBuf> = rx.into_iter().collect();
+    files.sort();
+    files
 }
 
 pub fn walk(q: &Query) -> Result<Vec<SourceFile>> {
@@ -506,9 +616,11 @@ pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
     // patrón normalizado con que se aplicó cada uno (de la primera raíz que lo contiene)
     let mut applied: Vec<Option<String>> = vec![None; n];
     for root in &q.paths {
-        if !root.exists() {
-            bail!("la ruta no existe: {}", root.display());
-        }
+        let inner = match content::resolve(root) {
+            Target::Disk(_) => None,
+            Target::Entry { archive, name } => Some((archive, name)),
+            Target::Missing => bail!("la ruta no existe: {}", root.display()),
+        };
         if path_has_excluded_dir(root) {
             continue;
         }
@@ -527,7 +639,10 @@ pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
             cwd: cwd.as_deref(),
             deadline,
         };
-        let mut found = scan_root(root, q.hidden, &scan);
+        let mut found = match &inner {
+            Some((archive, name)) => virtual_root(archive, name, &scan),
+            None => scan_root(root, q.hidden, &scan),
+        };
         // con varias raíces gana la primera: se decide en orden de ruta, no de hilo
         found.sort_by(|a, b| a.display.cmp(&b.display));
         files.extend(
@@ -584,6 +699,38 @@ pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_files_follow_the_tool_rules() {
+        let root = crate::test_util::TempPath::new("walk-any-opaque");
+        fs_write(&root.join("src/a.rs"), "fn a() {}");
+        let roots = [root.to_path_buf()];
+        assert!(opaque_files(&roots, false, true, None).is_empty());
+        // un docx en una carpeta ignorada: rg no lo ve, find sí
+        fs_write(
+            &root.join(".gitignore"),
+            "out/
+",
+        );
+        fs_write(&root.join("out/informe.docx"), "x");
+        assert!(opaque_files(&roots, false, true, None).is_empty());
+        assert_eq!(
+            opaque_files(&roots, false, false, None),
+            [root.join("out").join("informe.docx")]
+        );
+        // profundidad: `ls` (1) no baja a `out/`
+        assert!(opaque_files(&roots, false, false, Some(1)).is_empty());
+        fs_write(&root.join("backup.tgz"), "x");
+        assert_eq!(
+            opaque_files(&roots, false, true, Some(1)),
+            [root.join("backup.tgz")]
+        );
+    }
+
+    fn fs_write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
 
     #[test]
     fn sensitive_names() {

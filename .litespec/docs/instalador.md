@@ -136,5 +136,5 @@
 - `unicorn.exe` bloqueado por un cliente abierto; instalar encima con el daemon vivo en Windows.
 - Los hooks en cada cliente real.
 - La pantalla Avanzado en la ventana real (guardar, restablecer, error de rango), el aviso de la memoria de sesiones con la ventana usable, el cierre bloqueado (botón, Alt+F4 y barra de tareas), la página Instalados (usar, bajar y borrar un `llama-server`, borrar Gemma), la franja de estado de Sesiones y la tarjeta Uso del Resumen: se revisa con el próximo release.
-- La memoria de sesiones de punta a punta desde la ventana (descarga real, calibración y tarea programada), y la tarea en Linux y macOS.
+- La memoria de sesiones desde la ventana en Linux y macOS (en Windows, descarga, calibración y tarea programada probadas al reinstalar el 2026-12-05).
 - CUDA y MLX (`mlx-lm`) están descartados por ahora: Vulkan cubre NVIDIA, AMD e Intel, CUDA pesa 230–600 MB más y macOS usa Metal.

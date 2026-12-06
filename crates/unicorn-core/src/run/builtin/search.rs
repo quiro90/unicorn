@@ -12,11 +12,9 @@ use super::super::args::{self, Arg};
 use super::super::found::{Found, Hit, Output, tidy_path};
 use super::super::glob;
 use super::super::tool::Tool;
-use super::{basic_to_extended, engine, ignored, is_binary, parse_num, split_ps_list};
+use super::{Scope, basic_to_extended, engine, ignored, parse_num, split_ps_list};
 use crate::config::Run;
-
-/// Archivos más grandes que esto no se leen al buscar.
-const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
+use crate::content::{self, Target, archive};
 
 #[derive(Debug, Default)]
 struct Search {
@@ -224,30 +222,11 @@ fn search_files(
     notes: &mut Vec<String>,
 ) -> Result<Vec<PathBuf>> {
     let mut files = BTreeSet::new();
-    let include: Vec<Regex> = s
-        .include
-        .iter()
-        .filter_map(|g| glob::to_regex(g, false, tool == Tool::SelectString))
-        .collect();
-    let exclude: Vec<Regex> = s
-        .exclude
-        .iter()
-        .filter_map(|g| glob::to_regex(g, false, tool == Tool::SelectString))
-        .collect();
-    let exclude_dir: Vec<Regex> = s
-        .exclude_dir
-        .iter()
-        .filter_map(|g| glob::to_regex(g, false, false))
-        .collect();
-    let name_ok = |p: &Path| {
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default();
-        (include.is_empty() || include.iter().any(|r| r.is_match(&name)))
-            && !exclude.iter().any(|r| r.is_match(&name))
-    };
+    let exclude_dir = exclude_dirs(s);
+    let name_ok = name_filter(s, tool);
     let ignore_files = s.gitignore && !s.no_ignore;
+    let entry_ok = entry_filter(s, cwd, &name_ok)?;
+    let mut named: Vec<PathBuf> = vec![];
     for raw in &s.paths {
         // Select-String: `src\*.rs` = comodín en una carpeta, sin recorrer subcarpetas
         if glob::is_glob(raw) {
@@ -266,7 +245,12 @@ fn search_files(
             continue;
         }
         let root = cwd.join(raw);
+        if let Target::Entry { archive, name } = content::resolve(&root) {
+            files.extend(archive_files(&archive, &name, &entry_ok));
+            continue;
+        }
         if root.is_file() {
+            named.push(root.clone());
             files.insert(root);
             continue;
         }
@@ -323,7 +307,124 @@ fn search_files(
             }
         }
     }
+    add_archive_entries(&mut files, &named, &entry_ok);
     Ok(files.into_iter().collect())
+}
+
+/// Los archivos a buscar cuando ya se sabe cuáles son (los documentos y comprimidos que juntó
+/// un recorrido rápido): los mismos filtros de nombre, `-g`, `-t` y `--exclude-dir`, sin volver
+/// a recorrer el árbol.
+fn candidate_files(
+    s: &Search,
+    cwd: &Path,
+    tool: Tool,
+    candidates: &[PathBuf],
+) -> Result<Vec<PathBuf>> {
+    let name_ok = name_filter(s, tool);
+    let entry_ok = entry_filter(s, cwd, &name_ok)?;
+    let exclude_dir = exclude_dirs(s);
+    let in_excluded_dir = |p: &Path| {
+        let rel = p.strip_prefix(cwd).unwrap_or(p);
+        rel.parent().is_some_and(|dir| {
+            dir.components().any(|c| {
+                let name = c.as_os_str().to_string_lossy();
+                exclude_dir.iter().any(|r| r.is_match(&name))
+            })
+        })
+    };
+    let mut files: BTreeSet<PathBuf> = candidates
+        .iter()
+        .filter(|p| entry_ok(p) && !in_excluded_dir(p))
+        .cloned()
+        .collect();
+    add_archive_entries(&mut files, &[], &entry_ok);
+    Ok(files.into_iter().collect())
+}
+
+/// Los comprimidos de `files` suman sus entradas, como una carpeta más; los de `named` (la IA los
+/// nombró) se abren aunque sean grandes.
+fn add_archive_entries(
+    files: &mut BTreeSet<PathBuf>,
+    named: &[PathBuf],
+    entry_ok: &dyn Fn(&Path) -> bool,
+) {
+    let archives: Vec<PathBuf> = files
+        .iter()
+        .filter(|f| {
+            let size = std::fs::metadata(f).map_or(0, |m| m.len());
+            archive::expands(&f.to_string_lossy(), size, named.contains(f))
+        })
+        .cloned()
+        .collect();
+    for a in archives {
+        files.extend(archive_files(&a, "", entry_ok));
+    }
+}
+
+/// `--include`/`--exclude` (grep) e `-Include`/`-Exclude` (Select-String) sobre el nombre.
+fn name_filter(s: &Search, tool: Tool) -> impl Fn(&Path) -> bool + use<> {
+    let globs = |list: &[String]| -> Vec<Regex> {
+        list.iter()
+            .filter_map(|g| glob::to_regex(g, false, tool == Tool::SelectString))
+            .collect()
+    };
+    let (include, exclude) = (globs(&s.include), globs(&s.exclude));
+    move |p: &Path| {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        (include.is_empty() || include.iter().any(|r| r.is_match(&name)))
+            && !exclude.iter().any(|r| r.is_match(&name))
+    }
+}
+
+/// `--exclude-dir` de grep.
+fn exclude_dirs(s: &Search) -> Vec<Regex> {
+    s.exclude_dir
+        .iter()
+        .filter_map(|g| glob::to_regex(g, false, false))
+        .collect()
+}
+
+/// Filtro de una entrada de un comprimido: el de nombre más `-g` y `-t`, como un archivo real.
+fn entry_filter<'a>(
+    s: &Search,
+    cwd: &Path,
+    name_ok: &'a dyn Fn(&Path) -> bool,
+) -> Result<impl Fn(&Path) -> bool + 'a> {
+    let mut ob = OverrideBuilder::new(cwd);
+    for g in &s.globs {
+        ob.add(g)?;
+    }
+    let globs = ob.build()?;
+    let mut tb = ignore::types::TypesBuilder::new();
+    tb.add_defaults();
+    for t in &s.types {
+        tb.select(t);
+    }
+    for t in &s.types_not {
+        tb.negate(t);
+    }
+    let types = tb.build()?;
+    Ok(move |p: &Path| {
+        name_ok(p) && !globs.matched(p, false).is_ignore() && !types.matched(p, false).is_ignore()
+    })
+}
+
+/// Entradas legibles de `archive` bajo `prefix` que pasan `keep`, como rutas virtuales.
+fn archive_files(archive: &Path, prefix: &str, keep: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Ok(listing) = archive::list(archive) else {
+        return vec![];
+    };
+    if listing.names_only {
+        return vec![];
+    }
+    listing
+        .under(prefix)
+        .map(|e| archive.join(&e.name))
+        .filter(|p| keep(p))
+        .collect()
 }
 
 fn shown(path: &Path, cwd: &Path) -> String {
@@ -348,10 +449,56 @@ pub fn single_pattern(tool: Tool, parsed: &[Arg]) -> Option<(String, bool)> {
 
 /// `rg`, `grep` o `Select-String` con el motor interno.
 pub fn search(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run) -> Result<Output> {
+    search_in(tool, parsed, cwd, run, None)
+}
+
+/// La misma búsqueda, solo en `opaque` (los documentos y comprimidos del alcance, que la
+/// herramienta real no lee) y lo que hay dentro de los comprimidos: se suma a la salida de la
+/// real. `None` si no encuentra nada o la herramienta no tiene motor interno.
+pub fn search_opaque(
+    tool: Tool,
+    parsed: &[Arg],
+    cwd: &Path,
+    run: &Run,
+    opaque: &[PathBuf],
+) -> Option<Output> {
+    if !matches!(tool, Tool::Rg | Tool::Grep | Tool::SelectString) {
+        return None;
+    }
+    let out = search_in(tool, parsed, cwd, run, Some(opaque)).ok()?;
+    (!out.found.is_empty()).then_some(out)
+}
+
+/// Qué recorre una búsqueda (raíces `.` si no nombra ninguna); `None` sin motor interno.
+pub fn search_scope(tool: Tool, parsed: &[Arg]) -> Option<Scope> {
+    if !matches!(tool, Tool::Rg | Tool::Grep | Tool::SelectString) {
+        return None;
+    }
+    let s = search_spec(tool, parsed, &mut vec![]).ok()?;
+    Some(Scope {
+        hidden: s.hidden,
+        ignore: s.gitignore && !s.no_ignore,
+        // Select-String sobre una carpeta mira solo sus archivos
+        max_depth: (!s.recursive && tool == Tool::SelectString).then_some(1),
+        roots: s.paths,
+    })
+}
+
+/// La búsqueda en los archivos del alcance, o solo en `candidates` si ya se conocen.
+fn search_in(
+    tool: Tool,
+    parsed: &[Arg],
+    cwd: &Path,
+    run: &Run,
+    candidates: Option<&[PathBuf]>,
+) -> Result<Output> {
     let mut notes = vec![];
     let s = search_spec(tool, parsed, &mut notes)?;
     let deadline = Instant::now() + run.timeout;
-    let files = search_files(&s, cwd, tool, &mut notes)?;
+    let files = match candidates {
+        Some(c) => candidate_files(&s, cwd, tool, c)?,
+        None => search_files(&s, cwd, tool, &mut notes)?,
+    };
     if s.list_files {
         let list = files.iter().map(|f| shown(f, cwd)).collect();
         let mut out = Output::new(Found::Files(list), engine(tool));
@@ -368,16 +515,11 @@ pub fn search(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run) -> Result<Outpu
             cut = true;
             break;
         }
-        if std::fs::metadata(f).is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(f) else {
+        // grandes, binarios e ilegibles se saltan, como hace rg
+        let Ok(file) = crate::content::read_text(f) else {
             continue;
         };
-        if is_binary(&bytes) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&bytes);
+        let text = file.text;
         let lines: Vec<&str> = text.lines().collect();
         let matched: Vec<usize> = lines
             .iter()

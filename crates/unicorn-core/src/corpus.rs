@@ -2,49 +2,16 @@
 //! directa) o el índice con el disco para los archivos obsoletos. Ambos
 //! entregan lo mismo (`Loaded`) a un único código de fragmentación y puntuación.
 use std::collections::BTreeSet;
-use std::fs;
 
 use anyhow::Result;
 use rayon::prelude::*;
 
+use crate::content::{self, Loaded};
 use crate::index::{self, FileKind, FileState, Index};
 use crate::model::Filters;
 use crate::model::Query;
 use crate::prefilter::Prefilter;
-use crate::syntax::Structure;
-use crate::walk::{MAX_FILE_BYTES, SourceFile, walk_all};
-
-/// Bytes iniciales que se inspeccionan para detectar archivos binarios.
-const BINARY_PROBE: usize = 8 * 1024;
-
-/// El archivo supera el tamaño máximo legible.
-pub(crate) fn is_large(size: u64) -> bool {
-    size > MAX_FILE_BYTES
-}
-
-/// Hay bytes nulos al principio: no es texto.
-pub(crate) fn is_binary(bytes: &[u8]) -> bool {
-    bytes.iter().take(BINARY_PROBE).any(|&b| b == 0)
-}
-
-/// Texto UTF-8 con pérdida, sin copiar si ya era válido.
-pub(crate) fn decode(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-}
-
-/// Texto de un archivo y su esquema estructural (por calcular o ya guardado).
-pub struct FileText {
-    pub text: String,
-    pub structure: Structure,
-    pub(crate) line_tokens: Option<String>,
-}
-
-/// Lo que se sabe de un archivo al procesarlo.
-pub enum Loaded {
-    Large,
-    Binary,
-    Text(FileText),
-}
+use crate::walk::{SourceFile, walk_all};
 
 /// Trabajo de un archivo dentro de `process`.
 enum Job {
@@ -116,7 +83,10 @@ impl Corpus {
         {
             return Some(text);
         }
-        fs::read(&self.files[i].abs).ok().map(decode)
+        match content::load(&self.files[i])? {
+            Loaded::Text(t) => Some(t.text),
+            Loaded::Large | Loaded::Binary => None,
+        }
     }
 
     /// Archivos nuevos o modificados desde el último índice (0 sin índice).
@@ -157,7 +127,7 @@ impl Corpus {
             .filter_map(|(i, job)| {
                 let file = &files[i];
                 let loaded = match job {
-                    Job::Disk => read_from_disk(file)?,
+                    Job::Disk => content::load(file)?,
                     Job::Ready(loaded) => loaded,
                 };
                 Some(f(file, loaded))
@@ -244,20 +214,4 @@ fn open_index(q: &Query, files: &[SourceFile]) -> Result<Option<Backend>> {
     }
     let states = index.classify(files)?;
     Ok(Some(Backend::Indexed { index, states }))
-}
-
-/// Lee y clasifica un archivo del disco; `None` si no se puede leer.
-fn read_from_disk(f: &SourceFile) -> Option<Loaded> {
-    if is_large(f.size) {
-        return Some(Loaded::Large);
-    }
-    let bytes = fs::read(&f.abs).ok()?;
-    if is_binary(&bytes) {
-        return Some(Loaded::Binary);
-    }
-    Some(Loaded::Text(FileText {
-        text: decode(bytes),
-        structure: Structure::Parse,
-        line_tokens: None,
-    }))
 }

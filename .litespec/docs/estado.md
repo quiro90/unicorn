@@ -34,7 +34,7 @@ Sin `~/.unicorn`, lo de `tmp/` va a la temporal del sistema (`<tmp>/unicorn`).
 
 ## En el proyecto
 
-- `.unicorn/index.db`: índice opcional (`unicorn admin index`; `UNICORN_INDEX_DIR` lo mueve). Junto a él, `semantic.db` y un `.gitignore` con `*` (`index::write_gitignore`), para que git no vea la carpeta.
+- `.unicorn/index.db`: índice opcional (`unicorn admin index`; `UNICORN_INDEX_DIR` lo mueve). Guarda los documentos como su Markdown y una fila por entrada de cada comprimido (`backup.zip/src/a.rs`, con la fecha del comprimido: se releen solo si cambia); si cambia el esquema (`SCHEMA_VERSION`), se rearma. Junto a él, `semantic.db` y un `.gitignore` con `*` (`index::write_gitignore`), para que git no vea la carpeta.
 - `.unicorn/unicorn.toml`: configuración del proyecto (la más cercana hacia arriba), campo a campo sobre la de usuario.
 - La raíz del proyecto para estadísticas, strikes y memoria es la primera carpeta hacia arriba con `.unicorn/index.db` o `.git` (`stats::project_root`).
 

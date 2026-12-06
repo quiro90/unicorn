@@ -6,7 +6,7 @@ El lector usa el extractor al abrir una URL y al leer los resultados de una bús
 
 ## Flujo
 
-- **Formato y reducción separados:** cada extractor escribe **Markdown** (`Document.content`) más las anclas de la página (`Document.anchors`). `Doc::from_markdown` arma el `Doc` tipado (`Block {kind, text, path, anchor}`: párrafo, lista, tabla, código, cita o título, con la ruta de títulos). `distill/` no conoce HTML ni red: un formato nuevo (docx, PDF) solo necesita su extractor a Markdown.
+- **Formato y reducción separados:** cada extractor escribe **Markdown** (`Document.content`) más las anclas de la página (`Document.anchors`). `Doc::from_markdown` arma el `Doc` tipado (`Block {kind, text, path, anchor}`: párrafo, lista, tabla, código, cita o título, con la ruta de títulos). `distill/` no conoce HTML ni red: un formato nuevo solo necesita su extractor a Markdown, como los documentos de Office y ODF (`content::office`, el mismo conversor de los archivos del proyecto).
 - **Limpieza** (`clean.rs`). Se quitan:
   - avisos cortos de relleno (cookies, suscripción, derechos), en inglés y español;
   - notas de enlace ("See also:", "Main article:");

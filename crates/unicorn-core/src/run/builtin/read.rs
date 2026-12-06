@@ -7,7 +7,8 @@ use regex::Regex;
 use super::super::args::{self, Arg};
 use super::super::found::{Content, Found, Output};
 use super::super::tool::Tool;
-use super::{basic_to_extended, engine, ignored, is_binary, parse_num, split_ps_list};
+use super::{basic_to_extended, engine, ignored, parse_num, split_ps_list};
+use crate::content::{FileText, read_text};
 
 /// Qué parte de un archivo pidió la IA.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,13 +194,12 @@ fn get_content_slices(
         .collect()
 }
 
-/// Lee un archivo de texto entero; los binarios se avisan.
-pub fn read_text(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path)?;
-    if is_binary(&bytes) {
-        bail!("{}: binary file", path.display());
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+/// Aviso de que `path` se leyó convertido: las líneas son las del Markdown, no las del archivo.
+pub fn converted_note(path: &str, file: &FileText) -> Option<String> {
+    let summary = file.converted.as_ref()?;
+    Some(format!(
+        "NOTE: {path} read as Markdown converted from {summary}; line numbers refer to it"
+    ))
 }
 
 /// Aplica un `Slice` al texto del archivo.
@@ -252,9 +252,10 @@ pub fn read(tool: Tool, parsed: &[Arg], cwd: &Path) -> Result<Output> {
     }
     let mut merged: Option<Content> = None;
     for s in &slices {
-        let text = read_text(&cwd.join(&s.path))
+        let file = read_text(&cwd.join(&s.path))
             .map_err(|e| anyhow::anyhow!("{}: {}: {e}", tool.name(), s.path))?;
-        let c = apply_slice(&text, s)?;
+        notes.extend(converted_note(&s.path, &file));
+        let c = apply_slice(&file.text, s)?;
         merged = Some(match merged {
             None => c,
             Some(mut m) => {

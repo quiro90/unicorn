@@ -161,6 +161,10 @@ pub fn wraps(line: &str, shell: Shell) -> bool {
     let Some(first) = argv.first() else {
         return false;
     };
+    // `unzip -l`, `tar -tf`, `tar -xOf`…: Unicorn los responde leyendo el comprimido
+    if super::archives::translate(&argv).is_some() {
+        return true;
+    }
     let name = first.to_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     let allowed = ANY.contains(&name)
@@ -278,6 +282,28 @@ mod tests {
         assert_eq!(ps("curl https://x.dev"), None);
         // en bash siguen siendo ls y cat
         assert_eq!(posix("ls src").as_deref(), Some("unicorn ls src"));
+    }
+
+    #[test]
+    fn archive_tools_are_wrapped_only_to_look() {
+        for shell in [Shell::Posix, Shell::PowerShell, Shell::Unknown] {
+            assert_eq!(
+                rewrite("unzip -l b.zip", shell, "u").as_deref(),
+                Some("u unzip -l b.zip")
+            );
+            assert_eq!(
+                rewrite("tar -xzOf l.tgz app.log", shell, "u").as_deref(),
+                Some("u tar -xzOf l.tgz app.log")
+            );
+            for line in [
+                "unzip b.zip",
+                "tar -xzf l.tgz",
+                "7z x p.7z",
+                "Expand-Archive b.zip",
+            ] {
+                assert_eq!(rewrite(line, shell, "u"), None, "{line}");
+            }
+        }
     }
 
     #[test]

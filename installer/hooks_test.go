@@ -51,6 +51,11 @@ func TestHooksCreateMissingFile(t *testing.T) {
             "command": "` + testBin + ` hook pre-tool --agent claude"
           }
         ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [` + readHandlers + `
+        ]
       }
     ],
     "SessionStart": [
@@ -71,6 +76,20 @@ func TestHooksCreateMissingFile(t *testing.T) {
 	}
 }
 
+// readHandlers son los handlers del grupo `Read` de Claude Code, uno por extensión con `if`.
+var readHandlers = func() string {
+	var parts []string
+	for _, when := range opaqueReads.when {
+		parts = append(parts, `
+          {
+            "type": "command",
+            "if": "`+when+`",
+            "command": "`+testBin+` hook pre-tool --agent claude"
+          }`)
+	}
+	return strings.Join(parts, ",")
+}()
+
 func TestHooksKeepOtherHooksAndSettingsByteForByte(t *testing.T) {
 	env := hookEnv(t)
 	path := filepath.Join(env.userHome, ".claude", "settings.json")
@@ -84,8 +103,9 @@ func TestHooksKeepOtherHooksAndSettingsByteForByte(t *testing.T) {
 			t.Fatalf("se perdió %q en:\n%s", kept, got)
 		}
 	}
-	if strings.Count(got, " hook ") != 2 {
-		t.Fatalf("se esperaban los dos hooks de unicorn:\n%s", got)
+	// pre-tool, uno por extensión de `Read` y session-start
+	if want := 2 + len(opaqueReads.when); strings.Count(got, " hook ") != want {
+		t.Fatalf("se esperaban %d hooks de unicorn:\n%s", want, got)
 	}
 	if readText(t, path+".bak-unicorn") != original {
 		t.Fatal("el respaldo no es el archivo original")
@@ -104,6 +124,14 @@ func TestHooksReinstallReplacesWithoutDuplicating(t *testing.T) {
 	}
 	got := readText(t, filepath.Join(env.userHome, ".codex", "hooks.json"))
 	if strings.Count(got, " hook ") != 2 || strings.Contains(got, "/old/") || !strings.Contains(got, testBin+" hook pre-tool --agent codex") {
+		t.Fatalf("reinstalación incorrecta:\n%s", got)
+	}
+	// Claude Code tiene dos grupos en `PreToolUse`: ninguno se duplica
+	for _, bin := range []string{"/old/unicorn", testBin} {
+		installTestHooks(t, env, bin, &recordingUI{}, "Claude Code")
+	}
+	got = readText(t, filepath.Join(env.userHome, ".claude", "settings.json"))
+	if strings.Count(got, " hook ") != 2+len(opaqueReads.when) || strings.Contains(got, "/old/") {
 		t.Fatalf("reinstalación incorrecta:\n%s", got)
 	}
 }

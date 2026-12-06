@@ -10,7 +10,7 @@ use rusqlite::{Connection, Row, params};
 
 use super::schema::open_read_only;
 use super::{FileKind, absolute, key_of};
-use crate::corpus::FileText;
+use crate::content::FileText;
 use crate::model::Query;
 use crate::prefilter::Prefilter;
 use crate::syntax::{Def, Outline, Structure};
@@ -155,6 +155,7 @@ impl Index {
                     text: r.get(1)?,
                     structure: Structure::Known(outline),
                     line_tokens: r.get(3)?,
+                    converted: None,
                 },
             ))
         })?;

@@ -158,7 +158,7 @@ fn callers(top: &Unit, intent: &Intent, cwd: &Path) -> Option<Callers> {
         if extension(&path) != Some(ext) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&file.abs) else {
+        let Ok(text) = crate::content::read_text(&file.abs).map(|t| t.text) else {
             continue;
         };
         if !text.contains(name) {
@@ -261,7 +261,7 @@ fn definitions(names: &[String], units: &[&Unit], intent: &Intent, cwd: &Path) -
         if seen.contains(&path) || !same_language(&path) {
             return;
         }
-        if let Ok(text) = std::fs::read_to_string(cwd.join(&path)) {
+        if let Ok(text) = crate::content::read_text(&cwd.join(&path)).map(|t| t.text) {
             for (name, re) in patterns.iter().filter(|(n, _)| wanted(n)) {
                 if found.iter().any(|f| &f.name == name) || !text.contains(name.as_str()) {
                     continue;

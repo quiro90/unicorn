@@ -17,9 +17,13 @@ import (
 // clientes reciben además la skill. Formatos confirmados en la documentación oficial (paso 00
 // de unicorn-hooks y de unicorn-web).
 
-// hookEvent es una entrada a registrar: el evento del cliente, su matcher (vacío: todos) y el
-// evento de `unicorn hook`.
-type hookEvent struct{ name, matcher, arg string }
+// hookEvent es una entrada a registrar: el evento del cliente, su matcher (vacío: todos), el
+// evento de `unicorn hook` y, si las hay, las condiciones `if` (una regla de permisos por
+// handler; el cliente lanza el hook solo si alguna coincide).
+type hookEvent struct {
+	name, matcher, arg string
+	when               []string
+}
 
 // hookSpec describe dónde y cómo registra hooks un cliente. El archivo es uno de tres: uno
 // por perfil elegido (profileFile), uno de aplicación (appConfig) o uno de usuario (userFile).
@@ -32,9 +36,23 @@ type hookSpec struct {
 	events      []hookEvent
 }
 
-func preTool(name, matcher string) hookEvent { return hookEvent{name, matcher, "pre-tool"} }
+func preTool(name, matcher string) hookEvent {
+	return hookEvent{name: name, matcher: matcher, arg: "pre-tool"}
+}
 
-var sessionStart = hookEvent{"SessionStart", "", "session-start"}
+var sessionStart = hookEvent{name: "SessionStart", arg: "session-start"}
+
+// opaqueReads son las condiciones del hook de `Read` de Claude Code: solo los documentos y los
+// comprimidos, que `Read` no sabe abrir. Con `if`, el resto de las lecturas no lanza el hook
+// (cuesta ~85 ms por llamada en Windows).
+var opaqueReads = func() hookEvent {
+	exts := []string{"docx", "xlsx", "pptx", "odt", "ods", "odp", "zip", "7z", "tar", "tgz", "tar.gz"}
+	when := make([]string, len(exts))
+	for i, ext := range exts {
+		when[i] = "Read(*." + ext + ")"
+	}
+	return hookEvent{name: "PreToolUse", matcher: "Read", arg: "pre-tool", when: when}
+}()
 
 // hooksRoot es la ruta del objeto de hooks dentro del archivo, igual en todos los clientes.
 var hooksRoot = []string{"hooks"}
@@ -76,14 +94,22 @@ func hookCommand(binPath string, spec hookSpec, event hookEvent) string {
 	return fmt.Sprintf("%s hook %s --agent %s", program, event.arg, spec.agent)
 }
 
-// hookGroup es el elemento del arreglo del evento: matcher y el comando.
+// hookGroup es el elemento del arreglo del evento: matcher y el comando (uno por condición
+// `if`, si las hay).
 func hookGroup(binPath string, spec hookSpec, event hookEvent) jsonObject {
 	var group jsonObject
 	if event.matcher != "" {
 		group = append(group, jsonField{"matcher", event.matcher})
 	}
-	command := jsonObject{{"type", "command"}, {"command", hookCommand(binPath, spec, event)}}
-	return append(group, jsonField{"hooks", []any{command}})
+	command := hookCommand(binPath, spec, event)
+	handlers := []any{jsonObject{{"type", "command"}, {"command", command}}}
+	if len(event.when) > 0 {
+		handlers = handlers[:0]
+		for _, when := range event.when {
+			handlers = append(handlers, jsonObject{{"type", "command"}, {"if", when}, {"command", command}})
+		}
+	}
+	return append(group, jsonField{"hooks", handlers})
 }
 
 // isUnicornGroup reconoce un elemento escrito por el instalador: un comando `… hook …` de unicorn.
@@ -104,12 +130,17 @@ func isUnicornGroup(raw []byte) bool {
 	return false
 }
 
-// mergeHooks devuelve data con un grupo de unicorn por evento (reemplaza el anterior).
+// mergeHooks devuelve data con los grupos de unicorn de cada evento: quita los anteriores y
+// agrega los nuevos (un evento puede tener varios, como el `PreToolUse` de Claude Code).
 func mergeHooks(data []byte, root []string, binPath string, spec hookSpec) ([]byte, error) {
 	var err error
+	if data, err = removeHooks(data, root, spec); err != nil {
+		return nil, err
+	}
+	never := func([]byte) bool { return false }
 	for _, event := range spec.events {
 		keys := append(append([]string{}, root...), event.name)
-		if data, err = upsertElement(data, keys, hookGroup(binPath, spec, event), isUnicornGroup); err != nil {
+		if data, err = upsertElement(data, keys, hookGroup(binPath, spec, event), never); err != nil {
 			return nil, err
 		}
 	}

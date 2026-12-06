@@ -11,7 +11,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::schema::{Opened, meta_set, open_for_update};
 use super::{DIR_NAME, FileKind, absolute, db_path};
-use crate::corpus::{decode, is_binary, is_large};
+use crate::content::{self, Loaded};
 use crate::expand::stem_keys;
 use crate::model::Query;
 use crate::syntax::{self, Outline};
@@ -206,30 +206,42 @@ fn read_record(change: &Change<'_>) -> Record {
         line_tokens: None,
         stems: None,
     };
-    if is_large(f.size) {
+    if content::too_large(&f.rel, f.size, content::MAX_FILE_BYTES) {
         return bare(FileKind::Large);
     }
-    let Ok(bytes) = fs::read(&f.abs) else {
+    let Ok(bytes) = content::bytes(f) else {
         return bare(FileKind::Unreadable);
     };
     let hash = xxh3_64(&bytes) as i64;
-    if is_binary(&bytes) {
-        return Record {
+    // mismos bytes que lo guardado: no se vuelve a procesar (solo cambió la fecha)
+    if let Some(known) = change.known {
+        let record = Record {
             hash,
-            ..bare(FileKind::Binary)
+            ..bare(known.kind)
         };
+        if same_content(known, f, &record) {
+            return record;
+        }
     }
+    let text = match content::classify(&f.rel, bytes, content::MAX_FILE_BYTES) {
+        Loaded::Text(t) => t.text,
+        Loaded::Binary => {
+            return Record {
+                hash,
+                ..bare(FileKind::Binary)
+            };
+        }
+        Loaded::Large => {
+            return Record {
+                hash,
+                ..bare(FileKind::Large)
+            };
+        }
+    };
     let record = Record {
         hash,
         ..bare(FileKind::Text)
     };
-    if change
-        .known
-        .is_some_and(|known| same_content(known, f, &record))
-    {
-        return record;
-    }
-    let text = decode(bytes);
     let outline = syntax::outline(&f.rel, &text);
     let mut line_tokens = String::new();
     for line in text.lines() {
@@ -373,4 +385,60 @@ fn write_content(tx: &Transaction, id: i64, r: &Record) -> Result<()> {
         header.execute(params![id, ord as i64, *start as i64, *end as i64])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::office::tests::{docx, para};
+
+    #[test]
+    fn documents_are_indexed_as_their_markdown() {
+        let root = crate::test_util::TempPath::new("index-documents");
+        fs::create_dir_all(&*root).unwrap();
+        let body = [para("Ttulo1", "Pagos"), para("", "La factura vence.")].concat();
+        fs::write(root.join("informe.docx"), docx(&body)).unwrap();
+        let report = update(&root, None).unwrap();
+        assert_eq!(report.added, 1);
+        let conn = Connection::open(&report.db).unwrap();
+        let (kind, content): (i64, String) = conn
+            .query_row(
+                "SELECT kind, content FROM files WHERE path = 'informe.docx'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, FileKind::Text as i64);
+        assert_eq!(content, "# Pagos\n\nLa factura vence.\n");
+        // sin cambios: no se reprocesa
+        assert_eq!(update(&root, None).unwrap().unchanged, 1);
+    }
+
+    #[test]
+    fn archive_entries_are_rows_of_their_own() {
+        let root = crate::test_util::TempPath::new("index-archives");
+        fs::create_dir_all(&*root).unwrap();
+        let zip = crate::content::office::tests::package(&[(
+            "src/a.rs",
+            "fn a() {}
+",
+        )]);
+        fs::write(root.join("b.zip"), zip).unwrap();
+        let report = update(&root, None).unwrap();
+        assert_eq!(report.added, 2);
+        let conn = Connection::open(&report.db).unwrap();
+        let content: String = conn
+            .query_row(
+                "SELECT content FROM files WHERE path = 'b.zip/src/a.rs'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            content,
+            "fn a() {}
+"
+        );
+        assert_eq!(update(&root, None).unwrap().unchanged, 2);
+    }
 }

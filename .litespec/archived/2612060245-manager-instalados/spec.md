@@ -1,6 +1,6 @@
 # Manager · Instalados, motor visible y flujo de Sesiones más claro
 
-Estado del cambio: **implementing** (2026-12-05). Alcance acordado en la charla del 2026-12-05. Implementación autorizada por el usuario el 2026-12-05 («si aplicalo todo», pasos 01–04). Archivar no está autorizado.
+Estado del cambio: **done** (cerrado el 2026-12-06). Iniciado el 2026-12-05. Alcance acordado en la charla del 2026-12-05. Implementación autorizada por el usuario el 2026-12-05 («si aplicalo todo», pasos 01–04). Archivo autorizado por el usuario el 2026-12-06 («podriamos archivarlo»).
 
 ## Objetivo
 
@@ -77,3 +77,10 @@ Las vistas de referencia en `installer/design/` se ajustan solo si el usuario lo
   - la franja de Sesiones;
   - la tarjeta Uso del Resumen.
 - Alcance extra con el mismo criterio que pidió el usuario: se quitaron las filas «Próximamente» de Configuración.
+
+## Cierre (2026-12-06)
+
+- **Resultado:** la página Instalados (Modelos · Programas) reemplaza a Modelos; Sesiones muestra el motor en uso y se activa en 3 pasos; Resumen y Estadísticas no muestran funciones que no existen.
+- **Verificación:** la global de arriba sigue vigente. Después solo cambió código de la memoria de sesiones (Rust), y esa verificación completa también pasó (411 + 22 + 17 + 8; Go ok). El frontend no cambió desde `npm run check` y `npm run build`.
+- **Docs:** `.litespec/docs/instalador.md` (Instalados, franja de Sesiones, Resumen; «Sin verificar» con la prueba en la ventana real).
+- **Pendiente fuera del cambio:** la prueba en la ventana real de Instalados, la franja de Sesiones y la tarjeta Uso, con el próximo release.

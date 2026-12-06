@@ -5,7 +5,7 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
 ## Flujo
 
 1. **Ruteo** (`query.rs`): `symbol` (1 a 3 identificadores; solo la definición), `mixed` (un identificador exacto más palabras) y `text`. La superficie de herramientas usa `text`; `ARCHIVO#nombre` usa `symbol`.
-2. **Candidatos y fragmentos:** `walk.rs` recorre (filtros y exclusiones fijas); `corpus.rs` carga los archivos (del disco, o del índice más el disco para los desactualizados); `prefilter.rs` los preselecciona con el índice sin perder ninguno que el regex aceptaría; `chunk.rs` los parte.
+2. **Candidatos y fragmentos:** `walk.rs` recorre (filtros y exclusiones fijas); `corpus.rs` carga los archivos (del disco con `content::load`, que convierte los documentos a Markdown y lee las entradas de comprimidos, o del índice más el disco para los desactualizados). `walk.rs` suma las entradas de cada comprimido como archivos virtuales (`SourceFile.inside`) con los mismos filtros; una raíz puede apuntar dentro de uno (`backup.zip/src`); `prefilter.rs` los preselecciona con el índice sin perder ninguno que el regex aceptaría; `chunk.rs` los parte.
 3. **Scoring** léxico (`score.rs`, `retrieve.rs`), más la semántica si corre.
 4. **Relación y omisión** sobre la salida de la herramienta (`run/analyze.rs`, abajo).
 5. **MMR** (`mmr.rs`, λ 0.7) diversifica; `fuse.rs` es RRF (semántica y fusión web) y el orden estable por puntaje (`sort_by_score`).
@@ -22,7 +22,7 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
 ## Reglas y excepciones
 
 - **Fragmentos:**
-  - Rust, C# y Dart con tree-sitter (`syntax.rs`): la definición más interna, con su símbolo cualificado. Markdown por encabezados; el resto por ventanas de líneas.
+  - Rust, C# y Dart con tree-sitter (`syntax.rs`): la definición más interna, con su símbolo cualificado. Markdown y documentos convertidos (`chunk::is_markdown`) por encabezados; el resto por ventanas de líneas.
   - Constantes de nivel superior (`const`/`static`/`#define` sin sangría) con una coincidencia en su línea, en su nombre partido (`TTL_SECS` con `ttl`) o en su comentario de encima: fragmento propio con nombre, doc y bono de definición (`constant_chunks_at_hits`).
   - En la ruta `symbol`, las constantes con nombre parecido a la consulta (`constant_chunks`), cualificadas (`Limits.maxItems`) y con hasta 4 vecinas por lado.
 - **Tokens** (`tokenize.rs`): partes de `camelCase`/`PascalCase`/`snake_case` más el identificador entero, en minúsculas; letras y números juntos (`bm25`, `k1`, `gpt2`; `bm25_k1` → bm25, k1). Las marcas combinantes quedan dentro del token.

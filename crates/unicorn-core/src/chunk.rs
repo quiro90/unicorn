@@ -113,9 +113,11 @@ pub fn is_code(path: &str) -> bool {
         .is_some_and(|(_, e)| CODE_EXTS.contains(&e))
 }
 
+/// Se fragmenta por secciones de Markdown: los `.md` y los documentos, que `content` entrega
+/// convertidos a Markdown.
 pub fn is_markdown(path: &str) -> bool {
     let p = path.to_lowercase();
-    p.ends_with(".md") || p.ends_with(".mdx")
+    p.ends_with(".md") || p.ends_with(".mdx") || crate::content::office::Kind::of(&p).is_some()
 }
 
 fn indent(line: &str) -> usize {

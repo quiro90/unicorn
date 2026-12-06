@@ -415,3 +415,43 @@ fn robots_txt_is_checked_on_every_redirect_hop() {
     // un destino permitido sí se sigue
     assert_eq!(src.get(&origin.url("/b")).unwrap().text(), "contenido");
 }
+
+#[test]
+fn documents_by_url_become_markdown() {
+    use crate::content::office::tests::{docx, para};
+    use crate::sources::WebReader;
+    let body = docx(&[para("Ttulo1", "Plazos"), para("", "Vence a 30 días.")].concat());
+    // texto que no comprime: el zip pasa el tope de página
+    let mut seed = 7u64;
+    let noise: String = (0..20_000)
+        .map(|_| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            char::from(b'a' + (seed >> 59) as u8 % 26)
+        })
+        .collect();
+    let big = docx(&para("", &noise));
+    let site = open_site(move |path, _| match path {
+        "/informe" => Reply::new(200, body.clone()).with_header(
+            "Content-Type",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        "/files/informe.docx" => {
+            Reply::new(200, body.clone()).with_header("Content-Type", "application/octet-stream")
+        }
+        "/grande.docx" => Reply::new(200, big.clone()),
+        _ => Reply::new(404, ""),
+    });
+    let mut config = crate::config::WebConfig::default();
+    config.limits.page_bytes = 8 * 1024;
+    let reader = WebReader::with_client(client(), &config);
+    for url in [site.url("/informe"), site.url("/files/informe.docx")] {
+        let doc = reader.read(&url).unwrap();
+        assert_eq!(doc.content, "# Plazos\n\nVence a 30 días.\n", "{url}");
+        assert_eq!(doc.warnings, ["converted from docx, 1 headings, 0 tables"]);
+    }
+    let err = reader.read(&site.url("/grande.docx")).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("larger than the page limit"),
+        "{err:#}"
+    );
+}

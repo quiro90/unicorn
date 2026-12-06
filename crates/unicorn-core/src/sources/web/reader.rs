@@ -5,7 +5,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use crate::config::WebConfig;
+use crate::content::office;
 use crate::sources::extract::{Extracted, convert};
+use crate::sources::net::Page;
 use crate::sources::{Client, Document, Policy, SourceClient, Store};
 
 /// Nombre de la fuente con el que se piden y se cachean las páginas.
@@ -50,6 +52,9 @@ impl WebReader {
             .client
             .get(fetch_url)
             .with_context(|| format!("no se pudo leer {fetch_url}"))?;
+        if let Some(kind) = office::Kind::of_response(page.content_type.as_deref(), fetch_url) {
+            return office_document(url, kind, &page);
+        }
         let text = page.text();
         // JSON (APIs): se entrega un campo por línea
         let json = (!page.is_html()).then(|| readable_json(&text)).flatten();
@@ -67,6 +72,26 @@ impl WebReader {
         };
         Ok(document(url, extracted, is_json, warnings))
     }
+}
+
+/// Un documento de Office u ODF bajado como página, convertido a Markdown con el mismo
+/// conversor que los archivos del proyecto. Cortado por el tope de página, el zip no se abre.
+fn office_document(url: &str, kind: office::Kind, page: &Page) -> Result<Document> {
+    if page.truncated {
+        anyhow::bail!(
+            "{} larger than the page limit ({} bytes): download it with curl -o and read the file",
+            kind.name(),
+            page.body.len()
+        );
+    }
+    let max = usize::try_from(crate::content::MAX_READ_BYTES).unwrap_or(usize::MAX);
+    let converted = office::to_markdown(kind, &page.body, max)?;
+    let extracted = Extracted {
+        markdown: converted.markdown,
+        ..Default::default()
+    };
+    let warnings = vec![format!("converted from {}", converted.summary)];
+    Ok(document(url, extracted, false, warnings))
 }
 
 /// Una página HTML ya descargada (o guardada en disco) como documento, igual que `read`.

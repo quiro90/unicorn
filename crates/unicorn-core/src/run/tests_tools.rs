@@ -494,3 +494,130 @@ fn the_single_pattern_follows_the_tool_case_rules() {
     assert_eq!(parse(Tool::Rg, &["-v", "a"]), None);
     assert_eq!(parse(Tool::Grep, &["-f", "pats.txt", "."]), None);
 }
+
+#[test]
+fn documents_are_searched_and_read_like_text() {
+    use crate::content::office::tests::{docx, para};
+    let dir = temp_dir("documents");
+    std::fs::write(dir.join("a.rs"), "// factura en código\n").unwrap();
+    let body = [
+        para("Ttulo1", "Pagos"),
+        para("", "La factura vence a 30 días."),
+        para("Ttulo1", "Otros"),
+        para("", "Nada que ver con lo anterior."),
+    ]
+    .concat();
+    std::fs::write(dir.join("informe.docx"), docx(&body)).unwrap();
+    let limits = Run::default();
+    let argv = s(&["-n", "factura", "."]);
+    // la herramienta real (si está instalada) no lee el docx: el motor interno lo suma
+    let found = normalized(&real::run(Tool::Rg, &argv, &dir, &limits).unwrap().found);
+    assert_eq!(found, ["a.rs:1:false", "informe.docx:3:false"]);
+    let parsed = Tool::Rg.scan(&argv);
+    let fallback = builtin::search(Tool::Rg, &parsed, &dir, &limits).unwrap();
+    assert_eq!(normalized(&fallback.found), found);
+
+    let out = execute_in(&s(&["cat", "informe.docx"]), &dir).unwrap();
+    assert!(out.contains("# Pagos"), "{out}");
+    assert!(out.contains("converted from docx, 2 headings"), "{out}");
+    let out = execute_in(&s(&["cat", "informe.docx:3-3"]), &dir).unwrap();
+    assert!(out.contains("La factura vence"), "{out}");
+    let out = execute_in(
+        &s(&["cat", "informe.docx", "--words", "factura vence"]),
+        &dir,
+    )
+    .unwrap();
+    assert!(out.contains("La factura vence"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archives_are_listed_searched_and_read_like_folders() {
+    use crate::content::archive::tests::{seven_z, tar_gz};
+    use crate::content::office::tests::{docx, package, para};
+    let dir = temp_dir("archives");
+    let manual = docx(&para("", "La factura del manual."));
+    let mut zip = std::io::Cursor::new(Vec::new());
+    {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(&mut zip);
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("src/a.rs", opts).unwrap();
+        w.write_all(b"fn factura() {}\n").unwrap();
+        w.start_file("docs/manual.docx", opts).unwrap();
+        w.write_all(&manual).unwrap();
+        w.start_file("viejo.zip", opts).unwrap();
+        w.write_all(&package(&[("adentro.txt", "factura anidada")]))
+            .unwrap();
+        w.finish().unwrap();
+    }
+    std::fs::write(dir.join("backup.zip"), zip.into_inner()).unwrap();
+    std::fs::write(
+        dir.join("logs.tar.gz"),
+        tar_gz(&[("app.log", "error: factura rechazada\n")]),
+    )
+    .unwrap();
+    std::fs::write(dir.join("paquete.7z"), seven_z(&[("x.txt", "uno\ndos\n")])).unwrap();
+    std::fs::write(dir.join("b.rs"), "// nada\n").unwrap();
+    let before = std::fs::read_dir(&dir).unwrap().count();
+    let limits = Run::default();
+
+    // listado: la herramienta real (si está) más las entradas; el respaldo da lo mismo
+    let argv = s(&["find", ".", "-name", "*.rs"]);
+    let real_out = real::run(Tool::Find, &argv[1..], &dir, &limits).unwrap();
+    let found = normalized(&real_out.found);
+    assert_eq!(found, ["b.rs", "backup.zip/src/a.rs"]);
+    let parsed = Tool::Find.scan(&argv[1..]);
+    let fallback = builtin::files(Tool::Find, &parsed, &dir, &limits).unwrap();
+    assert_eq!(normalized(&fallback.found), found);
+    let ls = real::run(Tool::Ls, &s(&["backup.zip"]), &dir, &limits).unwrap();
+    assert_eq!(
+        normalized(&ls.found),
+        ["backup.zip/docs", "backup.zip/src", "backup.zip/viejo.zip"]
+    );
+
+    // búsqueda: entradas de texto, documentos adentro y tar.gz; el zip anidado no se abre
+    let argv = s(&["-n", "factura", "."]);
+    let found = normalized(&real::run(Tool::Rg, &argv, &dir, &limits).unwrap().found);
+    assert_eq!(
+        found,
+        [
+            "backup.zip/docs/manual.docx:1:false",
+            "backup.zip/src/a.rs:1:false",
+            "logs.tar.gz/app.log:1:false"
+        ]
+    );
+    let out = execute_in(&s(&["rg", "-n", "rechazada", "logs.tar.gz"]), &dir).unwrap();
+    assert!(out.contains("logs.tar.gz/app.log:1"), "{out}");
+
+    // lectura de una entrada, con rango y en un 7z
+    let out = execute_in(&s(&["cat", "backup.zip/src/a.rs:1-1"]), &dir).unwrap();
+    assert!(out.contains("fn factura"), "{out}");
+    let out = execute_in(&s(&["cat", "paquete.7z/x.txt"]), &dir).unwrap();
+    assert!(out.contains("dos"), "{out}");
+    let out = execute_in(
+        &s(&["head", "-n", "1", "backup.zip/docs/manual.docx"]),
+        &dir,
+    )
+    .unwrap();
+    assert!(out.contains("La factura del manual"), "{out}");
+    // el ranking (`--words`) y la definición (`#nombre`) recorren la ruta virtual
+    let out = execute_in(
+        &s(&["cat", "backup.zip/src/a.rs", "--words", "factura"]),
+        &dir,
+    )
+    .unwrap();
+    assert!(out.contains("backup.zip/src/a.rs:1"), "{out}");
+    let out = execute_in(&s(&["cat", "backup.zip/src/a.rs#factura"]), &dir).unwrap();
+    assert!(out.contains("fn factura() {}"), "{out}");
+
+    // las formas de mirar de unzip y tar responden igual, sin extraer
+    let out = execute_in(&s(&["unzip", "-l", "backup.zip"]), &dir).unwrap();
+    assert!(out.contains("backup.zip/src/a.rs"), "{out}");
+    let out = execute_in(&s(&["tar", "-xzOf", "logs.tar.gz", "app.log"]), &dir).unwrap();
+    assert!(out.contains("factura rechazada"), "{out}");
+
+    // nada se extrajo a disco
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

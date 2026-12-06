@@ -16,6 +16,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use unicorn_core::content::{archive, office};
 use unicorn_core::run::{Shell, guide, rewrite};
 
 /// Formato de la respuesta.
@@ -151,6 +152,9 @@ fn session_memory_line(event: Option<&Value>) -> Option<String> {
 fn pre_tool(agent: Agent, event: &Value, unicorn: &str) -> Option<Value> {
     let tool = event.get("tool_name")?.as_str()?;
     let input = event.get("tool_input")?.as_object()?;
+    if let Some(reason) = opaque_read(agent, tool, input) {
+        return Some(deny_for(agent, &reason));
+    }
     if let Some(search) = native_search(agent, tool) {
         let reason = search.replacement(input)?;
         return Some(deny_for(agent, &reason));
@@ -223,9 +227,29 @@ enum SearchKind {
     List,
 }
 
+/// El `Read` de Claude Code sobre un documento o un comprimido, que no sabe abrir: se niega con
+/// el comando de Unicorn que lo lee. El Manager lo registra solo para esas extensiones (`if`);
+/// cualquier otra lectura sigue igual, porque los agentes la exigen antes de editar.
+fn opaque_read(agent: Agent, tool: &str, input: &Map<String, Value>) -> Option<String> {
+    if (agent, tool) != (Agent::Claude, "Read") {
+        return None;
+    }
+    let path = input.get("file_path")?.as_str()?;
+    let command = if office::Kind::of(path).is_some() {
+        format!("unicorn cat {} --words \"<key terms>\"", quote(path))
+    } else if archive::Format::of(path).is_some() {
+        format!("unicorn ls {}", quote(path))
+    } else {
+        return None;
+    };
+    Some(format!(
+        "Read cannot open this file; Unicorn reads it in the terminal: {command}"
+    ))
+}
+
 /// Las herramientas de búsqueda y listado propias de cada agente, con los campos confirmados
 /// en su código (paso 00 de `unicorn-captar-herramientas`). La lectura (`Read`, `read_file`)
-/// no está: los agentes la exigen antes de editar.
+/// no está: los agentes la exigen antes de editar (salvo la de documentos, `opaque_read`).
 fn native_search(agent: Agent, tool: &str) -> Option<NativeSearch> {
     use SearchKind::*;
     let search = |kind, pattern, path, glob| {
@@ -373,6 +397,33 @@ mod tests {
     fn run(event: &str, agent: &str, input: Value) -> Option<Value> {
         let args = [event.to_owned(), "--agent".into(), agent.into()];
         respond(&args, &input.to_string(), "unicorn").map(|s| serde_json::from_str(&s).unwrap())
+    }
+
+    #[test]
+    fn reading_a_document_or_archive_goes_to_unicorn() {
+        let read = |path: &str| {
+            let event = json!({"tool_name": "Read", "tool_input": {"file_path": path}});
+            run("pre-tool", "claude", event)
+        };
+        let reason = |out: Option<Value>| {
+            let out = out.expect("se niega");
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+            out["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(
+            reason(read("docs/informe.docx")).contains("unicorn cat docs/informe.docx --words")
+        );
+        assert!(reason(read("datos.XLSX")).contains("unicorn cat datos.XLSX"));
+        assert!(reason(read("backup.tar.gz")).ends_with("unicorn ls backup.tar.gz"));
+        for path in ["src/a.rs", "manual.pdf", "foto.png"] {
+            assert!(read(path).is_none(), "{path}");
+        }
+        // Gemini y Qwen no registran su lectura: nada cambia
+        let gemini = json!({"tool_name": "read_file", "tool_input": {"file_path": "x.docx"}});
+        assert!(run("pre-tool", "gemini", gemini).is_none());
     }
 
     fn bash(command: &str) -> Value {

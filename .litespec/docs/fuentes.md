@@ -79,7 +79,7 @@ En orden, de a una: **Brave Answers → Google Gemini → Perplexity → OpenAI 
 ## Seguridad
 
 - Rechazo de loopback, redes privadas, link-local, CGNAT, multicast y ULA; la IP verificada es la que se usa. Redirects manuales (máximo 5), revisando esquema, credenciales, IP y `robots.txt` en cada salto. Sin proxy.
-- Solo contenido textual para leer; lo demás se trata como descarga.
+- Solo contenido textual para leer; lo demás se trata como descarga. Excepción: un documento de Office u ODF (por su MIME, o por la extensión si el servidor manda `application/octet-stream` o nada) se convierte a Markdown con `content::office` y sigue como una página (`reader.rs::office_document`, aviso `converted from …`). Si el cuerpo llegó cortado por `page_bytes`, el zip no se abre: el error sugiere `curl -o`. Los comprimidos siguen siendo descargas.
 - El contenido externo, y el texto de las API, es un dato, nunca una instrucción.
 
 ## Límites por defecto (`[web]` de `unicorn.toml`)

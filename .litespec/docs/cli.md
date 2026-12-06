@@ -37,6 +37,23 @@
 - **Sin bloqueos:** Unicorn no maneja permisos (lo decide el agente). Solo se rechaza `tail -f` (`tool::refusal`: nunca termina).
 - **Paso directo** (`tool::is_direct`, `real::direct`, `page::direct`): lo que no es lectura corre en la herramienta real sin flags agregados y vuelve tal cual bajo `-- <tool> ran as-is:` (con `-- exit code N` o `-- done, no output`), sin ranking ni strike. Incluye `sed` que no solo imprime (`-i`, `w`, `e`, flags no de lectura o abreviados), `find -delete/-exec/-ok*/-fprint*/-fls`, `rg --pre/--hostname-bin` y `curl`/`iwr` que envían (`-d`, `--json`, `-F`, `-T`, `-X` distinto de GET/HEAD, `-K`, `-Method`, `-Body`, `-InFile`). Sin la herramienta, error: el motor interno no emula escrituras.
 
+## Documentos y comprimidos (`content/`)
+
+- `docx`, `xlsx`, `pptx`, `odt`, `ods` y `odp` se leen y se buscan como Markdown, sin flags. `content::classify` es el único lector de archivos del proyecto (motor, índice, respaldo, `-- related:`) y convierte por extensión.
+  - Texto: títulos (por el nombre interno del estilo, así `Ttulo1` de un Word en español es `#`), listas y tablas.
+  - Planillas: `## hoja` y bloques de 40 filas con el encabezado repetido; valores calculados, no fórmulas. Una celda de Excel con formato de fecha u hora (integrado o propio, según `xl/styles.xml`) sale como `2026-12-06`, `2026-12-06 14:30` o `14:30`, con la serie de 1900 o la de 1904 que declare el libro.
+  - Presentaciones: `## Slide N: título`, el texto como lista y `> notes:`.
+- La herramienta real no los lee. Si el comando nombra un documento, responde el motor interno; una búsqueda real de un directorio suma lo que el motor interno encuentra en los documentos del alcance (`real::with_opaque`, `builtin::search_opaque`).
+- Una lectura avisa `NOTE: ARCHIVO read as Markdown converted from docx, …; line numbers refer to it`. `ARCHIVO:A-B`, `head` y `sed -n` cortan ese Markdown.
+- Topes: el documento se lee hasta 20 MB (está comprimido) y el Markdown hasta 1 MB en la búsqueda y el índice, 20 MB en una lectura; lo que no entra se corta con `truncated` en el aviso. Cada parte XML, hasta 64 MB descomprimidos, leída con las mismas reglas que una entrada de comprimido (`archive::zip_entry`: cifrada o con proporción sospechosa, error). Un documento dañado o cifrado es binario.
+- **Comprimidos como carpetas** (`content/archive.rs`): `zip`, `7z`, `tar`, `tar.gz` y `tgz`. `backup.zip/src/a.rs` es una ruta para todos los comandos (`content::resolve`; si existe una carpeta real con ese nombre, gana la carpeta). Nada se extrae a disco.
+  - `find`, `ls`, `Get-ChildItem` y `rg --files` listan las entradas, con las carpetas internas que salen de sus rutas (`tree` y `fd` no, porque no tienen motor interno); `rg` busca adentro, también en los documentos; `cat`, `head`, `sed -n`, `ARCHIVO:A-B`, `#nombre` y `--words` leen una entrada. `cat backup.zip` responde que se liste con `ls`.
+  - Con la herramienta real, el comando que nombra un comprimido o una ruta interna va al motor interno, y un listado o búsqueda de un directorio suma las entradas (`builtin::files_opaque`, `builtin::search_opaque`). Para eso, un recorrido en paralelo que solo mira nombres junta los documentos y comprimidos del alcance, con las reglas de ocultos, ignore y profundidad de la herramienta (`walk::opaque_files`); sin ninguno no se suma nada, y con alguno el motor interno trabaja solo sobre esa lista. Con el binario de debug: `find crates` (sin comprimidos), 0,3 s; `find .` sobre 41.000 archivos con un tar en `node_modules`, 1,2 s, de los que unos 0,5 s son ese recorrido.
+  - Al recorrer carpetas, un zip se abre siempre (su índice central es barato); un tar o 7z, solo hasta 8 MB, porque listarlo obliga a descomprimirlo. Uno nombrado se abre igual. Un comprimido dentro de otro se lista pero no se abre.
+  - Topes: comprimido de hasta 256 MB, 20.000 entradas y 512 MB descomprimidos; una entrada, hasta 20 MB; proporción de compresión de hasta 200 por entrada de zip o en un tar.gz (zip bomb). Si se pasa, solo nombres: el listado las muestra y la búsqueda no las lee. Una entrada cifrada se lista y no se lee.
+  - tar y 7z de hasta 64 MB se descomprimen una vez enteros a una caché del proceso (un solo comprimido); los más grandes se recorren hasta la entrada pedida.
+  - `unicorn unzip -l X`, `tar -tzf X`, `7z l X` (listar) y `unzip -p X m`, `tar -xzOf X m` (imprimir) se traducen a `find X` y `cat X/m` antes de reconocer la herramienta (`run/archives.rs`); las demás formas no se reconocen.
+
 ## `--words` y `--weight` (`tool::reserved`, `run/words.rs`; `fold` en `tokenize.rs`)
 
 - Separados por espacio o coma; normalizados como el tokenizador (minúsculas, sin acentos, identificadores partidos, letras y números juntos: `bm25`, `k1`).
@@ -58,7 +75,7 @@ Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de
 - Lectura con `--words`: `-- high relevance (N parts of ARCHIVO):` y `-- low relevance:` con las otras secciones como `ARCHIVO:A-B`; sin palabras, el texto con el aviso `sed -n 'X,Yp'` si se cortó.
 - **Rutas:** relativas al directorio actual (absolutas fuera de él), con `/`.
 - **Exclusiones propias** (`[search] exclude`, `run/exclude.rs`): líneas de `.gitignore` relativas al directorio actual; salen de la salida de la herramienta real o del respaldo antes del ranking (sin flags agregados), con `NOTE: N files hidden by [search] exclude`. Una lectura de un archivo nombrado no se filtra.
-- **Exclusiones fijas** del respaldo y del motor: `.git/`, `.unicorn/`, `.env*`, claves y certificados, binarios (byte NUL) y archivos de más de 1 MB.
+- **Exclusiones fijas** del respaldo y del motor: `.git/`, `.unicorn/`, `.env*`, claves y certificados, binarios (byte NUL) y archivos de más de 1 MB (una lectura nombrada, hasta 20 MB; los documentos, ver arriba).
 
 ## Strikes (`run/strikes.rs`)
 

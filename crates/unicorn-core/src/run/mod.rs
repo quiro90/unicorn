@@ -6,6 +6,7 @@
 //! (ejecución sin shell), [`builtin`] (respaldo), [`found`] (salida normalizada), [`analyze`]
 //! (ranking), [`page`] (render) y [`strikes`].
 pub(crate) mod analyze;
+mod archives;
 mod args;
 mod builtin;
 mod exclude;
@@ -34,6 +35,7 @@ use self::page::plural;
 use self::strikes::Status;
 use self::tool::{Family, Tool};
 use crate::config::Config;
+use crate::content;
 use crate::model::{Mode, Query};
 use crate::tokenize::{fold, fold_tokens};
 
@@ -87,7 +89,8 @@ pub fn execute_measured(argv: &[String]) -> Result<(String, crate::stats::Sample
 
 /// Como [`execute_in`], con lo medido para las estadísticas.
 pub fn execute_in_measured(argv: &[String], cwd: &Path) -> Result<(String, crate::stats::Sample)> {
-    let argv = &tool::join_subcommand(argv);
+    let argv = tool::join_subcommand(argv);
+    let argv = &archives::translate(&argv).unwrap_or(argv);
     let (text, mut sample) = crate::stats::measure(
         cwd,
         query_fingerprint(argv, cwd),
@@ -119,7 +122,7 @@ fn read_targets(argv: &[String], cwd: &Path) -> Vec<String> {
                 _ => a,
             }
         })
-        .filter(|a| !a.is_empty() && cwd.join(a).is_file())
+        .filter(|a| !a.is_empty() && content::is_file(&cwd.join(a)))
         .map(str::to_owned)
         .collect()
 }
@@ -137,7 +140,7 @@ fn query_fingerprint(argv: &[String], cwd: &Path) -> Vec<u32> {
     let (rest, words, weight) = tool::reserved(&argv[1..]);
     let free = rest
         .iter()
-        .filter(|a| !a.starts_with('-') && !cwd.join(a.as_str()).exists());
+        .filter(|a| !a.starts_with('-') && !content::exists(&cwd.join(a.as_str())));
     crate::stats::fingerprint(words.iter().chain(&weight).chain(free).map(String::as_str))
 }
 
@@ -223,7 +226,7 @@ fn words_search(tool: Tool, argv: &[String], words: &[String], cwd: &Path) -> Op
     // (`unicorn rg --words "…" src/`)
     let first_is_pattern = args::positionals(&parsed)
         .first()
-        .is_some_and(|p| !cwd.join(p).exists());
+        .is_some_and(|p| !content::exists(&cwd.join(p)));
     if has_pattern || first_is_pattern {
         return None;
     }
@@ -628,11 +631,11 @@ fn shortcut(tool: Tool, parsed: &[Arg], cwd: &Path) -> Result<Option<Output>> {
     let [file] = files.as_slice() else {
         return Ok(None);
     };
-    if cwd.join(file).exists() {
+    if content::exists(&cwd.join(file)) {
         return Ok(None);
     }
     if let Some((path, name)) = file.rsplit_once('#')
-        && cwd.join(path).is_file()
+        && content::is_file(&cwd.join(path))
     {
         return definition(path, name, cwd).map(Some);
     }
@@ -643,10 +646,10 @@ fn shortcut(tool: Tool, parsed: &[Arg], cwd: &Path) -> Result<Option<Output>> {
     let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) else {
         return Ok(None);
     };
-    if !cwd.join(path).is_file() {
+    if !content::is_file(&cwd.join(path)) {
         return Ok(None);
     }
-    let text = builtin::read_text(&cwd.join(path))?;
+    let file = content::read_text(&cwd.join(path))?;
     let slice = builtin::Slice {
         path: path.replace('\\', "/"),
         from: a.min(b).max(1),
@@ -655,8 +658,11 @@ fn shortcut(tool: Tool, parsed: &[Arg], cwd: &Path) -> Result<Option<Output>> {
         matching: None,
         numbered: false,
     };
-    let content = builtin::apply_slice(&text, &slice)?;
-    Ok(Some(Output::new(Found::Content(content), "unicorn")))
+    let content = builtin::apply_slice(&file.text, &slice)?;
+    let mut out = Output::new(Found::Content(content), "unicorn");
+    out.notes
+        .extend(builtin::converted_note(&slice.path, &file));
+    Ok(Some(out))
 }
 
 /// `ARCHIVO#nombre`: la definición entera de `nombre` en ese archivo.
@@ -672,8 +678,8 @@ fn definition(path: &str, name: &str, cwd: &Path) -> Result<Output> {
         return Ok(out);
     };
     let [a, _] = best.candidate.origin.lines().unwrap_or([1, 1]);
-    let total = builtin::read_text(&cwd.join(path))
-        .map(|t| t.lines().count() as u32)
+    let total = content::read_text(&cwd.join(path))
+        .map(|t| t.text.lines().count() as u32)
         .ok();
     Ok(Output::new(
         Found::Content(Content {

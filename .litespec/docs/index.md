@@ -2,7 +2,7 @@
 
 Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le da al agente lo que importa del código, de la web y de lo que ya se habló, con menos tokens y menos turnos. La CLI en Rust entrega los resultados de las herramientas del agente dentro de un presupuesto de tokens. Unicorn Manager instala la CLI y los modelos a nivel usuario, agrega la skill a cada cliente seleccionado, configura los hooks disponibles y permite ajustar desde Avanzado cuánto devuelve cada búsqueda. [Instalador](instalador.md) · [Hook](hook.md)
 
-- **Explorar el proyecto.** Unicorn ejecuta la herramienta, selecciona candidatos con el ranking léxico y usa Blink para ordenar por significado. Una búsqueda puede sugerir archivos que cambian o se usan juntos en `-- often used with:`. [Búsqueda](busqueda.md) · [Semántica](semantica.md) · [CLI](cli.md)
+- **Explorar el proyecto.** Lee también documentos de Office/ODF (como Markdown) y comprimidos (como carpetas). Unicorn ejecuta la herramienta, selecciona candidatos con el ranking léxico y usa Blink para ordenar por significado. Una búsqueda puede sugerir archivos que cambian o se usan juntos en `-- often used with:`. [Búsqueda](busqueda.md) · [Semántica](semantica.md) · [CLI](cli.md)
 - **Consultar la web.** El buscador reúne fuentes y el lector selecciona pasajes con su texto y orden originales. Si hay una API de respuestas configurada, recibe la consulta web y aporta una respuesta con fuentes. [Fuentes](fuentes.md) · [Reducción](reduccion.md)
 - **Retomar un tema.** La memoria de sesiones opcional procesa conversaciones de Claude Code y Codex en segundo plano con Gemma 4 E4B y `llama-server` local. El agente consulta las notas con `unicorn recall "tema"`. Al iniciar una sesión, el hook puede señalar temas pendientes del proyecto. [Memorias](memoria.md)
 
@@ -12,7 +12,7 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le 
 
 | Nota | Para qué sirve |
 |---|---|
-| [cli.md](cli.md) | Superficie `unicorn <herramienta>`, ejecución, `--words`/`--weight`, salida por etapas, strikes, `unicorn.toml` (rangos y exclusiones), estadísticas. |
+| [cli.md](cli.md) | Superficie `unicorn <herramienta>`, ejecución, documentos y comprimidos (`content/`), `--words`/`--weight`, salida por etapas, strikes, `unicorn.toml` (rangos y exclusiones), estadísticas. |
 | [hook.md](hook.md) | Qué responde `unicorn hook` a cada agente y qué escribe el Manager en cada cliente. |
 | [busqueda.md](busqueda.md) | Cómo se ordena: ruteo, fragmentos, ranking de la salida de la herramienta, tokens, escrituras sin espacios, scoring, definición protegida, índice. |
 | [semantica.md](semantica.md) | Blink: cuándo corre, dos modelos, daemon `unicorn engine`, caché y `[semantic]`. |
@@ -27,6 +27,7 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 
 ## Pendientes abiertos
 
+- **Documentos y comprimidos:** probarlos con archivos reales y el hook reinstalado, medir en release el recorrido rápido que junta documentos y comprimidos para las herramientas reales ([cli.md](cli.md#documentos-y-comprimidos-content)), y confirmar los tests en Ubuntu y macOS con la CI de la próxima release.
 - **Memoria de sesiones:** primera versión cerrada; mejoras posibles y lo que falta verificar (semana de uso real) en [memoria.md](memoria.md#mejoras-posibles).
 - **Tests que escriben en `~/.unicorn/tmp`:** una corrida de `cargo test` dejó `tmp/strikes.json` en la carpeta real (rutas `unicorn-run-*` de los fixtures de `run/`). Los tests no tienen que tocar el estado real.
 - **Medición semántica:** `admin eval` con Blink y la prueba con opencode y un modelo chico; formato en [bench/dev/BENCHMARKS.md](../../bench/dev/BENCHMARKS.md).
@@ -36,7 +37,7 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 - **Primer acierto, ideas:** vocabulario del repo, intención, centralidad, pesos calibrados, aprendizaje por proyecto ([detalle](../archived/2612010934-unicorn-first-hit/spec.md#mejoras-futuras-a-evaluar-charla-del-2026-12-01)). Pendiente chico: "TPU Google backend ggml" debería salir débil.
 - **Sugerencias `TRY:` con flags** (`--exclude` al llegar al límite, patrón repetido en muchas carpetas), solo desde señales objetivas.
 - **`defs` para docs:** dónde se define cada identificador que nombra un doc entregado (para código lo cubre `-- related:`).
-- **Binarios, documentos y web** (en espera de medir el ahorro real): extensiones como sinónimos, metadatos en `find`/`ls`, aviso de binarios en texto, lectura de docx/xlsx/pptx/zip nombrados, PDF con `pdftotext`/`rga`, `alt`/`figcaption` y `/llms.txt` en la web.
+- **Binarios, documentos y web** (en espera de medir el ahorro real): extensiones como sinónimos, metadatos en `find`/`ls`, aviso de binarios en texto, PDF con `pdftotext`/`rga`, `alt`/`figcaption` y `/llms.txt` en la web.
 - **Gemma para documentos largos:** comparar con el extractor si el LLM local de la memoria de sesiones resume mejor páginas y documentos, y a qué costo de tiempo.
 - **Otros motores para la memoria de sesiones:** un proveedor online u otros modelos locales además de Gemma con `llama-server`.
 - **Prueba a mano en Windows** del Manager y de los hooks en cada cliente (ver "Sin verificar" en cada nota).

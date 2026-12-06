@@ -41,6 +41,20 @@ unicode_categories = "0.1.1"
 # Palabras de las escrituras sin espacios (chino, japonés, tailandés…): diccionario y LSTM de
 # ICU4X compilados adentro (+2,4 MB). Ganó contra bigramas propios en unicorn-multilingue.
 icu_segmenter = "2.4.0"
+# Documentos de Office y ODF (`content/office`): son un zip con XML. Solo deflate, sobre el
+# `flate2` que ya trae `ureq`; el XML se lee en streaming porque una hoja puede ser grande.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+quick-xml = "0.42"
+# Comprimidos como carpetas (`content/archive`): tar sin atributos extendidos y 7z solo con
+# LZMA/LZMA2 (sin cifrado, bzip2 ni ppmd).
+tar = { version = "0.4.46", default-features = false }
+# El gunzip de los tar.gz: el mismo `flate2` que ya traen `ureq` y `zip`.
+flate2 = "1"
+sevenz-rust2 = { version = "0.27", default-features = false }
+
+[dev-dependencies]
+# Las pruebas arman sus 7z: el codificador solo hace falta ahí.
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
 
 [target.'cfg(windows)'.dependencies]
 # Que el daemon no herede la salida de quien lo lanza (`engine::spawn_daemon`); en la memoria de

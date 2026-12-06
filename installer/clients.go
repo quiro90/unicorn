@@ -61,7 +61,7 @@ var clients = []Client{
 		note: [2]string{"Codex: aprueba el hook una vez con /hooks.", "Codex: approve the hook once with /hooks."}},
 	{Name: claudeCodeName, UserSkills: ".claude/skills", profile: claudeProfile, profileSkills: "skills",
 		hook: &hookSpec{agent: "claude", profileFile: "settings.json", root: hooksRoot,
-			events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit"), sessionStart}}},
+			events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit"), opaqueReads, sessionStart}}},
 	{Name: "GitHub Copilot", UserSkills: ".copilot/skills", ConfigEnv: "COPILOT_HOME", ConfigDir: ".copilot"},
 	{Name: "Cursor", UserSkills: ".cursor/skills"},
 	{Name: "OpenCode", UserSkills: ".config/opencode/skills"},

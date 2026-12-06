@@ -8,7 +8,8 @@ use crate::chunk::{
     Chunk, EXACT_SYMBOL_SCORE, chunk_file_in, constant_chunks_at_hits, is_comment_line,
     is_documentation_line, is_markdown, split_doc, symbol_chunks_in,
 };
-use crate::corpus::{Corpus, FileText, Loaded};
+use crate::content::{FileText, Loaded};
+use crate::corpus::Corpus;
 use crate::definition::{Defines, Definitions};
 use crate::expand::{self, Stems, Synonyms};
 use crate::model::*;
@@ -590,6 +591,7 @@ fn process_file(
         text: content,
         structure,
         line_tokens,
+        ..
     } = match loaded {
         Loaded::Large => return Outcome::Large,
         Loaded::Binary => return Outcome::Binary,

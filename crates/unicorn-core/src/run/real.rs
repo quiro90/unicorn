@@ -11,6 +11,7 @@ use super::exec::{self, Ran, is_ps_parameter, ps_quote};
 use super::found::{Found, Hit, Output, parse_counts, parse_files, parse_null_lines, tidy_path};
 use super::tool::{Family, Tool};
 use crate::config::Run;
+use crate::content;
 
 /// Cómo leer la salida de una búsqueda según sus flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,14 +165,84 @@ fn ps_is_simple(tool: Tool, parsed: &[Arg]) -> bool {
     })
 }
 
-/// Ejecuta `tool` (real o respaldo) y devuelve su salida normalizada.
+/// Ejecuta `tool` (real o respaldo) y devuelve su salida normalizada. Las herramientas reales no
+/// leen documentos: si el comando los nombra responde el motor interno, y una búsqueda real suma
+/// lo que el motor interno encuentra en los documentos del alcance.
 pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Output> {
     let parsed = tool.scan(argv);
+    if names_opaque(tool, &parsed) {
+        return fallback(tool, &parsed, cwd, limits);
+    }
+    let out = run_tool(tool, argv, &parsed, cwd, limits)?;
+    if out.engine.starts_with("built-in") {
+        return Ok(out);
+    }
+    Ok(with_opaque(out, tool, &parsed, cwd, limits))
+}
+
+/// El comando nombra un documento, un comprimido o una ruta dentro de uno.
+fn names_opaque(tool: Tool, parsed: &[Arg]) -> bool {
+    let paths: Vec<String> = match tool.family() {
+        Family::Read => builtin::read_slices(tool, parsed, &mut vec![])
+            .into_iter()
+            .map(|s| s.path)
+            .collect(),
+        Family::Search | Family::Files => scope(tool, parsed).map_or_else(Vec::new, |s| s.roots),
+        Family::Web | Family::Fetch => vec![],
+    };
+    paths.iter().any(|p| content::is_opaque(p))
+}
+
+fn scope(tool: Tool, parsed: &[Arg]) -> Option<builtin::Scope> {
+    match tool.family() {
+        Family::Search => builtin::search_scope(tool, parsed),
+        Family::Files => builtin::files_scope(tool, parsed),
+        _ => None,
+    }
+}
+
+/// Suma a la salida de una búsqueda o un listado real lo que el motor interno encuentra en
+/// documentos y dentro de comprimidos.
+fn with_opaque(mut out: Output, tool: Tool, parsed: &[Arg], cwd: &Path, limits: &Run) -> Output {
+    // un recorrido rápido junta los documentos y comprimidos del alcance; sin ninguno no hay
+    // nada que sumar, y con alguno el motor interno trabaja solo sobre ellos
+    let Some(s) = scope(tool, parsed) else {
+        return out;
+    };
+    let roots: Vec<std::path::PathBuf> = s.roots.iter().map(|r| cwd.join(r)).collect();
+    let opaque = crate::walk::opaque_files(&roots, s.hidden, s.ignore, s.max_depth);
+    if opaque.is_empty() {
+        return out;
+    }
+    let extra = match tool.family() {
+        Family::Search => builtin::search_opaque(tool, parsed, cwd, limits, &opaque),
+        Family::Files => builtin::files_opaque(tool, parsed, cwd, limits, &opaque),
+        _ => None,
+    };
+    let Some(extra) = extra else {
+        return out;
+    };
+    match (&mut out.found, extra.found) {
+        (Found::Lines(a), Found::Lines(b)) => a.extend(b),
+        (Found::Files(a), Found::Files(b)) => a.extend(b),
+        (Found::Counts(a), Found::Counts(b)) => a.extend(b),
+        _ => {}
+    }
+    out
+}
+
+fn run_tool(
+    tool: Tool,
+    argv: &[String],
+    parsed: &[Arg],
+    cwd: &Path,
+    limits: &Run,
+) -> Result<Output> {
     if tool.is_powershell() {
-        return run_powershell(tool, &parsed, cwd, limits);
+        return run_powershell(tool, parsed, cwd, limits);
     }
     let Some(program) = program(tool) else {
-        return fallback(tool, &parsed, cwd, limits);
+        return fallback(tool, parsed, cwd, limits);
     };
     // `git grep`: el subcomando va antes de todo lo demás
     let sub: Vec<String> = match tool {
@@ -180,7 +251,7 @@ pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Outp
     };
     match tool.family() {
         Family::Search => {
-            let shape = search_shape(tool, &parsed);
+            let shape = search_shape(tool, parsed);
             let mut real: Vec<String> = match (tool, shape) {
                 (Tool::Rg, Shape::Lines) => [
                     "-n",
@@ -214,7 +285,7 @@ pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Outp
             let ran = exec::run(&program, &real, cwd, limits.max_lines, limits.timeout)?;
             let found = match shape {
                 Shape::Lines if tool == Tool::Findstr => {
-                    Found::Lines(parse_findstr(&ran.lines, &parsed, cwd))
+                    Found::Lines(parse_findstr(&ran.lines, parsed, cwd))
                 }
                 Shape::Lines => Found::Lines(parse_null_lines(&ran.lines, cwd)),
                 Shape::Files => Found::Files(parse_files(&ran.lines, cwd)),
@@ -234,12 +305,12 @@ pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Outp
         Family::Read => {
             let ran = exec::run(&program, argv, cwd, limits.max_lines, limits.timeout)?;
             let mut notes = vec![];
-            let slices = builtin::read_slices(tool, &parsed, &mut notes);
+            let slices = builtin::read_slices(tool, parsed, &mut notes);
             let mut found = raw_content(&ran);
             if let (Found::Content(c), [only]) = (&mut found, slices.as_slice()) {
                 c.path = Some(only.path.clone());
-                let total = builtin::read_text(&cwd.join(&only.path))
-                    .map(|t| t.lines().count())
+                let total = crate::content::read_text(&cwd.join(&only.path))
+                    .map(|t| t.text.lines().count())
                     .ok();
                 c.total_lines = total.map(|t| t as u32);
                 c.first_line = match (only.last, total) {

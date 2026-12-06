@@ -21,6 +21,7 @@ use super::guard::{self, GuardedResolver};
 use super::robots::Robots;
 use super::store::{Cached, Store};
 use crate::config::WebLimits as Limits;
+use crate::content::office;
 
 /// URL del proyecto: el contacto que piden las APIs (Wikimedia) sin datos de la persona.
 const REPOSITORY: &str = "https://github.com/quiro90/unicorn";
@@ -452,7 +453,7 @@ impl SourceClient {
                     self.limiter.defer(wait);
                     backoff *= 2;
                 }
-                200..400 => return raw.page.ensure_textual(),
+                200..400 => return raw.page.ensure_textual(url),
                 code => return Err(NetError::Status(code).into()),
             }
         }
@@ -585,8 +586,13 @@ fn read_raw(response: ureq::http::Response<ureq::Body>, max_bytes: usize) -> std
 /// `Content-Type` o, en HTML, del `<meta charset>` del comienzo; sin ninguna, se deja tal cual.
 /// Lo que no es texto (una descarga) no se toca.
 pub(crate) fn to_utf8(body: Vec<u8>, content_type: Option<&str>, mime: Option<&str>) -> Vec<u8> {
+    // un documento de Office (`…openxmlformats…`) dice `xml` en el tipo, pero es un zip
     let textual = mime.is_none_or(|m| {
-        m.starts_with("text/") || m.contains("xml") || m.contains("json") || m.contains("html")
+        office::Kind::from_mime(m).is_none()
+            && (m.starts_with("text/")
+                || m.contains("xml")
+                || m.contains("json")
+                || m.contains("html"))
     });
     if !textual {
         return body;
@@ -628,10 +634,12 @@ fn meta_charset(head: &[u8]) -> Option<String> {
 }
 
 impl Page {
-    /// Rechaza lo que no es texto; sin `Content-Type` se acepta.
-    fn ensure_textual(self) -> Result<Self> {
+    /// Rechaza lo que no es texto; sin `Content-Type` se acepta. Un documento de Office u ODF
+    /// también pasa: el lector lo convierte a Markdown.
+    fn ensure_textual(self, url: &str) -> Result<Self> {
+        let document = office::Kind::of_response(self.content_type.as_deref(), url).is_some();
         match self.content_type.as_deref() {
-            Some(mime) if !guard::is_textual(mime) => {
+            Some(mime) if !document && !guard::is_textual(mime) => {
                 Err(NetError::NotText(mime.to_owned()).into())
             }
             _ => Ok(self),

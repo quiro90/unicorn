@@ -35,7 +35,7 @@ pub const DB_FILE: &str = "index.db";
 pub enum FileKind {
     /// Texto legible: contenido y esquema guardados.
     Text = 0,
-    /// Supera `MAX_FILE_BYTES`: no se lee.
+    /// Supera `content::MAX_FILE_BYTES`: no se lee.
     Large = 1,
     /// Contiene bytes nulos al principio.
     Binary = 2,
