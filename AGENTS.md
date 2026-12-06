@@ -62,6 +62,7 @@ cd installer/frontend && npm ci && npm run check && npm run build
 cd installer && gofmt -l . && go vet ./... && go test ./...
 ```
 
+- Todo junto y compilado a `out/`: `./unicorn_build.ps1 --test` (Windows) o `./unicorn_build.sh --test`; `--core` solo Rust, `--help` el resto.
 - **Mediciones con poco gasto:** compilar y correr los tests. Los benchmarks largos se corren solo si el usuario los pide.
 
 ## Usar unicorn en este repo

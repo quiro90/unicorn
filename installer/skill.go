@@ -72,8 +72,8 @@ func installSkills(plan Plan, env environment, ui UI) ([]string, error) {
 func readSkill(payload fs.FS, lang language) (string, error) {
 	data, err := fs.ReadFile(payload, skillFileName)
 	if err != nil {
-		return "", fmt.Errorf(lang.text("este instalador no incluye la skill (payload/%s): compílalo con installer/scripts/build.ps1",
-			"this installer does not include the skill (payload/%s): build it with installer/scripts/build.ps1"), skillFileName)
+		return "", fmt.Errorf(lang.text("este instalador no incluye la skill (payload/%s): compílalo con unicorn_build.ps1 o unicorn_build.sh",
+			"this installer does not include the skill (payload/%s): build it with unicorn_build.ps1 or unicorn_build.sh"), skillFileName)
 	}
 	return string(data), nil
 }

@@ -94,14 +94,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
       - name: Compilar y empaquetar
         shell: pwsh
-        run: ./installer/scripts/build.ps1 -Version $env:GITHUB_REF_NAME -Package
+        run: ./unicorn_build.ps1 --version $env:GITHUB_REF_NAME --package
       - uses: actions/upload-artifact@v4
         with:
           name: unicorn-${{ matrix.name }}
           path: |
-            installer/dist/*.zip
-            installer/dist/*.tar.gz
-            installer/dist/*.sha256
+            out/*.zip
+            out/*.tar.gz
+            out/*.sha256
           if-no-files-found: error
 
   release:

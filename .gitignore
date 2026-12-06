@@ -1,4 +1,5 @@
 /target
+/out/
 .unicorn/
 bench/**/*.local.*
 bench/llama.cpp/
@@ -8,7 +9,6 @@ bench/work/
 .codex/
 installer/payload/*
 !installer/payload/README.md
-installer/dist/
 # binarios y temporales del instalador y de pruebas
 *.exe
 *.part

@@ -108,11 +108,11 @@
 
 ## Compilación
 
-`pwsh -File installer/scripts/build.ps1 [-Version vX.Y.Z] [-Package] [-TargetDir …]`: compila unicorn release, copia `unicorn[.exe]` y `skills/unicorn/SKILL.md` a `installer/payload/`, corre `npm ci` y `npm run build` en `frontend/` (el binario embebe `frontend/dist`) y `go build` → `installer/dist/unicorn-manager[.exe]` (`-H windowsgui` en Windows).
+`unicorn_build.ps1` (Windows) y `unicorn_build.sh` (Linux y macOS), en la raíz, con las mismas flags (`--help`): compilan unicorn release a `out/`, copian `unicorn[.exe]` y `skills/unicorn/SKILL.md` a `installer/payload/`, corren `npm ci` (solo si cambió el lock) y `npm run build` en `frontend/` (el binario embebe `frontend/dist`) y `go build` → `out/unicorn-manager[.exe]` (`-H windowsgui` en Windows). `--core` compila solo unicorn; `--test` corre antes las verificaciones de Rust (y, sin `--core`, `svelte-check`, `gofmt`, `go vet` y `go test`) y no compila si fallan; `--clean` borra `out/`, `target/release` y lo intermedio antes y lo intermedio después; `--bench` corre `unicorn admin eval` sobre `tests/fixtures` con `UNICORN_STATS=0`; `--package` y `--version vX.Y.Z` arman el paquete de release (lo usa CI).
 
 - No hace falta `wails3` para compilar: los bindings TS están versionados en `frontend/bindings/`. Se regeneran con `wails3 generate bindings -clean -ts -i -d frontend/bindings` (desde `installer/`) cuando cambia `ManagerService` o sus tipos.
 - Recursos de Windows: `rsrc_windows_{amd64,arm64}.syso` (`wails3 generate syso`), versionados. En Linux, cgo con `libgtk-4-dev` y `libwebkitgtk-6.0-dev`.
-- No se versionan `payload/` (salvo su `README.md`), `dist/`, `frontend/dist/` ni `frontend/node_modules/`. Para la interfaz: `wails3 dev`.
+- No se versionan `out/`, `payload/` (salvo su `README.md`), `frontend/dist/` ni `frontend/node_modules/`. Para la interfaz: `wails3 dev`.
 
 ## Dónde está el código
 

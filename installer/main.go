@@ -9,7 +9,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-// version se fija al compilar con -ldflags "-X main.version=vX.Y.Z" (scripts/build.ps1).
+// version se fija al compilar con -ldflags "-X main.version=vX.Y.Z" (unicorn_build.ps1 y unicorn_build.sh).
 var version = "dev"
 
 // assets es el frontend compilado (installer/frontend, `npm run build`).

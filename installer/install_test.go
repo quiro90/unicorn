@@ -80,8 +80,8 @@ func TestInstallTwiceKeepsPathSingle(t *testing.T) {
 
 func TestInstallBinaryWithoutPayloadExplainsHowToBuild(t *testing.T) {
 	_, err := installBinary(t.TempDir(), fstest.MapFS{"README.md": {Data: []byte("x")}}, spanish)
-	if err == nil || !strings.Contains(err.Error(), "build.ps1") {
-		t.Fatalf("el error debería apuntar a build.ps1: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "unicorn_build") {
+		t.Fatalf("el error debería apuntar a unicorn_build: %v", err)
 	}
 }
 

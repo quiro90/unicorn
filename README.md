@@ -186,25 +186,21 @@ Keys live in the system secure store (Credential Manager, Keychain, Secret Servi
 | Rust (stable, edition 2024) | 1.85+ | `unicorn` |
 | Go | 1.26+ | `unicorn-manager` |
 | Node.js | 24+ | Manager frontend (Svelte) |
-| PowerShell | 7.3+ | `installer/scripts/build.ps1` |
+| PowerShell | 7.3+ | `unicorn_build.ps1` (Windows; Linux and macOS use `unicorn_build.sh`) |
 
 ```
-cargo build --release                         # pure Rust: no C/C++ compiler or CMake
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-
-cd installer/frontend && npm ci && npm run build   # the Manager embeds frontend/dist
-cd installer && go test ./... && go vet ./...
-
-# Unicorn Manager for this system (unicorn + skill embedded)
-pwsh -File installer/scripts/build.ps1 [-Version vX.Y.Z] [-Package] [-TargetDir target]
+./unicorn_build.ps1                 # Windows: unicorn + Unicorn Manager into out/
+./unicorn_build.sh                  # Linux and macOS: the same
+./unicorn_build.ps1 --test          # checks first (Rust, frontend, Go); builds only if they pass
+./unicorn_build.ps1 --core --test   # Rust checks and the unicorn binary only
+./unicorn_build.ps1 --help          # every option: --core --test --clean --bench --package --version
 ```
 
-`build.ps1` writes `installer/dist/unicorn-manager[.exe]` (Wails 3; on Linux it needs `libgtk-4-dev` and `libwebkitgtk-6.0-dev`). With `-Package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`. `installer/payload/` and `installer/dist/` are not versioned.
+Everything lands in `out/` (not versioned): `unicorn[.exe]` and `unicorn-manager[.exe]`, which embeds unicorn and the skill (Wails 3; on Linux it needs `libgtk-4-dev` and `libwebkitgtk-6.0-dev`). Rust is pure: no C/C++ compiler or CMake. With `--package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`.
 
 ## Versions and releases
 
-- **Versioning:** semver tags `vX.Y.Z`, with an optional pre-release suffix such as `-rc.1`. The tag must match `version` in `Cargo.toml` (`[workspace.package]`); `build.ps1` refuses a mismatch.
+- **Versioning:** semver tags `vX.Y.Z`, with an optional pre-release suffix such as `-rc.1`. The tag must match `version` in `Cargo.toml` (`[workspace.package]`); the build scripts refuse a mismatch.
 - **Releasing:** bump the version in `Cargo.toml`, commit, then tag and push:
 
   ```
