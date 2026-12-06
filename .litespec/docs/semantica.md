@@ -36,7 +36,7 @@ Cargar los modelos cuesta ~0,2 s (code) y ~0,7 s (multilingual) por proceso. El 
 - **Solo vectores:** recibe `(modelo, textos)` y devuelve vectores. No busca ni lee archivos: la búsqueda depende de la carpeta, el entorno y los permisos de quien llama.
 - **Canal local, por usuario:** named pipe `unicorn-engine-<hash del home>` en Windows (`FIRST_PIPE_INSTANCE`, sin clientes remotos); `<home>/run/engine.sock` en Unix, en una carpeta 0700 (un socket huérfano se borra si nadie responde). Protocolo: `u32` + JSON, vectores en `f32` LE. Crate `interprocess`.
 - **Instancia única:** el canal es el candado. El cliente se conecta; si no hay nadie, lanza el daemon (sin ventana en Windows, con las manijas estándar no heredables para no colgar a quien lee la salida) y lo espera hasta 8 s; si no llega, carga en su proceso.
-- **Vida:** `engine_idle_minutes` en `config.toml`: por defecto 2, máximo 10, `0` = sin daemon. Cada pedido renueva el plazo. Al cerrarse, integra los eventos pendientes de la [memoria de archivos](memoria.md) (si `[memory] relations_mb` se puede leer).
+- **Vida:** `[semantic] idle_minutes` en `unicorn.toml`: por defecto 2, máximo 10, `0` = sin daemon. Cada pedido renueva el plazo. Al cerrarse, integra los eventos pendientes de la [memoria de archivos](memoria.md) (si `[memory] relations_mb` se puede leer).
 - **Versión:** cada pedido lleva la del binario (versión + tamaño y fecha del ejecutable); si no coincide, el daemon termina y el cliente sigue solo.
 - **Respaldo:** cualquier falla (canal, sandbox que bloquea procesos de fondo, daemon caído o lento; los named pipes no tienen tiempos de espera, así que cada pedido corre en un hilo con tope de 20 s) → el cliente calcula en su proceso. La salida es idéntica con y sin daemon (medido).
 - **Medido:** prosa y web de ~0,85 s a ~0,1 s; la primera consulta cuesta como sin daemon.
@@ -46,7 +46,7 @@ El código está en `neural.rs` (configuración, `Model`, `Blink`, `Engines`, `s
 
 ## Configuración
 
-- `<home>/config.toml` (opcional; el Manager no lo escribe; **es otro archivo que `unicorn.toml`**, y se busca junto a la carpeta `bin/` del binario en uso): `semantic_candidates` (30), `semantic_timeout_s` (15) y `engine_idle_minutes` (2; 0–10). Una clave desconocida o un valor fuera de rango es un error.
+- `[semantic]` del `unicorn.toml` del usuario (`Config::load_user`; en el de un proyecto es un error, porque el daemon es uno solo): `candidates` (30; 10–90), `timeout_secs` (15; 2–60) e `idle_minutes` (2; 0–10). Lo edita la pantalla Avanzado del Manager.
 - `unicorn admin status` muestra `SEMANTIC: blink …` (los dos modelos o por qué falta uno) y `ENGINE: running (pid, models, closes in N s)`, `stopped` u `off`.
 - `unicorn admin similar QUERY [PATH] [--page] [--candidates]` muestra la similitud, el modelo y el texto de cada candidato (calibración); `admin page FILE [Q] --url` reduce una página guardada.
 - `admin eval --mode text` es la línea de base sin motor.

@@ -17,6 +17,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
+ * AdvancedSettings devuelve el catálogo con los valores del unicorn.toml del usuario.
+ */
+export function AdvancedSettings(): $CancellablePromise<$models.Setting[] | null> {
+    return $Call.ByID(3603338725);
+}
+
+/**
  * Apply instala o modifica según lo elegido en la ventana.
  */
 export function Apply(req: $models.ApplyRequest): $CancellablePromise<void> {
@@ -25,6 +32,28 @@ export function Apply(req: $models.ApplyRequest): $CancellablePromise<void> {
 
 export function Diagnostics(): $CancellablePromise<$models.Diagnostics> {
     return $Call.ByID(3459616202);
+}
+
+/**
+ * LlamaDownload baja (o reemplaza) la build del catálogo con esa aceleración.
+ */
+export function LlamaDownload(accel: string): $CancellablePromise<void> {
+    return $Call.ByID(934292483, accel);
+}
+
+/**
+ * LlamaList junta los `llama-server` encontrados, el que está en uso y las builds del catálogo.
+ */
+export function LlamaList(): $CancellablePromise<$models.LlamaInventory> {
+    return $Call.ByID(3109498687);
+}
+
+/**
+ * LlamaRemove borra una build propia (<home>/llama/<accel> entera). Si es la que usa la
+ * memoria de sesiones, primero la desactiva y olvida el servidor.
+ */
+export function LlamaRemove(path: string): $CancellablePromise<void> {
+    return $Call.ByID(3756837243, path);
 }
 
 /**
@@ -98,6 +127,14 @@ export function Reapply(): $CancellablePromise<void> {
 }
 
 /**
+ * ResetAdvanced saca esas claves de unicorn.toml (vuelven a su valor por defecto); sin claves,
+ * todas las del catálogo. Una sección que queda vacía se borra.
+ */
+export function ResetAdvanced(keys: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(297035595, keys);
+}
+
+/**
  * SessionsCancel termina la corrida en curso: lo guardado por bloque queda completo.
  */
 export function SessionsCancel(): $CancellablePromise<void> {
@@ -148,6 +185,13 @@ export function SessionsPlan(): $CancellablePromise<$models.SessionsPlan> {
  */
 export function SessionsRecalibrate(): $CancellablePromise<void> {
     return $Call.ByID(1061415803);
+}
+
+/**
+ * SessionsRemoveModel desactiva la memoria de sesiones y borra el modelo; las notas quedan.
+ */
+export function SessionsRemoveModel(): $CancellablePromise<void> {
+    return $Call.ByID(2569572848);
 }
 
 /**
@@ -202,6 +246,13 @@ export function SessionsStatus(): $CancellablePromise<$models.SessionsStatus> {
 
 export function SessionsTopic(id: number): $CancellablePromise<$models.SessionsTopicView | null> {
     return $Call.ByID(3394915826, id);
+}
+
+/**
+ * SetAdvanced guarda los valores dados ("sección.clave" → valor) en unicorn.toml.
+ */
+export function SetAdvanced(values: { [_ in string]?: any } | null): $CancellablePromise<void> {
+    return $Call.ByID(2222744936, values);
 }
 
 /**

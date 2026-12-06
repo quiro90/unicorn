@@ -12,17 +12,68 @@ use serde::Serialize;
 
 use crate::tokenize::fold;
 
-/// Instrucciones (en inglés; la respuesta va en el idioma de la conversación). La salida no
-/// marca quién dijo qué: con `>` / `>>` o `user:` / `ai:` un modelo de 2B atribuía mal o
-/// copiaba los turnos enteros. Lo que importa para la memoria es en qué quedó cada idea.
-pub const PROMPT: &str = "Extract the knowledge from this conversation between a user and an AI assistant: what was discussed, decided, proposed or left pending, briefly. Keep only the essentials; write names, commands, paths and key numbers exactly, in `backticks`.
-Use one # per topic and one short line per idea, saying whether it was decided, proposed, done, discarded or left pending. Skip greetings, digressions and repetition. Use the language of the conversation.
+/// Instrucciones (en inglés; la respuesta va en el idioma del usuario, ver [`prompt`]). La salida
+/// no marca quién dijo qué: con `>` / `>>` o `user:` / `ai:` un modelo de 2B atribuía mal o
+/// copiaba los turnos enteros. Lo que importa para la memoria es en qué quedó cada idea. Sin
+/// «propuesto»: con ese estado el modelo guardaba «el usuario propuso…» y llamaba decisión a
+/// explicaciones y observaciones; una idea que vale guardar se decidió, se hizo, se descartó o
+/// quedó pendiente.
+pub const PROMPT: &str = "Extract the knowledge from this conversation between a user and an AI assistant.
+Keep only the essentials; write names, commands, paths and key numbers exactly, in `backticks`.
+Use one # per topic and one short line per central idea, saying whether it was decided, done, discarded or left pending. Only concrete facts: skip opinions, greetings, digressions, repetition and irrelevant details.
 
 # <topic>
 - <idea>
 
 End with: Tags: <general key words of the whole conversation>
 If nothing is worth remembering, reply: nothing";
+
+/// Las instrucciones con el idioma en que tienen que salir las notas. «Use the language of the
+/// conversation» no alcanzaba: con respuestas de la IA o documentos en inglés, Gemma escribía
+/// notas en inglés de charlas en español. Por eso Unicorn detecta el idioma del usuario y lo
+/// nombra; si no lo reconoce, pide el de los mensajes del usuario.
+pub fn prompt(user_text: &str) -> String {
+    let language = match language(user_text) {
+        Some(name) => format!("Write every topic, line and tag in {name}."),
+        None => "Write in the language of the user's messages.".to_owned(),
+    };
+    format!("{PROMPT}\n{language}")
+}
+
+/// Palabras muy frecuentes de cada idioma (ya plegadas). Sin las que comparten (`no`, `a`).
+const SPANISH: &[&str] = &[
+    "de", "la", "que", "el", "en", "y", "los", "se", "del", "las", "un", "por", "con", "una",
+    "para", "es", "lo", "como", "mas", "pero", "esto", "esta", "hay", "si", "ya", "tambien",
+];
+const ENGLISH: &[&str] = &[
+    "the", "of", "and", "to", "is", "it", "that", "for", "you", "with", "this", "are", "be", "not",
+    "what", "how", "can", "do", "we", "should",
+];
+/// Coincidencias mínimas para decidir, y cuántas veces más tiene que tener un idioma que el otro.
+const MIN_HITS: usize = 5;
+const MAJORITY: usize = 2;
+
+/// Español o inglés según lo que escribió el usuario; `None` si es poco texto, mezclado u otro
+/// idioma.
+pub fn language(user_text: &str) -> Option<&'static str> {
+    let (mut es, mut en) = (0, 0);
+    // `tokenize` descarta las palabras cortas, que son justo las que dicen el idioma
+    let folded = fold(user_text);
+    for word in folded.split(|c: char| !c.is_alphanumeric()) {
+        es += usize::from(SPANISH.contains(&word));
+        en += usize::from(ENGLISH.contains(&word));
+    }
+    if es + en < MIN_HITS {
+        return None;
+    }
+    if es >= MAJORITY * en.max(1) {
+        Some("Spanish")
+    } else if en >= MAJORITY * es.max(1) {
+        Some("English")
+    } else {
+        None
+    }
+}
 
 /// Un tema extraído (`#`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -48,9 +99,16 @@ pub fn parse(markdown: &str) -> Vec<Note> {
     let mut notes: Vec<Note> = Vec::new();
     // tags que llegaron antes de cualquier título
     let mut loose_tags: Vec<String> = Vec::new();
+    // un bloque de código (a veces el modelo copia un prompt o un comando largo) no es una idea:
+    // sus líneas y las cercas se saltean
+    let mut in_code = false;
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() {
+        if line.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if line.is_empty() || in_code {
             continue;
         }
         if let Some(rest) = tag_line(line) {
@@ -275,6 +333,30 @@ mod tests {
         let md = render(&notes[0], when("2026-12-04T10:00:00Z").as_deref());
         assert!(md.starts_with("# Programación Rust\n## 04/12/26 10:00 UTC\n- Se propusieron"));
         assert!(md.contains("not in the conversation: cargo add egui-nuevo"));
+    }
+
+    #[test]
+    fn code_blocks_are_not_ideas() {
+        let notes = parse(
+            "# Prompt\n- Se propuso esta estructura:\n```\nExtract the knowledge\n```\n- Se eligió.",
+        );
+        assert_eq!(
+            notes[0].lines,
+            vec!["Se propuso esta estructura:", "Se eligió."]
+        );
+    }
+
+    #[test]
+    fn the_prompt_names_the_language_of_the_user() {
+        let es = "¿Cómo quedó el prompt? Quiero que las notas estén en el idioma de la charla y que no se pierda nada.";
+        assert_eq!(language(es), Some("Spanish"));
+        assert!(prompt(es).ends_with("Write every topic, line and tag in Spanish."));
+        let en = "How should we store the notes? I think that SQLite is the right choice for this.";
+        assert_eq!(language(en), Some("English"));
+        // poco texto u otro idioma: el del usuario, sin nombrarlo
+        assert_eq!(language("ok"), None);
+        assert!(prompt("Wie geht es dir heute").ends_with("the language of the user's messages."));
+        assert!(prompt(es).starts_with(PROMPT));
     }
 
     #[test]

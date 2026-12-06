@@ -13,8 +13,10 @@ use crate::tokenize::fold;
 
 /// Peso del vector frente a los tags en común al elegir el tema de una nota.
 const SEMANTIC_WEIGHT: f32 = 0.7;
-/// Puntaje desde el que una nota se suma a un tema existente (calibrado en el paso 00).
-pub const JOIN: f32 = 0.5;
+/// Puntaje desde el que una nota se suma a un tema existente. Medido con `sessions-eval`
+/// (bench/dev/sesiones.md): las uniones correctas dieron 0,60–0,77 y las de conversaciones
+/// distintas 0,53 y 0,57; con 0,5 se armaban temas «cajón de sastre».
+pub const JOIN: f32 = 0.6;
 /// Similitud desde la que una línea nueva reemplaza a una vieja del mismo tema.
 const REPLACE: f32 = 0.85;
 /// Bloques del proyecto en los que un evento pierde la mitad de su peso.
@@ -296,15 +298,20 @@ fn score(vector: Option<&[f32]>, tags: &[String], topic: &Candidate) -> f32 {
     }
 }
 
-/// Inserta las líneas de la nota; cada una reemplaza a las vigentes del tema muy parecidas.
+/// Inserta las líneas de la nota. Entre dos líneas muy parecidas del tema vale la de la
+/// conversación más nueva, no la última procesada: el lote va del historial más reciente al
+/// más viejo, así que una charla vieja puede llegar después de la decisión que la reemplazó.
 fn add_lines(c: &Connection, topic: i64, note: i64, new: &NewNote) -> Result<usize> {
-    let old: Vec<(i64, Vec<f32>)> = {
+    let old: Vec<(i64, Vec<f32>, String)> = {
         let mut stmt = c.prepare(
-            "SELECT id, vector FROM lines WHERE topic = ?1 AND replaced_by IS NULL AND vector IS NOT NULL",
+            "SELECT l.id, l.vector, n.at FROM lines l JOIN notes n ON l.note = n.id
+             WHERE l.topic = ?1 AND l.replaced_by IS NULL AND l.vector IS NOT NULL",
         )?;
-        let rows = stmt.query_map([topic], |r| Ok((r.get(0)?, from_blob(r.get(1)?))))?;
+        let rows = stmt.query_map([topic], |r| {
+            Ok((r.get(0)?, from_blob(r.get(1)?), r.get(2)?))
+        })?;
         rows.filter_map(|r| r.ok())
-            .filter_map(|(id, v)| v.map(|v| (id, v)))
+            .filter_map(|(id, v, at)| v.map(|v| (id, v, at)))
             .collect()
     };
     let mut replaced = 0;
@@ -316,13 +323,19 @@ fn add_lines(c: &Connection, topic: i64, note: i64, new: &NewNote) -> Result<usi
         )?;
         let line = c.last_insert_rowid();
         let Some(v) = vector else { continue };
-        for (id, old_v) in &old {
-            if dot(&v, old_v) >= REPLACE {
-                replaced += c.execute(
-                    "UPDATE lines SET replaced_by = ?2 WHERE id = ?1 AND replaced_by IS NULL",
-                    params![id, line],
-                )?;
+        for (id, old_v, at) in &old {
+            if dot(&v, old_v) < REPLACE {
+                continue;
             }
+            let (older, newer) = if *at <= new.at {
+                (*id, line)
+            } else {
+                (line, *id)
+            };
+            replaced += c.execute(
+                "UPDATE lines SET replaced_by = ?2 WHERE id = ?1 AND replaced_by IS NULL",
+                params![older, newer],
+            )?;
         }
     }
     Ok(replaced)
@@ -568,6 +581,34 @@ mod tests {
         );
         let other = s.write(|c| save(c, p, other, JOIN)).unwrap();
         assert_ne!(other.topic, first.topic);
+    }
+
+    #[test]
+    fn an_older_conversation_processed_later_does_not_replace_a_newer_line() {
+        let (_tmp, mut s, p) = store("sess-topics-order");
+        // el lote procesa primero el historial más reciente
+        let newer = new(
+            "Modelo",
+            &["Se descartó `E2B`."],
+            &[],
+            Some([1.0, 0.0]),
+            "s2",
+        );
+        let newer = s.write(|c| save(c, p, newer, JOIN)).unwrap();
+        let older = new(
+            "Modelo",
+            &["`E2B` queda como opción liviana."],
+            &[],
+            Some([1.0, 0.0]),
+            "s1",
+        );
+        s.write(|c| save(c, p, older, JOIN)).unwrap();
+        assert_eq!(
+            current_lines(s.conn(), newer.topic).unwrap(),
+            vec!["Se descartó `E2B`."]
+        );
+        let all = view(s.conn(), newer.topic, true).unwrap().unwrap();
+        assert!(all.notes[1].lines[0].replaced);
     }
 
     #[test]

@@ -120,6 +120,15 @@ func (s *ManagerService) Stats() Stats { return readStats(s.env.home) }
 
 func (s *ManagerService) Diagnostics() Diagnostics { return diagnose(s.env) }
 
+// working dice si hay una operación en curso (la ventana no se cierra mientras tanto).
+func (s *ManagerService) working() bool {
+	if s.busy.TryLock() {
+		s.busy.Unlock()
+		return false
+	}
+	return true
+}
+
 // run hace una operación a la vez, con su registro y su progreso como eventos.
 func (s *ManagerService) run(lang language, operation func(UI) error) error {
 	if !s.busy.TryLock() {

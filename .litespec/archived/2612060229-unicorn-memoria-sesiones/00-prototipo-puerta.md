@@ -46,7 +46,7 @@ If nothing is worth remembering, reply: nothing
 - [x] Probar marcas de turno en la salida (`>` / `>>`, `user:` / `ai:`): descartadas.
 - [x] Líneas con el estado de cada idea, sin marcas de turno.
 - [x] Respuestas largas de la IA acortadas con `distill` por defecto (comienzo y cierre siempre); `--no-distill` para comparar.
-- [ ] Planilla de calificación (`grading.csv`, una fila por nota) calificada por el usuario.
+- Planilla de calificación (`grading.csv`): **reemplazada** (2026-12-06, decisión del usuario) por la revisión de las 15 notas que hizo el agente con el código final, en `bench/dev/sesiones.md`.
 - [x] Elegir modelo y cuantización (Q5_K_M; Q4 descartado).
 
 ## Datos

@@ -45,6 +45,9 @@ pub fn run(a: RecallArgs) -> Result<String> {
         project: (!a.all).then_some(root.as_str()),
         history: a.history,
         session: &session,
+        limits: unicorn_core::config::Config::load(&start)
+            .unwrap_or_default()
+            .recall,
     };
     Ok(recall(&dir, &query, &vector, now))
 }

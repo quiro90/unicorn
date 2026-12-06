@@ -5,9 +5,10 @@
 //! Piezas separadas: [`tool`] (lista blanca y palabras reservadas), [`exec`] y [`real`]
 //! (ejecución sin shell), [`builtin`] (respaldo), [`found`] (salida normalizada), [`analyze`]
 //! (ranking), [`page`] (render) y [`strikes`].
-mod analyze;
+pub(crate) mod analyze;
 mod args;
 mod builtin;
+mod exclude;
 mod exec;
 mod found;
 mod glob;
@@ -338,12 +339,13 @@ fn local(
     }
     // el motor semántico busca candidatos altos hasta llenar la etapa alta
     intent.fill = config.output.max_candidates;
+    intent.search = config.search.clone();
     let shortcut = if tool.family() == Family::Read {
         shortcut(tool, &parsed, cwd)?
     } else {
         None
     };
-    let out = match shortcut {
+    let mut out = match shortcut {
         Some(out) => out,
         None => match real::run(tool, argv, cwd, &config.run) {
             Ok(out) => out,
@@ -358,6 +360,7 @@ fn local(
         strikes::record(cwd, Status::Error, &config.strikes);
         return Ok(page::error(&out, &message));
     }
+    exclude::apply(&mut out, &config.search.exclude, cwd);
     let paging = Paging {
         out: &out,
         intent: &intent,
@@ -442,6 +445,7 @@ impl Paging<'_> {
                 intent,
                 self.cwd,
                 limits.related_tokens,
+                limits.related_max,
                 |q, texts| crate::neural::similarities(crate::neural::Model::Code, q, texts),
             );
             lines.extend(self.memory_line(top, hits, &lines.join("\n")));
@@ -488,6 +492,7 @@ impl Paging<'_> {
             fingerprint: &fingerprint,
             also,
             relates: &relates,
+            max_shown: self.config.output.often_used_max,
         });
         let (line, suggested) = found.map_or((None, vec![]), |(l, s)| (Some(l), s));
         crate::stats::note_memory(anchors, suggested);
@@ -545,7 +550,7 @@ impl Paging<'_> {
         let unrelated = parts.iter().filter(|(_, r)| !r).count();
         let nothing_related = !parts.is_empty() && unrelated == parts.len();
         // misma regla que con archivos: desde 2 sin relación se omiten (si queda alguna)
-        let omit = !nothing_related && unrelated >= analyze::OMIT_FROM;
+        let omit = !nothing_related && unrelated >= intent.search.omit_unrelated_from;
         let kept: Vec<_> = parts
             .into_iter()
             .filter(|(_, r)| !omit || *r)
@@ -589,8 +594,10 @@ fn rank_files(
 ) -> (Vec<String>, usize, Status) {
     let order = analyze::rank_paths(paths, intent);
     let ordered: Vec<&String> = order.iter().map(|&i| &paths[i]).collect();
-    let (omit, nothing_related) =
-        analyze::unrelated_files(ordered.iter().map(|p| (p.as_str(), intent.relates(p, ""))));
+    let (omit, nothing_related) = analyze::unrelated_files(
+        ordered.iter().map(|p| (p.as_str(), intent.relates(p, ""))),
+        intent.search.omit_unrelated_from,
+    );
     let omitted = omit.len();
     let items: Vec<String> = ordered
         .iter()

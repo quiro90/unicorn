@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // La memoria de sesiones usa `llama-server` (llama.cpp) con un único modelo: Gemma 4 E4B
@@ -74,7 +76,7 @@ func defaultLlamaSystem(getenv func(string) string) llamaSystem {
 	// el catálogo viene embebido y un test comprueba que se lee
 	catalog, _ := loadLlamaCatalog()
 	return llamaSystem{catalog: catalog, goos: runtime.GOOS, goarch: runtime.GOARCH, hasVulkan: func() bool { return vulkanPresent(getenv) },
-		lookPath: exec.LookPath, build: serverBuild, githubHost: githubURL, hfHost: huggingFaceURL,
+		lookPath: exec.LookPath, build: cachedBuild(serverBuild), githubHost: githubURL, hfHost: huggingFaceURL,
 		client: http.DefaultClient}
 }
 
@@ -103,37 +105,78 @@ type LlamaServer struct {
 	Old bool `json:"old"`
 	// Own: lo bajó Unicorn (está en <home>/llama).
 	Own bool `json:"own"`
+	// Accel: vulkan, cpu o metal en las builds propias (el nombre de su carpeta); "" en las
+	// externas, porque averiguarlo obligaría a lanzar el servidor.
+	Accel string `json:"accel"`
+	// Origin: dónde se encontró (unicorn, path, winget, homebrew o custom si se eligió a mano).
+	Origin string `json:"origin"`
 }
+
+// Orígenes de un `llama-server`.
+const (
+	originUnicorn  = "unicorn"
+	originPath     = "path"
+	originWinget   = "winget"
+	originHomebrew = "homebrew"
+	originCustom   = "custom"
+)
+
+type serverCandidate struct{ path, origin string }
 
 // findServers busca `llama-server` en <home>/llama, en el PATH y en las rutas habituales de
 // winget y Homebrew, sin repetir.
 func findServers(home string, sys llamaSystem, getenv func(string) string, catalogBuild int) []LlamaServer {
 	name := serverName(sys.goos)
-	var candidates []string
+	var candidates []serverCandidate
 	own, _ := filepath.Glob(filepath.Join(llamaDir(home), "*", name))
-	candidates = append(candidates, own...)
+	for _, p := range own {
+		candidates = append(candidates, serverCandidate{p, originUnicorn})
+	}
 	if p, err := sys.lookPath(name); err == nil {
-		candidates = append(candidates, p)
+		candidates = append(candidates, serverCandidate{p, originPath})
 	}
 	switch sys.goos {
 	case "windows":
 		if local := getenv("LOCALAPPDATA"); local != "" {
-			candidates = append(candidates, filepath.Join(local, "Microsoft", "WinGet", "Links", name))
+			candidates = append(candidates, serverCandidate{filepath.Join(local, "Microsoft", "WinGet", "Links", name), originWinget})
 		}
 	case "darwin":
-		candidates = append(candidates, "/opt/homebrew/bin/"+name, "/usr/local/bin/"+name)
+		candidates = append(candidates, serverCandidate{"/opt/homebrew/bin/" + name, originHomebrew},
+			serverCandidate{"/usr/local/bin/" + name, originHomebrew})
 	}
 	seen := map[string]bool{}
 	var out []LlamaServer
 	for _, c := range candidates {
-		abs, err := filepath.Abs(c)
+		abs, err := filepath.Abs(c.path)
 		if err != nil || seen[strings.ToLower(abs)] || !fileExists(abs) {
 			continue
 		}
 		seen[strings.ToLower(abs)] = true
-		build := sys.build(abs)
-		out = append(out, LlamaServer{Path: abs, Build: build, Old: build > 0 && build < catalogBuild,
-			Own: insideDir(abs, llamaDir(home))})
+		out = append(out, describeServer(home, sys, abs, c.origin, catalogBuild))
+	}
+	return out
+}
+
+// describeServer arma la ficha de un `llama-server` existente.
+func describeServer(home string, sys llamaSystem, path, origin string, catalogBuild int) LlamaServer {
+	build := sys.build(path)
+	server := LlamaServer{Path: path, Build: build, Old: build > 0 && build < catalogBuild,
+		Own: insideDir(path, llamaDir(home)), Origin: origin}
+	if server.Own {
+		// una build propia está siempre en <home>/llama/<accel>/
+		server.Accel = filepath.Base(filepath.Dir(path))
+		server.Origin = originUnicorn
+	}
+	return server
+}
+
+// buildsFor son las builds del catálogo para este sistema, una por aceleración.
+func (c llamaCatalog) buildsFor(sys llamaSystem) []llamaBuild {
+	var out []llamaBuild
+	for _, b := range c.Builds {
+		if b.OS == sys.goos && b.Arch == sys.goarch {
+			out = append(out, b)
+		}
 	}
 	return out
 }
@@ -355,6 +398,36 @@ func serverBuild(bin string) int {
 	hideWindow(cmd)
 	out, _ := cmd.CombinedOutput()
 	return parseBuild(string(out))
+}
+
+// cachedBuild recuerda la build de cada archivo mientras no cambie: el estado de la memoria de
+// sesiones se pide cada pocos segundos durante una corrida y no conviene lanzar el servidor
+// cada vez.
+func cachedBuild(read func(string) int) func(string) int {
+	type entry struct {
+		mod   time.Time
+		size  int64
+		build int
+	}
+	var mu sync.Mutex
+	cache := map[string]entry{}
+	return func(bin string) int {
+		info, err := os.Stat(bin)
+		if err != nil {
+			return 0
+		}
+		mu.Lock()
+		e, ok := cache[bin]
+		mu.Unlock()
+		if ok && e.mod.Equal(info.ModTime()) && e.size == info.Size() {
+			return e.build
+		}
+		build := read(bin)
+		mu.Lock()
+		cache[bin] = entry{info.ModTime(), info.Size(), build}
+		mu.Unlock()
+		return build
+	}
 }
 
 func parseBuild(text string) int {

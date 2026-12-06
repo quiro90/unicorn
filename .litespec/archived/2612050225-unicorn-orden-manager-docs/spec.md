@@ -20,7 +20,7 @@ Fuera de alcance: Rust, el frontend Svelte (salvo que `npm run check` lo pida), 
 - `preserve`: comportamiento del Manager. Métodos y tipos exportados de `ManagerService` (y por lo tanto `frontend/bindings/`), `installations.json`, entradas de hooks en el JSON de cada cliente, rutas de skills, claves e ids del almacén, `unicorn.toml` (`[ui] language`, `[memory] relations_mb`), PATH, acceso directo, modelos. Compatibilidad **required** para todo eso.
 - `replace`: la organización interna de `installer/*.go` y el formato de las notas de `.litespec/docs/`.
 - Se borra: `storedProviders` (`keys.go`), `config.go` (absorbido por `unicorn_toml.go`), las secciones "Historia" y el detalle de lo hecho en `index.md` (la historia queda en `archived/` y git).
-- Conflicto posible: el spec activo [unicorn-memoria-sesiones](../../specs/2612041421-unicorn-memoria-sesiones/spec.md) tiene en borrador los pasos 06 (Manager) y 07 (docs). Si avanzan antes que este cambio, este se rebasa sobre ellos; si este cierra primero, aquellos usan la estructura nueva.
+- Conflicto posible: el spec activo [unicorn-memoria-sesiones](../2612060229-unicorn-memoria-sesiones/spec.md) tiene en borrador los pasos 06 (Manager) y 07 (docs). Si avanzan antes que este cambio, este se rebasa sobre ellos; si este cierra primero, aquellos usan la estructura nueva.
 
 ## Aceptación global
 

@@ -18,7 +18,7 @@ Fuera de alcance: cerrar pendientes con un umbral de reemplazo más bajo. Primer
 
 `replace`: la regla de coincidencia de `topics::mentions` y las listas `KEEP_MARKERS` y `OPEN_MARKERS`. `preserve`: las firmas de `has_floor`, `start_line` y `cleanup`, y el formato de `sessions.db`. Compatibilidad: `not-applicable`, porque los marcadores se evalúan al leer y no se guarda nada derivado de ellos.
 
-Relación: toca código del cambio [2612041421-unicorn-memoria-sesiones](../../specs/2612041421-unicorn-memoria-sesiones/spec.md), que sigue abierto (paso 07, uso real). No cambia nada de lo que ese cambio verificó.
+Relación: toca código del cambio [2612041421-unicorn-memoria-sesiones](../2612060229-unicorn-memoria-sesiones/spec.md), que sigue abierto (paso 07, uso real). No cambia nada de lo que ese cambio verificó.
 
 ## Paso único: marcadores por palabra
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Navegación del administrador: flechas arriba/abajo entre secciones y Ctrl+1…7 desde
+  // Navegación del administrador: flechas arriba/abajo entre secciones y Ctrl+1…8 desde
   // cualquier lugar (App.svelte).
   import { app, pages, type Page } from '../lib/app.svelte'
   import type { IconName } from '../lib/icons'
@@ -12,8 +12,9 @@
     api: ['key', 'Servicios API', 'API services'],
     stats: ['chart', 'Estadísticas', 'Statistics'],
     memory: ['brain', 'Memorias', 'Memories'],
-    models: ['database', 'Modelos', 'Models'],
+    installed: ['database', 'Instalados', 'Installed'],
     settings: ['settings', 'Configuración', 'Settings'],
+    advanced: ['sliders', 'Avanzado', 'Advanced'],
   }
   let list: HTMLElement
 
@@ -45,5 +46,5 @@
     <span class="dot"></span>
     <div><strong>{app.t('Instalación detectada', 'Installation found')}</strong><small class="mono">{app.state?.home}</small></div>
   </div>
-  <div class="shortcuts"><kbd>Ctrl</kbd>+<kbd>1…7</kbd> {app.t('secciones', 'sections')} · <kbd>Esc</kbd> {app.t('cerrar diálogo', 'close dialog')}</div>
+  <div class="shortcuts"><kbd>Ctrl</kbd>+<kbd>1…8</kbd> {app.t('secciones', 'sections')} · <kbd>Esc</kbd> {app.t('cerrar diálogo', 'close dialog')}</div>
 </aside>

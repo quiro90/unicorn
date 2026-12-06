@@ -14,7 +14,7 @@ Dejar `crates/unicorn-core` y `crates/unicorn-cli` más ordenados y livianos **s
 ## Decisiones y límites
 
 - **Continuidad:** `preserve` en toda la salida de `unicorn` (búsqueda, `web`, hook, `stats`, `admin`, `memory`), los formatos en disco y los argumentos de la CLI; `replace` solo en la estructura interna (módulos, helpers, visibilidad). Compatibilidad `required` con el Manager (Go) que llama a `unicorn` y lee su salida. Borrado autorizado de código muerto sin consumidores (lista en el paso 01).
-- **Fuera de alcance: el trabajo en curso de [memoria de sesiones](../../specs/2612041421-unicorn-memoria-sesiones/spec.md)** (sin commitear): no se tocan `memory/sessions/**`, `cli/src/sessions_eval.rs` ni el lector de `memory/history.rs`. En `admin.rs`, `main.rs`, `memory/mod.rs` y `history.rs` hay cambios sin commitear de ese trabajo: se editan solo las líneas que pide un paso y se conserva lo demás. Lo que se encontró ahí va a "Para el spec de sesiones".
+- **Fuera de alcance: el trabajo en curso de [memoria de sesiones](../2612060229-unicorn-memoria-sesiones/spec.md)** (sin commitear): no se tocan `memory/sessions/**`, `cli/src/sessions_eval.rs` ni el lector de `memory/history.rs`. En `admin.rs`, `main.rs`, `memory/mod.rs` y `history.rs` hay cambios sin commitear de ese trabajo: se editan solo las líneas que pide un paso y se conserva lo demás. Lo que se encontró ahí va a "Para el spec de sesiones".
 - Un helper compartido va al módulo de más abajo que ya existe (`tokenize`, `tokens`, `exec`, `walk`, `chunk`, `semantic`, `index`); no se crean módulos nuevos salvo la división de `run/builtin.rs` (paso 05).
 - Optimizar solo cuando no cambia el resultado: mismo orden y mismos bytes de salida.
 

@@ -3,6 +3,7 @@ mod hook;
 mod memory;
 mod recall;
 mod sessions_eval;
+mod settings;
 mod stats_view;
 
 use std::io::Write;
@@ -39,6 +40,9 @@ enum Command {
     /// Memorias de archivos y de sesiones: corridas, estado, listado y borrado (lo usa el Manager).
     #[command(hide = true)]
     Memory(memory::MemoryArgs),
+    /// Lo ajustable de `unicorn.toml` con sus rangos, y validación (lo usa el Manager).
+    #[command(hide = true)]
+    Settings(settings::SettingsArgs),
     /// Daemon de embeddings (lo lanza unicorn solo; `--stop` lo cierra).
     #[command(hide = true)]
     Engine {
@@ -47,7 +51,7 @@ enum Command {
     },
 }
 
-/// `stats`, `admin`, `recall`, `memory` y `engine` (y la ayuda o la versión) los maneja clap; el
+/// `stats`, `admin`, `recall`, `memory`, `settings` y `engine` (y la ayuda o la versión) los maneja clap; el
 /// resto es un comando conocido.
 fn is_own(first: Option<&str>) -> bool {
     matches!(
@@ -58,6 +62,7 @@ fn is_own(first: Option<&str>) -> bool {
                 | "recall"
                 | "engine"
                 | "memory"
+                | "settings"
                 | "help"
                 | "-h"
                 | "--help"
@@ -74,6 +79,7 @@ fn run_own() -> Result<()> {
         Command::Admin(a) => print!("{}", admin::run(a)?),
         Command::Recall(r) => print!("{}", recall::run(r)?),
         Command::Memory(m) => print!("{}", memory::run(m)?),
+        Command::Settings(a) => print!("{}", settings::run(a)?),
         Command::Engine { stop: true } => {
             unicorn_core::neural::stop_daemon();
         }

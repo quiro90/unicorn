@@ -115,15 +115,22 @@ pub(crate) mod tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
-    /// Servidor en 127.0.0.1 que responde `replies` en orden, una por conexión; devuelve la
-    /// URL base y los cuerpos recibidos.
+    /// Servidor en 127.0.0.1 que responde `replies` en orden (con 200), una por conexión;
+    /// devuelve la URL base y los cuerpos recibidos.
     pub(crate) fn fake_server(replies: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+        fake_server_status(replies.into_iter().map(|r| (200, r)).collect())
+    }
+
+    /// Como [`fake_server`], con el estado HTTP de cada respuesta.
+    pub(crate) fn fake_server_status(
+        replies: Vec<(u16, String)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         std::thread::spawn(move || {
-            for reply in replies {
+            for (status, reply) in replies {
                 let Ok((mut stream, _)) = listener.accept() else {
                     return;
                 };
@@ -143,7 +150,7 @@ pub(crate) mod tests {
                 reader.read_exact(&mut body).unwrap();
                 log.lock().unwrap().push(String::from_utf8(body).unwrap());
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
                     reply.len()
                 );
                 stream.write_all(response.as_bytes()).unwrap();

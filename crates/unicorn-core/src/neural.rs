@@ -16,19 +16,18 @@ use model2vec_rs::model::StaticModel;
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_128;
 
+use crate::config::Semantic;
 use crate::semantic::{self, EmbedEngine, VectorCache};
 use crate::{Candidate, Query, Ranked, Relevance, Retrieved, Route, fuse};
 
-/// Candidatos léxicos que pasan por el modelo (`semantic_candidates`).
+/// Candidatos léxicos que pasan por el modelo, por defecto (`[semantic] candidates`).
 pub const DEFAULT_CANDIDATES: usize = 30;
-/// Tope de tiempo de la fase semántica en segundos (`semantic_timeout_s`).
+/// Tope de tiempo de la fase semántica en segundos, por defecto (`[semantic] timeout_secs`).
 pub const DEFAULT_TIMEOUT_S: f64 = 15.0;
-/// Minutos que el daemon de embeddings sigue vivo sin uso (`engine_idle_minutes`); 0 = sin
+/// Minutos que el daemon de embeddings sigue vivo sin uso (`[semantic] idle_minutes`); 0 = sin
 /// daemon, cada consulta carga los modelos.
 pub const DEFAULT_IDLE_MINUTES: u64 = 2;
-/// Más de esto no: los modelos ocupan ~330 MB mientras el daemon vive.
-pub const MAX_IDLE_MINUTES: u64 = 10;
-/// Ventanas de `semantic_candidates` como máximo cuando se pide llenar la etapa alta.
+/// Ventanas de `[semantic] candidates` como máximo cuando se pide llenar la etapa alta.
 pub const MAX_WINDOWS: usize = 3;
 
 /// Cuánto se espera a que arranque un daemon recién lanzado (cargar el modelo de texto en
@@ -116,60 +115,9 @@ pub fn installation_home() -> Option<PathBuf> {
         .flatten()
 }
 
-/// `config.toml` del instalador (opcional): ajustes del motor semántico.
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Config {
-    pub semantic_candidates: usize,
-    pub semantic_timeout_s: f64,
-    pub engine_idle_minutes: u64,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            semantic_candidates: DEFAULT_CANDIDATES,
-            semantic_timeout_s: DEFAULT_TIMEOUT_S,
-            engine_idle_minutes: DEFAULT_IDLE_MINUTES,
-        }
-    }
-}
-
-impl Config {
-    /// `<home>/config.toml`; sin él, los valores por defecto.
-    pub fn load() -> Result<Self> {
-        let Some(path) = installation_home().map(|h| h.join("config.toml")) else {
-            return Ok(Self::default());
-        };
-        if !path.try_exists()? {
-            return Ok(Self::default());
-        }
-        Self::parse(&std::fs::read_to_string(&path)?)
-            .with_context(|| format!("configuración inválida en {}", path.display()))
-    }
-
-    pub fn parse(text: &str) -> Result<Self> {
-        let cfg: Self = toml::from_str(text)?;
-        if cfg.semantic_candidates == 0
-            || cfg.semantic_timeout_s.is_nan()
-            || cfg.semantic_timeout_s <= 0.0
-        {
-            bail!("semantic_candidates y semantic_timeout_s deben ser mayores que 0");
-        }
-        if cfg.engine_idle_minutes > MAX_IDLE_MINUTES {
-            bail!("engine_idle_minutes va de 0 (sin daemon) a {MAX_IDLE_MINUTES}");
-        }
-        Ok(cfg)
-    }
-
-    /// Cuánto vive el daemon sin uso; `None` = sin daemon.
-    pub fn engine_idle(&self) -> Option<Duration> {
-        (self.engine_idle_minutes > 0).then(|| Duration::from_secs(self.engine_idle_minutes * 60))
-    }
-
-    fn timeout(&self) -> Duration {
-        Duration::try_from_secs_f64(self.semantic_timeout_s).unwrap_or(Duration::from_secs(15))
-    }
+/// `[semantic]` del `unicorn.toml` del usuario: el daemon es uno para todos los proyectos.
+fn semantic() -> Result<Semantic> {
+    Ok(crate::config::Config::load_user()?.semantic)
 }
 
 /// Carpeta instalada de `model`: `<home>/models/<dir_name>`.
@@ -187,7 +135,7 @@ fn model_dir(model: Model) -> Result<PathBuf> {
 
 /// Línea `SEMANTIC: blink …` de `unicorn admin status`.
 pub fn semantic_status() -> String {
-    if let Err(e) = Config::load() {
+    if let Err(e) = semantic() {
         return format!("SEMANTIC: blink (config inválida: {e:#})\n");
     }
     let parts: Vec<String> = Model::ALL
@@ -279,9 +227,9 @@ impl EmbedEngine for Blink {
 }
 
 /// `unicorn engine`: el daemon de esta instalación, con los modelos cargados en este proceso.
-/// Termina enseguida si el daemon está apagado (`engine_idle_minutes = 0`) o ya hay uno vivo.
+/// Termina enseguida si el daemon está apagado (`[semantic] idle_minutes = 0`) o ya hay uno vivo.
 pub fn run_daemon() -> Result<()> {
-    let Some(idle) = Config::load()?.engine_idle() else {
+    let Some(idle) = semantic()?.engine_idle() else {
         return Ok(());
     };
     let home = installation_home().context("unicorn engine corre desde <home>/bin")?;
@@ -310,10 +258,10 @@ pub fn stop_daemon() -> bool {
 /// Línea `ENGINE:` de `unicorn admin status`.
 pub fn engine_status() -> String {
     match (
-        Config::load().ok().and_then(|c| c.engine_idle()),
+        semantic().ok().and_then(|c| c.engine_idle()),
         installation_home(),
     ) {
-        (None, _) => "ENGINE: off (engine_idle_minutes = 0)\n".into(),
+        (None, _) => "ENGINE: off ([semantic] idle_minutes = 0)\n".into(),
         (_, None) => "ENGINE: stopped (not installed)\n".into(),
         (Some(_), Some(home)) => match crate::engine::status(&crate::engine::Endpoint::of(&home)) {
             Some(s) => format!(
@@ -345,9 +293,9 @@ impl<'a> Engines<'a> {
         }
     }
 
-    /// Los modelos instalados: del daemon si está activo (`engine_idle_minutes` > 0), y si no
+    /// Los modelos instalados: del daemon si está activo (`[semantic] idle_minutes` > 0), y si no
     /// responde, cargados en este proceso. El resultado es el mismo por las dos vías.
-    pub(crate) fn installed(cfg: &Config) -> Engines<'static> {
+    pub(crate) fn installed(cfg: &Semantic) -> Engines<'static> {
         let daemon = cfg.engine_idle().zip(installation_home());
         Engines::new(move |m| {
             if let Some((_, home)) = &daemon {
@@ -395,8 +343,8 @@ pub struct Embedded {
 /// Vectores y similitud con `query` de cada texto según `model` (la reducción de páginas los
 /// usa para TextRank, temas y repetidos). `None` si falta el modelo o venció el tope.
 pub fn embed(model: Model, query: &str, texts: &[String]) -> Option<Embedded> {
-    let cfg = Config::load().ok()?;
-    let deadline = Instant::now() + cfg.timeout();
+    let cfg = semantic().ok()?;
+    let deadline = Instant::now() + cfg.timeout;
     let cache_file = crate::index::temp_state_dir().join(semantic::CACHE_FILE);
     let mut cache = VectorCache::open(&cache_file).ok()?;
     let mut engines = Engines::installed(&cfg);
@@ -439,7 +387,7 @@ pub fn candidate_similarities(query: &str, candidates: &[Candidate]) -> Vec<(Mod
 /// Recuperación léxica reordenada por Blink. Sin modelo: el léxico, con el aviso `SEMANTIC:`
 /// (o error si la evaluación pidió solo similitud).
 pub fn retrieve(q: &Query, options: &NeuralOptions) -> Result<Retrieved> {
-    let cfg = Config::load()?;
+    let cfg = semantic()?;
     let semantic_only = options.semantic_only;
     let mut lexical = q.clone();
     if semantic_only {
@@ -451,7 +399,7 @@ pub fn retrieve(q: &Query, options: &NeuralOptions) -> Result<Retrieved> {
         return Ok(result);
     }
     let query = options.semantic_query.as_deref().unwrap_or(&q.text);
-    let deadline = Instant::now() + cfg.timeout();
+    let deadline = Instant::now() + cfg.timeout;
     let mut engines = Engines::installed(&cfg);
     let mut enrich = |result: &mut Retrieved| -> Result<()> {
         let mut cache = VectorCache::open(&cache_path(q)?)?;
@@ -460,7 +408,7 @@ pub fn retrieve(q: &Query, options: &NeuralOptions) -> Result<Retrieved> {
             query,
             &mut engines,
             &mut cache,
-            cfg.semantic_candidates,
+            cfg.candidates,
             options.fill,
             semantic_only,
             deadline,
@@ -992,21 +940,5 @@ mod tests {
                 .unwrap();
             assert!(dot(&q, &vecs[0]) > dot(&q, &vecs[1]));
         }
-    }
-
-    #[test]
-    fn config_defaults_and_values() {
-        let cfg = Config::parse("").unwrap();
-        assert_eq!(cfg.semantic_candidates, 30);
-        let cfg = Config::parse("semantic_candidates = 10\nsemantic_timeout_s = 5\n").unwrap();
-        assert_eq!((cfg.semantic_candidates, cfg.semantic_timeout_s), (10, 5.0));
-        assert!(Config::parse("semantic = \"qwen\"").is_err());
-        assert!(Config::parse("semantic_candidates = 0").is_err());
-        assert_eq!(cfg.engine_idle_minutes, DEFAULT_IDLE_MINUTES);
-        let off = Config::parse("engine_idle_minutes = 0").unwrap();
-        assert_eq!(off.engine_idle(), None);
-        let ten = Config::parse("engine_idle_minutes = 10").unwrap();
-        assert_eq!(ten.engine_idle(), Some(Duration::from_secs(600)));
-        assert!(Config::parse("engine_idle_minutes = 11").is_err());
     }
 }

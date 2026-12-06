@@ -57,16 +57,6 @@
   <div class="glass card">
     <h2>{app.t('Mantenimiento', 'Maintenance')}</h2>
     <div class="list">
-      <div class="listrow soon-box" aria-disabled="true">
-        <span class="tile-icon"><Icon name="refresh" /></span>
-        <div class="body"><h3>{app.t('Actualizaciones', 'Updates')}</h3><p>{app.t('Verificar y descargar versiones nuevas del motor y del Manager.', 'Check and download new versions of the engine and the Manager.')}</p></div>
-        <span class="soon-tag">{app.t('Próximamente', 'Soon')}</span>
-      </div>
-      <div class="listrow soon-box" aria-disabled="true">
-        <span class="tile-icon"><Icon name="spark" /></span>
-        <div class="body"><h3>{app.t('Avisar cuando haya una versión nueva', 'Notify about new versions')}</h3><p>{app.t('Aviso dentro del Manager.', 'Notice inside the Manager.')}</p></div>
-        <Toggle on={false} label={app.t('Avisos de actualización', 'Update notices')} disabled onchange={() => {}} />
-      </div>
       <button type="button" class="listrow button" onclick={reapply}>
         <span class="tile-icon"><Icon name="refresh" /></span>
         <div class="body"><h3>{app.t('Reaplicar instalación', 'Reapply installation')}</h3><p>{app.t('Vuelve a copiar el binario, la skill y los hooks y verifica los modelos, con la configuración actual.', 'Copies the binary, skill and hooks again and verifies the models, with the current configuration.')}</p></div><Icon name="chevron" />

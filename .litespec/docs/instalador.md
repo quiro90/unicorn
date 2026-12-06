@@ -6,7 +6,7 @@
 
 1. `main.go` abre la ventana sin marco y registra `ManagerService`. La ventana pide `State()`:
    - sin `~/.unicorn/bin/unicorn[.exe]`: el **asistente** (Bienvenida → Agentes → Servicios API → Confirmar → Instalación; `views/Wizard.svelte`);
-   - con instalación: el **administrador** (Resumen, Agentes, Servicios API, Estadísticas, Memorias, Modelos, Configuración).
+   - con instalación: el **administrador** (Resumen, Agentes, Servicios API, Estadísticas, Memorias, Instalados, Configuración, Avanzado; Ctrl+1…8). `app.go(página, pestaña)` abre otra página en una pestaña (Memorias › Sesiones, Instalados › Programas).
 2. **Instalar o modificar:** `Apply(ApplyRequest)` → `newPlan` valida clientes, perfiles (solo detectados) y proveedores → `install()` (`install.go`), en orden:
    1. carpetas `~/.unicorn/{bin,models,tmp}`;
    2. `unicorn engine --stop` (en Windows un binario en uso no se puede pisar), copia del binario y de la **copia del Manager** (`bin/unicorn-manager[.exe]`; no se copia sobre sí misma);
@@ -25,7 +25,8 @@
 - Una operación a la vez (`run` con `TryLock`; la segunda devuelve "hay otra operación en curso"). `Info`/`Warn`/`Progress` llegan como eventos `manager:log` y `manager:progress` (`eventui.go`, un evento por punto porcentual).
 - Los errores salen en el idioma de la operación (`lang.text`), salvo los internos de `readTOML` y el detalle de `json_edit.go`.
 - `AddPath` y `Shortcut` en falso no quitan nada: quitar es `SetPath(false)` y `SetShortcut(false)`.
-- Los métodos `Memory*`, `SetLanguage`, `SetMemoryBudget` y los `Sessions*` cortos no pasan por `run`; `SessionsEnable` y `SessionsRecalibrate` sí (descargan y calibran, con registro).
+- Los métodos `Memory*`, `SetLanguage`, `SetMemoryBudget`, `*Advanced*` y los `Sessions*` cortos, `LlamaList` y `LlamaRemove` no pasan por `run`; `SessionsEnable`, `SessionsRecalibrate` y `LlamaDownload` sí (descargan y calibran, con registro).
+- **En la ventana:** `app.run` muestra la operación en un diálogo (`OperationModal`) o, en `SessionsEnable` y `SessionsRecalibrate`, como aviso en una esquina (`OperationToast`: progreso, «Ver detalle» con el registro, «Listo» o el error), con la ventana usable. Una segunda operación avisa y no arranca. Mientras corre una, la ventana no se cierra: el botón propio avisa y Go cancela `WindowClosing` (Alt+F4, barra de tareas) con `ManagerService.working`.
 
 | Método | Qué hace |
 |---|---|
@@ -37,6 +38,8 @@
 | `Stats()`, `Diagnostics()` | Lectura de `stats.json` y estado de la instalación. |
 | `Memory*`, `SetMemoryBudget` | Pestaña Memorias, relaciones de archivos (abajo). |
 | `Sessions*` | Pestaña Memorias, sesiones (abajo). |
+| `LlamaList`, `LlamaDownload`, `LlamaRemove`, `SessionsRemoveModel` | Página Instalados (abajo). |
+| `AdvancedSettings`, `SetAdvanced`, `ResetAdvanced` | Pestaña Avanzado (abajo). |
 
 ### Clientes, skill y hooks (`clients.go`, `skill.go`, `hooks.go`)
 
@@ -68,16 +71,34 @@
 ### Memoria de sesiones (`sessions.go`, `llama.go`, `schedule.go`, `views/Sessions.svelte`)
 
 - **Activar** (`SessionsPlan`, `SessionsEnable`): `findServers` busca `llama-server` en `<home>/llama/*/`, el PATH, los enlaces de winget y Homebrew, y lee su build con `--version` (más viejo que el catálogo: se marca). Si no se elige uno, se baja la build del catálogo embebido `llama.json` (releases de `ggml-org/llama.cpp`, versión fija, tamaño y sha256): Vulkan si existe el cargador del sistema (`vulkan-1.dll`, `libvulkan.so.1`), si no CPU; en macOS con Apple Silicon, Metal. Se extrae a `<home>/llama/<vulkan|cpu|metal>/` sin la carpeta raíz del paquete, rechazando rutas fuera de la carpeta. El modelo (Gemma 4 E4B Q5_K_M, revisión fija de Hugging Face) va a `<home>/models/gemma-4-e4b/` con el mismo `fetchVerified` que los Blink. La ventana muestra los tamaños y pide confirmación antes.
-- **Calibrar:** `unicorn memory sessions-calibrate --server --model` (`calibrate.rs`, hasta una hora): prueba `-ngl 99 -ub 256|128|64 -fa off` y CPU con una entrada del tamaño de un bloque y elige la más rápida que termina. Los flags elegidos van a `[sessions] args`; la calibración y el intervalo, a `memory/sessions-setup.json` (para «Volver a lo calibrado»).
-- **`[sessions]`** en `unicorn.toml`: `enabled`, `server`, `model` (rutas absolutas), `args`, `budget_mb` (300–3072). **Avanzado** edita el `llama-server` y los flags (texto separado por espacios), vuelve a lo calibrado o calibra de nuevo.
+- **Calibrar:** `unicorn memory sessions-calibrate --server --model` (`calibrate.rs`, hasta una hora): prueba `-ngl 99 -ub 256|128|64 -fa off` y CPU con una entrada del tamaño de un bloque y elige la más rápida que termina. Si después `llama-server` se cae en una corrida, la corrida misma baja un escalón y lo deja en `[sessions] args` ([memoria.md](memoria.md#memoria-de-sesiones)). Los flags elegidos van a `[sessions] args`; la calibración y el intervalo, a `memory/sessions-setup.json` (para «Volver a lo calibrado»).
+- **`[sessions]`** en `unicorn.toml`: `enabled`, `server`, `model` (rutas absolutas), `args`, `budget_mb` (300–3072). **Avanzado** (al final de la subpestaña) edita los flags (texto separado por espacios), vuelve a lo calibrado o calibra de nuevo; el `llama-server` se cambia desde Instalados.
+- **Pantalla:** sin activar, una tarjeta en 3 pasos (Motor, Modelo, Frecuencia) con la opción recomendada marcada y por qué. Activa: franja de estado (`SessionsStatus.engine`: build, aceleración, ruta y origen del `llama-server` en uso; **Cambiar** lleva a Instalados › Programas; **Desactivar**), métricas, Procesar (único selector de intervalo), Espacio, proyectos y temas, Avanzado.
 - **Tarea programada** cada 5, 15 (por defecto), 30 o 60 min: Windows `schtasks` que corre `unicorn-manager.exe --sessions` (aplicación de ventana: lanza `unicorn memory sessions` sin consola y termina); Linux `unicorn-sessions.service` y `.timer` de systemd de usuario; macOS `dev.unicorn.sessions.plist` en `~/Library/LaunchAgents` (`RunAtLoad`). Desactivar la quita; lo guardado queda.
 - **Desactivación sola:** si `SessionsStatus` ve `enabled` con `missing` (falta el servidor o el modelo), escribe `enabled = false`, quita la tarea y avisa; los datos quedan y activar de nuevo vuelve a descargar.
 - **Explorar:** proyectos → temas (búsqueda por título o tag, páginas de 25) → tema con sus notas (fecha, agente, sesión, líneas reemplazadas tachadas, fragmentos sin respaldo); borrar nota, tema, proyecto o todo; excluir; procesar ahora y cancelar.
 
+### Instalados (`installed.go`, `views/Installed.svelte`)
+
+- **Modelos:** los dos Blink («Requerido»: se revisan con `VerifyModels`, no se borran) y Gemma 4 E4B (ruta, tamaño y si está descargado, de `SessionsPlan.model`). **Borrar Gemma** (`SessionsRemoveModel`) escribe `enabled = false`, quita `model` de `[sessions]` y la tarea, y borra `<home>/models/gemma-4-e4b/`; las notas quedan. Si falta, la tarjeta lleva a activar la memoria (la descarga es de `SessionsEnable`).
+- **Programas:** `LlamaList` devuelve los `llama-server` de `findServers` con `accel` (en los propios, el nombre de la carpeta; en los externos, vacío: no se lanza el servidor para saberlo) y `origin` (`unicorn`, `path`, `winget`, `homebrew`; `custom` si `[sessions] server` no está entre los encontrados), cuál está en uso y las builds del catálogo para el sistema (recomendada por `pick`, instalada o no). **Usar este** (solo con la memoria activa) llama a `SessionsSetServer` y calibra de nuevo. **Descargar** (`LlamaDownload(accel)`) usa `installBuild`; una aceleración fuera del catálogo da error. **Borrar** (`LlamaRemove`) solo acepta un archivo dentro de `<home>/llama/<accel>/` y borra esa carpeta entera; si contiene el `llama-server` en uso, primero desactiva la memoria y quita `server` de `[sessions]`. Un `llama-server` externo nunca se borra.
+- La build de cada `llama-server` se recuerda por ruta, fecha y tamaño (`cachedBuild`): el estado se pide cada 3 s durante una corrida.
+
+### Resumen y Estadísticas
+
+- Resumen: métricas, **Uso** (tokens evitados frente a entregados, consultas, tiempo medio y caché; solo si hay `stats.json`), **Estado de instalación** (CLI, Blink, memoria de sesiones con el motor en uso, búsqueda web) y accesos rápidos. No se muestran funciones que no existen.
+
+### Avanzado (`advanced.go`, `views/Advanced.svelte`)
+
+- Pestañas **Búsqueda y lectura** y **Web** (por `tab` del catálogo), con grupos por `group` y la advertencia fija arriba de las dos: modificar solo si se sabe qué hacen. Cada fila: nombre en lenguaje común y una línea de qué afecta (textos es/en por clave en la vista); el nombre técnico, el rango y el valor por defecto en el `title` del nombre, y la clave al pasar el mouse. Pesos con deslizador, bytes en KB, exclusiones una por línea. Los cambios quedan en borrador hasta **Guardar**; restablecer por fila o todo (con confirmación).
+
+- `AdvancedSettings` corre `unicorn settings`: el catálogo de Rust (`config::catalog`) con clave, pestaña, grupo, unidad, tipo (`int`, `float`, `globs`), rango, valor por defecto y valor del `unicorn.toml` del usuario. El Manager no repite rangos.
+- `SetAdvanced` (`sección.clave` → valor) y `ResetAdvanced` (claves; vacío = todas) solo tocan claves del catálogo. Escriben el archivo entero en `unicorn.toml.check`, lo validan con `unicorn settings --check` y recién entonces lo renombran: lo que Rust rechaza no llega al archivo y su mensaje vuelve a la ventana. Un entero llega de la ventana como `float64` y se escribe como entero.
+
 ### Estadísticas, diagnóstico y modelos
 
 - `stats.go` lee `stats.json` **sin escribirlo** (`v: 1`): totales y por proyecto (consultas, búsquedas, tiempo medio, histograma de 16 rangos, tokens entregados y evitados, % de caché, indexaciones). Sin archivo → `reason: missing`; otra versión o JSON inválido → `reason: format`. No hay datos por día ni por agente.
-- `diagnostics.go`: `unicorn --version` (tope de 5 s), si existen binario, Manager, `unicorn.toml`, `stats.json` y acceso directo, PATH, y por modelo si están sus archivos con el tamaño del catálogo (el sha256 lo comprueba `VerifyModels`). El estado del daemon no se informa.
+- `diagnostics.go`: `unicorn --version` (tope de 5 s), si existen binario, Manager, `unicorn.toml`, `stats.json` y acceso directo, PATH, y por modelo si están sus archivos con el tamaño del catálogo (el sha256 lo comprueba `VerifyModels`). Si el GGUF de `[sessions] model` está en disco, suma esa entrada con `sessions: true`; «Revisar modelos» no la toca (su descarga y su sha256 son de `sessions.go`) e Instalados muestra Gemma desde `SessionsPlan`. El estado del daemon no se informa.
 - Catálogo embebido `models.json`: `blink-code-16M` (~63 MB) y `blink-multilingual-64M` (~255 MB; MB de 1.048.576 bytes, como en la pantalla), revisión fija de Hugging Face, tamaño y sha256 por archivo. Se descarga a `<archivo>.part` y se renombra solo si el sha256 coincide; lo correcto se reutiliza.
 
 ### PATH y acceso directo (`path*.go`, `shortcut*.go`)
@@ -102,6 +123,7 @@
 | `clients.go`, `providers.go`, `models.go` (`models.json`) | catálogos: clientes, API y modelos |
 | `binary.go`, `skill.go`, `hooks.go`, `json_edit.go`, `keys.go`, `unicorn_toml.go`, `registry.go` | lo que se escribe en el equipo |
 | `memory.go`, `sessions.go`, `stats.go`, `diagnostics.go` | pestañas que leen de Unicorn |
+| `installed.go` | inventario y borrado de `llama-server` y Gemma (página Instalados) |
 | `llama.go` (`llama.json`), `schedule.go` | `llama-server` y modelo de la memoria de sesiones, tarea programada |
 | `environment.go`, `fsutil.go`, `path*.go`, `shortcut*.go`, `proc_*.go`, `selfremove_*.go`, `locale_*.go`, `lang.go` | entorno inyectable y diferencias por sistema |
 
@@ -113,5 +135,6 @@
 - Linux y macOS en una máquina real (incluido el `.app`).
 - `unicorn.exe` bloqueado por un cliente abierto; instalar encima con el daemon vivo en Windows.
 - Los hooks en cada cliente real.
+- La pantalla Avanzado en la ventana real (guardar, restablecer, error de rango), el aviso de la memoria de sesiones con la ventana usable, el cierre bloqueado (botón, Alt+F4 y barra de tareas), la página Instalados (usar, bajar y borrar un `llama-server`, borrar Gemma), la franja de estado de Sesiones y la tarjeta Uso del Resumen: se revisa con el próximo release.
 - La memoria de sesiones de punta a punta desde la ventana (descarga real, calibración y tarea programada), y la tarea en Linux y macOS.
-- La opción CUDA y MLX (`mlx-lm`) en macOS no están: Vulkan cubre NVIDIA, AMD e Intel; macOS usa Metal.
+- CUDA y MLX (`mlx-lm`) están descartados por ahora: Vulkan cubre NVIDIA, AMD e Intel, CUDA pesa 230–600 MB más y macOS usa Metal.

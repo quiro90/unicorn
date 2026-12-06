@@ -11,6 +11,8 @@ export type {
     CalibrationTrial,
     ClientState,
     Diagnostics,
+    LlamaBuildOption,
+    LlamaInventory,
     LlamaServer,
     LogEvent,
     MemoryFile,
@@ -37,6 +39,7 @@ export type {
     SessionsStatus,
     SessionsTopicInfo,
     SessionsTopicView,
+    Setting,
     State,
     Stats
 } from "./models.js";

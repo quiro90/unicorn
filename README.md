@@ -25,7 +25,7 @@ Unicorn keeps two local memories for each project. **File memory** learns which 
 - **Local LLM:** only session memory, in the background and opt-in.
 - **Third-party LLMs:** only the optional smart web APIs, with your keys.
 
-Local search works offline. Lexical ranking selects candidates and two Blink embedding models refine their order by meaning. `blink-code-16M` handles code and `blink-multilingual-64M` handles text in over 100 languages. Unicorn caches the vectors. By default, the semantic step has a 15-second limit and `unicorn engine` keeps the models in memory for 2 minutes after the last query. The `engine_idle_minutes` setting in `~/.unicorn/config.toml` controls that interval (0–10, 0 disables the daemon).
+Local search works offline. Lexical ranking selects candidates and two Blink embedding models refine their order by meaning. `blink-code-16M` handles code and `blink-multilingual-64M` handles text in over 100 languages. Unicorn caches the vectors. By default, the semantic step has a 15-second limit and `unicorn engine` keeps the models in memory for 2 minutes after the last query. The `[semantic] idle_minutes` setting in `~/.unicorn/unicorn.toml` controls that interval (0–10, 0 disables the daemon); it can be changed from the Manager's Advanced section.
 
 File memory uses Git and usage records to relate paths. When conversations are ready to process, session memory runs **Gemma 4 E4B** (`Q5_K_M`) locally with **`llama-server`** (~5.1 GB model, downloaded and calibrated by the Manager when you turn it on). Gemma writes the notes in the background. Unicorn groups them using Blink and tags. `recall` searches the saved notes without running the LLM.
 
@@ -51,7 +51,7 @@ The Manager writes:
 - for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries and keeps a `.bak-unicorn` backup. Codex asks once to approve the hook with `/hooks`;
 - optionally, a shortcut: Start menu (Windows), `~/.local/share/applications` (Linux) or `~/Applications` (macOS).
 
-Use the Manager to configure agents, API services, models, and settings, view statistics, run diagnostics, or uninstall Unicorn. Under **Memories → File relations**, you can explore relationships or exclude projects. Under **Memories → Sessions**, you can enable session memory, calibrate the local model, schedule processing, and browse notes by project and topic. [Manager guide (Spanish)](.litespec/docs/instalador.md)
+Use the Manager to configure agents, API services, and settings, view statistics, run diagnostics, or uninstall Unicorn. **Installed** shows the models and programs on disk (the Blink models, Gemma and each `llama-server`), which one session memory uses, and lets you download or delete what Unicorn installed. Under **Memories → File relations**, you can explore relationships or exclude projects. Under **Memories → Sessions**, you can enable session memory, calibrate the local model, schedule processing, and browse notes by project and topic. [Manager guide (Spanish)](.litespec/docs/instalador.md)
 
 ## Usage
 

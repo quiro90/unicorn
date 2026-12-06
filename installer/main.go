@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 // version se fija al compilar con -ldflags "-X main.version=vX.Y.Z" (scripts/build.ps1).
@@ -41,7 +42,7 @@ func main() {
 		Mac:         application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 	})
 	// sin marco: la barra con el logo, el tema y los botones de ventana la dibuja el frontend
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "Unicorn Manager",
 		Width:            1180,
 		Height:           780,
@@ -50,6 +51,13 @@ func main() {
 		Frameless:        true,
 		BackgroundColour: application.NewRGB(212, 243, 235),
 		URL:              "/",
+	})
+	// cerrar a mitad de una descarga o una calibración deja archivos a medias: mientras hay una
+	// operación, Alt+F4 o la barra de tareas no cierran (la ventana avisa con su propio botón)
+	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if service.working() {
+			e.Cancel()
+		}
 	})
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

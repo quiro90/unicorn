@@ -280,6 +280,31 @@ func TestDiagnoseReportsInstallation(t *testing.T) {
 	}
 }
 
+func TestDiagnoseListsTheSessionsModelOnlyWhenItIsOnDisk(t *testing.T) {
+	service, _, _ := testService(t)
+	catalog, err := loadLlamaCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gguf := filepath.Join(catalog.Model.dir(service.env.home), catalog.Model.Files[0].Name)
+	config := "[sessions]\nmodel = '" + filepath.ToSlash(gguf) + "'\n"
+	if err := os.WriteFile(unicornConfigPath(service.env.home), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d := service.Diagnostics(); len(d.Models) != 2 {
+		t.Fatalf("sin el GGUF no se lista: %+v", d.Models)
+	}
+	touch(t, gguf, "gguf")
+	d := service.Diagnostics()
+	if len(d.Models) != 3 {
+		t.Fatalf("modelos: %+v", d.Models)
+	}
+	m := d.Models[2]
+	if !m.Sessions || !m.Present || m.Name != catalog.Model.Name || m.License != catalog.Model.License || m.Bytes != 4 {
+		t.Errorf("modelo de sesiones: %+v", m)
+	}
+}
+
 func TestInitialLanguage(t *testing.T) {
 	env, _ := testEnvironment(t)
 	if got := initialLanguage(withVars(env, map[string]string{"LANG": "es_AR.UTF-8"})); got != spanish {
@@ -298,6 +323,20 @@ func TestInitialLanguage(t *testing.T) {
 }
 
 // TestErrorsFollowTheLanguage: un error que llega a la ventana sale en el idioma de la operación.
+func TestWorkingIsTrueOnlyDuringAnOperation(t *testing.T) {
+	service, _, _ := testService(t)
+	if service.working() {
+		t.Fatal("sin operación")
+	}
+	var during bool
+	if err := service.run(spanish, func(UI) error { during = service.working(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !during || service.working() {
+		t.Fatalf("durante %v, después %v", during, service.working())
+	}
+}
+
 func TestErrorsFollowTheLanguage(t *testing.T) {
 	service, _, _ := testService(t)
 	cases := []struct {

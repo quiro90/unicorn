@@ -15,7 +15,7 @@
   const PAGE = 25
   const BUDGETS = [300, 400, 500, 600, 700, 800, 900, 1024]
 
-  let tab = $state<'files' | 'sessions'>('files')
+  let tab = $state(app.takeTab(['files', 'sessions'] as const, 'files'))
   let status = $state<MemoryStatus | null>(null)
   let project = $state('')
   let filter = $state('')
@@ -265,12 +265,6 @@
 {/if}
 
 <style>
-  .tabs { display: flex; gap: 8px; margin-bottom: 14px }
-  .tabs button { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 11px; border: 1px solid var(--line); background: #ffffff70; font-weight: 650; font-size: 13px }
-  .tabs button :global(svg) { width: 16px; height: 16px }
-  .tabs button.active { background: #d9f5eb; border-color: #bce9db; color: #0b5144 }
-  :global(.dark) .tabs button { background: #ffffff10 }
-  :global(.dark) .tabs button.active { background: #1f4a40; color: #c7ede1 }
   .file { align-items: flex-start }
   .relation { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap }
   .relation small { color: var(--muted) }

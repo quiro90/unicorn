@@ -1,6 +1,5 @@
 <script lang="ts">
-  // Lo que unicorn anota en stats.json (solo lectura). Lo que todavía no registra (por día,
-  // por agente) queda en gris.
+  // Lo que unicorn anota en stats.json (solo lectura).
   import { app, fmt } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { Stats } from '../../bindings/github.com/quiro90/unicorn/installer'
@@ -88,14 +87,3 @@
     </table>
   </div>
 {/if}
-
-<div class="grid two" style="margin-top:14px">
-  <div class="glass card soon-box" aria-disabled="true">
-    <div class="chart-head"><h2>{app.t('Actividad por día', 'Daily activity')}</h2><span class="soon-tag">{app.t('Próximamente', 'Soon')}</span></div>
-    <p>{app.t('Unicorn todavía no guarda el historial por día.', 'Unicorn does not keep a daily history yet.')}</p>
-  </div>
-  <div class="glass card soon-box" aria-disabled="true">
-    <div class="chart-head"><h2>{app.t('Actividad por agente', 'Activity by agent')}</h2><span class="soon-tag">{app.t('Próximamente', 'Soon')}</span></div>
-    <p>{app.t('Unicorn todavía no distingue qué agente hizo cada consulta.', 'Unicorn does not tell which agent made each query yet.')}</p>
-  </div>
-</div>

@@ -18,8 +18,8 @@ use super::store::{self, Store};
 const BUSY: Duration = Duration::from_millis(20);
 /// Archivos mostrados de los que se buscan vecinos.
 const ANCHORS: usize = 3;
-/// Archivos de la línea como mucho.
-const MAX_SHOWN: usize = 3;
+/// Archivos de la línea como mucho, por defecto y en la medición (`[output] often_used_max`).
+pub const MAX_SHOWN: usize = 3;
 /// Vecinos que se piden por archivo antes de filtrar.
 const CANDIDATES: usize = 8;
 /// Para sugerirse, un par tiene que haberse visto en al menos 2 commits o turnos, con puntaje
@@ -52,6 +52,8 @@ pub struct Request<'a> {
     pub also: &'a str,
     /// `true` si la ruta o el texto de un candidato tienen que ver con la búsqueda.
     pub relates: &'a dyn Fn(&str, &str) -> bool,
+    /// Archivos sugeridos como máximo (`[output] often_used_max`); 0 apaga la sugerencia.
+    pub max_shown: usize,
 }
 
 /// La línea y los archivos sugeridos (relativos a `cwd`), o `None`.
@@ -71,7 +73,7 @@ fn suggestion_in(
     req: &Request,
     now: u64,
 ) -> Option<(String, Vec<String>)> {
-    if req.shown.is_empty() {
+    if req.shown.is_empty() || req.max_shown == 0 {
         return None;
     }
     let store = Store::open_existing(&super::db_path(dir), BUSY)?;
@@ -100,8 +102,8 @@ fn suggestion_in(
         }
     }
     let mut chosen: Vec<String> = Vec::new();
-    for candidate in fresh.into_iter().take(MAX_CHECKS) {
-        if chosen.len() == MAX_SHOWN {
+    for candidate in fresh.into_iter().take(MAX_CHECKS.max(req.max_shown)) {
+        if chosen.len() == req.max_shown {
             break;
         }
         let path = root.join(&candidate);
@@ -239,6 +241,7 @@ mod tests {
             fingerprint: &[],
             also: "",
             relates: &mentions_token,
+            max_shown: MAX_SHOWN,
         };
         let (line, files) = suggestion_in(&dir, &state, &req, 100).unwrap();
         assert_eq!(line, "-- often used with: auth.rs");
@@ -256,6 +259,7 @@ mod tests {
             fingerprint: &[],
             also: "",
             relates: &mentions_token,
+            max_shown: MAX_SHOWN,
         };
         assert!(suggestion_in(&dir, &state, &req, 100).is_some());
         assert!(suggestion_in(&dir, &state, &req, 200).is_none());
@@ -273,6 +277,7 @@ mod tests {
             fingerprint: &[],
             also: "",
             relates: &mentions_token,
+            max_shown: MAX_SHOWN,
         };
         assert!(suggestion_in(&dir, &state, &req, 100).is_none());
         assert!(suggestion_in(&tmp.join("none"), &state, &req, 100).is_none());
@@ -293,6 +298,7 @@ mod tests {
             fingerprint: &[],
             also: "",
             relates: &mentions_token,
+            max_shown: MAX_SHOWN,
         };
         // WAL: quien lee no espera a quien escribe
         let started = std::time::Instant::now();

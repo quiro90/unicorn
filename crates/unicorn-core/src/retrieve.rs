@@ -477,10 +477,10 @@ fn rank(
                 s = (s + score::PROXIMITY_BONUS * f.proximity).min(1.0);
             }
             if f.is_test && !query_mentions_test {
-                s *= score::TEST_PENALTY;
+                s *= q.weights.test;
             }
             if f.is_noise {
-                s *= score::NOISE_PENALTY;
+                s *= q.weights.noise;
             }
             (f, s, i)
         })

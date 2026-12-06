@@ -8,6 +8,7 @@ export const icons = {
   chart: '<path d="M4 3v17h17M8 15v-4m5 4V6m5 9V9"/>',
   brain: '<path d="M12 18V5a3 3 0 0 0-6-1 4 4 0 0 0-2 7 4 4 0 0 0 2 7 3 3 0 0 0 6 0Zm0 0V5a3 3 0 0 1 6-1 4 4 0 0 1 2 7 4 4 0 0 1-2 7 3 3 0 0 1-6 0Z"/>',
   database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/>',
+  sliders: '<path d="M4 6h9m4 0h3M4 12h3m4 0h9M4 18h11m4 0h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="m10 2-1 3-3 1-3 1-1 3 2 2-1 3 2 3 3-1 2 2 3 1 2-2 3 1 3-2-1-3 2-2-1-3-3-1-1-3-3-1z"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 8 4 4-4 4m6 0h4"/>',
   moon: '<path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>',

@@ -25,8 +25,10 @@ const LOCK: &str = "sessions.lock";
 /// Lo que mostró `recall` (solo agregar); la corrida lo integra y lo borra.
 pub const EVENTS: &str = "sessions-events.jsonl";
 
-/// Palabras de un bloque.
-pub const BLOCK_WORDS: usize = 6_000;
+/// Palabras de un bloque, aproximadas: se corta entre intercambios, así que unos quedan más
+/// cortos y alguno un poco más largo. Con 5.000 casi todos entran en el contexto de 16K con
+/// lugar para el prompt y la respuesta; el que no entra se achica (`pipeline::fit`).
+pub const BLOCK_WORDS: usize = 5_000;
 /// Una sesión quieta este tiempo ya se puede procesar aunque el bloque no esté lleno.
 const IDLE: u64 = 10 * 60;
 /// Lo pendiente más viejo que esto se procesa igual (sesiones que nunca quedan quietas).

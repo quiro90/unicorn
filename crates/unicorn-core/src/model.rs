@@ -140,6 +140,25 @@ pub struct Query {
     pub index_dir: Option<PathBuf>,
     /// Bono de proximidad (términos juntos en el código); `false` para medirlo aparte.
     pub proximity: bool,
+    /// Factores de tests y ruido (`[search]`); `admin eval` usa los de por defecto.
+    pub weights: Weights,
+}
+
+/// Factores (1 = sin castigo) de los fragmentos de tests y de ruido (generado, vendorizado,
+/// lockfiles).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Weights {
+    pub test: f32,
+    pub noise: f32,
+}
+
+impl Default for Weights {
+    fn default() -> Self {
+        Self {
+            test: crate::score::TEST_PENALTY,
+            noise: crate::score::NOISE_PENALTY,
+        }
+    }
 }
 
 impl Query {
@@ -159,6 +178,7 @@ impl Query {
             use_index: true,
             index_dir: None,
             proximity: true,
+            weights: Weights::default(),
         }
     }
 }

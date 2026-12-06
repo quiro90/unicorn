@@ -275,6 +275,62 @@ fn files_with_no_relation_are_omitted_from_two() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `.unicorn/unicorn.toml` del proyecto de prueba.
+fn project_config(dir: &Path, text: &str) {
+    std::fs::create_dir_all(dir.join(".unicorn")).unwrap();
+    std::fs::write(dir.join(".unicorn/unicorn.toml"), text).unwrap();
+}
+
+#[test]
+fn search_preferences_come_from_the_project_config() {
+    // `omit_unrelated_from = 5`: con 3 sin relación no se omite nada
+    let dir = omission_dir("omit-pref", 3, "apply_opacity(x)");
+    project_config(
+        &dir,
+        "[search]
+omit_unrelated_from = 5
+",
+    );
+    let out = execute_in(
+        &s(&["grep", "-rn", "decode", ".", "--words", "opacity"]),
+        &dir,
+    )
+    .unwrap();
+    assert!(!out.contains("-- omitted"), "{out}");
+    assert!(out.contains("other0.rs"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // `exclude`: lo excluido no aparece, ni en líneas ni en archivos, y se avisa
+    let dir = omission_dir("exclude-pref", 0, "decode(x)");
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::write(
+        dir.join("dist/hit.rs"),
+        "fn decode() {}
+",
+    )
+    .unwrap();
+    project_config(
+        &dir,
+        "[search]
+exclude = [\"dist/\"]
+",
+    );
+    for argv in [
+        &["grep", "-rn", "decode", "."][..],
+        &["rg", "-n", "decode"][..],
+        &["find", ".", "-name", "*.rs"][..],
+    ] {
+        let out = execute_in(&s(argv), &dir).unwrap();
+        assert!(!out.contains("dist/hit.rs"), "{argv:?}: {out}");
+        assert!(out.contains("hit.rs"), "{argv:?}: {out}");
+        assert!(
+            out.contains("1 file hidden by [search] exclude"),
+            "{argv:?}: {out}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn counts_show_the_total_and_raw_output_stays() {
     let dir = omission_dir("counts", 3, "decode(decode(x))");

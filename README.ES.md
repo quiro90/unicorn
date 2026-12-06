@@ -25,7 +25,7 @@ Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** a
 - **LLM local:** solo la memoria de sesiones, en segundo plano y si la activás.
 - **LLM de terceros:** solo las API inteligentes de la web, opcionales y con tus claves.
 
-La búsqueda local funciona sin conexión. El ranking léxico selecciona candidatos y dos modelos de embeddings Blink afinan su orden por significado. `blink-code-16M` procesa código y `blink-multilingual-64M` procesa texto en más de 100 idiomas. Unicorn guarda los vectores en caché. Por defecto, la etapa semántica tiene un límite de 15 segundos y `unicorn engine` mantiene los modelos en memoria durante 2 minutos desde la última consulta. El ajuste `engine_idle_minutes` en `~/.unicorn/config.toml` controla ese intervalo (0–10, 0 desactiva el daemon).
+La búsqueda local funciona sin conexión. El ranking léxico selecciona candidatos y dos modelos de embeddings Blink afinan su orden por significado. `blink-code-16M` procesa código y `blink-multilingual-64M` procesa texto en más de 100 idiomas. Unicorn guarda los vectores en caché. Por defecto, la etapa semántica tiene un límite de 15 segundos y `unicorn engine` mantiene los modelos en memoria durante 2 minutos desde la última consulta. El ajuste `[semantic] idle_minutes` de `~/.unicorn/unicorn.toml` controla ese intervalo (0–10, 0 desactiva el daemon); se puede cambiar desde la sección Avanzado del Manager.
 
 La memoria de archivos usa Git y registros de uso para relacionar rutas. La memoria de sesiones ejecuta **Gemma 4 E4B** (`Q5_K_M`) con **`llama-server`** en el equipo (modelo de ~5,1 GB, que el Manager descarga y calibra al activarla) cuando hay conversaciones listas para procesar. Gemma redacta las notas en segundo plano. Unicorn las agrupa con Blink y etiquetas. `recall` busca en las notas guardadas sin ejecutar el LLM.
 
@@ -51,7 +51,7 @@ El Manager escribe:
 - para cada cliente, la skill y, si lo soporta, el hook. En el archivo de configuración de cada cliente escribe solo las entradas de `unicorn hook` y deja una copia `.bak-unicorn`. Codex pide aprobar el hook una vez con `/hooks`;
 - opcionalmente, un acceso directo: Menú Inicio (Windows), `~/.local/share/applications` (Linux) o `~/Applications` (macOS).
 
-Desde el Manager podés administrar agentes, servicios API, modelos y configuración, consultar estadísticas, ejecutar diagnósticos y desinstalar Unicorn. En **Memorias → Relaciones de archivos** podés explorar relaciones o excluir proyectos. En **Memorias → Sesiones** podés activar la memoria de sesiones, calibrar el modelo local, programar el procesamiento y consultar las notas por proyecto y tema. [Guía del Manager](.litespec/docs/instalador.md)
+Desde el Manager podés administrar agentes, servicios API y configuración, consultar estadísticas, ejecutar diagnósticos y desinstalar Unicorn. **Instalados** muestra los modelos y programas en disco (los Blink, Gemma y cada `llama-server`), cuál usa la memoria de sesiones, y permite bajar o borrar lo que instaló Unicorn. En **Memorias → Relaciones de archivos** podés explorar relaciones o excluir proyectos. En **Memorias → Sesiones** podés activar la memoria de sesiones, calibrar el modelo local, programar el procesamiento y consultar las notas por proyecto y tema. [Guía del Manager](.litespec/docs/instalador.md)
 
 ## Uso
 

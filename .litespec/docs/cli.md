@@ -4,7 +4,7 @@
 
 ## Flujo
 
-1. `main.rs` atiende `hook` sin clap (siempre sale con 0); manda a clap `stats`, `recall`, `admin`, `memory` (oculto, para el Manager), `engine` (oculto), `--help` y `--version`; todo lo demás va a `unicorn_core::run::execute_measured`.
+1. `main.rs` atiende `hook` sin clap (siempre sale con 0); manda a clap `stats`, `recall`, `admin`, `memory` y `settings` (ocultos, para el Manager; `settings` da el catálogo de `config::catalog` en JSON y `settings --check ARCHIVO` valida un `unicorn.toml` antes de guardarlo), `engine` (oculto), `--help` y `--version`; todo lo demás va a `unicorn_core::run::execute_measured`.
 2. `Tool::recognize` (lista blanca) reconoce la herramienta; se quitan `--words` y `--weight`.
 3. Se ejecuta la herramienta real sin shell (`run/exec.rs`, `run/real.rs`) o, si no está, el respaldo interno; lo que no es lectura pasa tal cual.
 4. `run/analyze.rs` ordena la salida con el motor ([busqueda.md](busqueda.md), [semantica.md](semantica.md)).
@@ -49,14 +49,15 @@ Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de
 
 - `-- high relevance (K of N matches in F files):` y bloques `[n] ruta:a-b símbolo` con sus líneas (`N:` coincidencia, `N-` contexto). Un fragmento de más de 12 líneas sale como la primera línea y ±2 alrededor de cada coincidencia.
 - **Abreviación** (`page::abbreviated`): un bloque que no entra conserva su cabecera con el rango original y las filas que caben, en orden y con `…` en los huecos. En una búsqueda, solo coincidencias reales (primero una definición exacta del patrón, después las de mayor cobertura); en una lectura con `--words`, las líneas con las palabras y la firma. Si no cabe ni una fila, el bloque pasa a la etapa baja. `K` y `-- related:` cuentan solo lo impreso.
-- `-- related:` (`run/related.rs`, solo código, plazo 400 ms): hasta 3 definiciones que llama el código mostrado, del mismo lenguaje, no mostradas y relacionadas con la consulta (palabra en común o similitud de code ≥ 0,5); y si la consulta nombra el símbolo del primer resultado, cuántas llamadas tiene y dónde. No cambia el ranking.
-- `-- often used with:` (`memory/suggest.rs`, solo búsquedas con resultado bueno, después de `-- related:`): hasta 3 archivos de la memoria ([memoria.md](memoria.md)).
+- `-- related:` (`run/related.rs`, solo código, plazo 400 ms): hasta `related_max` (3) definiciones que llama el código mostrado, del mismo lenguaje, no mostradas y relacionadas con la consulta (palabra en común o similitud de code ≥ 0,5); y si la consulta nombra el símbolo del primer resultado, cuántas llamadas tiene y dónde. No cambia el ranking.
+- `-- often used with:` (`memory/suggest.rs`, solo búsquedas con resultado bueno, después de `-- related:`): hasta `often_used_max` (3) archivos de la memoria ([memoria.md](memoria.md)).
 - `-- low relevance:` y `ruta:línea:texto` en orden de relevancia.
 - Pie: `-- omitted N files with no relation to --words` (desde 2), `-- N more matches in F files (narrow with -g, a path or --words)`, `NOTE:` del corte o del respaldo, `TRY:` (nombres reales parecidos, en una búsqueda débil) y `STOP: no useful results in N searches; answer with what you have or change the approach`.
 - Sin resultados: `-- no results (engine)`; error: `-- error (engine):` y su mensaje.
 - Archivos: `-- N files (engine):` ordenados por nombre y ruta con las palabras. Conteos (`-c`): `-- T matches in F files (engine):` con el total aunque la lista se corte. `-q`, `--json`, `--stats`: tal cual.
 - Lectura con `--words`: `-- high relevance (N parts of ARCHIVO):` y `-- low relevance:` con las otras secciones como `ARCHIVO:A-B`; sin palabras, el texto con el aviso `sed -n 'X,Yp'` si se cortó.
 - **Rutas:** relativas al directorio actual (absolutas fuera de él), con `/`.
+- **Exclusiones propias** (`[search] exclude`, `run/exclude.rs`): líneas de `.gitignore` relativas al directorio actual; salen de la salida de la herramienta real o del respaldo antes del ranking (sin flags agregados), con `NOTE: N files hidden by [search] exclude`. Una lectura de un archivo nombrado no se filtra.
 - **Exclusiones fijas** del respaldo y del motor: `.git/`, `.unicorn/`, `.env*`, claves y certificados, binarios (byte NUL) y archivos de más de 1 MB.
 
 ## Strikes (`run/strikes.rs`)
@@ -68,7 +69,7 @@ Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de
 
 ## `unicorn.toml` (`config.rs`)
 
-`~/.unicorn/unicorn.toml` y `.unicorn/unicorn.toml` del proyecto (el más cercano hacia arriba; `~/.unicorn` nunca cuenta como proyecto, ni con `UNICORN_HOME` redirigido), campo a campo: `[output]`, `[run]`, `[strikes]`, `[web]` ([fuentes.md](fuentes.md)), `[memory] relations_mb` (300 por defecto, entre 300 y 1024), `[sessions]` (`enabled`, `server`, `model`, `args`, `budget_mb` 300–3072, `max_blocks`, `max_minutes`; solo en el archivo del usuario, en uno de proyecto es un error) y `[ui] language` (`es` o `en`, solo para `stats`; sin la clave, el del sistema: `es*` → `es`, si no `en`). Un valor fuera de rango es un error. El motor semántico usa otro archivo, `config.toml` ([semantica.md](semantica.md)). Dónde se busca cada uno: [estado.md](estado.md).
+`~/.unicorn/unicorn.toml` y `.unicorn/unicorn.toml` del proyecto (el más cercano hacia arriba; `~/.unicorn` nunca cuenta como proyecto, ni con `UNICORN_HOME` redirigido), campo a campo: `[output]` (también `related_max` 3 y `often_used_max` 3: largo de cada anexo, 0 lo apaga), `[search]` (`max_files` 300, `test_weight` 0.6, `noise_weight` 0.5, `docs_weight` 0.75, `omit_unrelated_from` 2 y `exclude`, ver [busqueda.md](busqueda.md)), `[recall]` (`topics` 3, `tokens` 600), `[semantic]` (`candidates` 30, `timeout_secs` 15, `idle_minutes` 2; solo en el archivo del usuario, [semantica.md](semantica.md)), `[run]`, `[strikes]`, `[web]` ([fuentes.md](fuentes.md)), `[memory] relations_mb` (300 por defecto, entre 300 y 1024), `[sessions]` (`enabled`, `server`, `model`, `args`, `budget_mb` 300–3072, `max_blocks`, `max_minutes`; solo en el archivo del usuario, en uno de proyecto es un error) y `[ui] language` (`es` o `en`, solo para `stats`; sin la clave, el del sistema: `es*` → `es`, si no `en`). Cada clave numérica tiene su rango en `config::BOUNDS` (lo usa también el Manager); un valor fuera de rango es un error. Los pesos internos calibrados con `admin eval` no se configuran. Dónde se busca: [estado.md](estado.md).
 
 ## Estadísticas (`stats.rs`, `unicorn-cli/src/stats_view/`)
 

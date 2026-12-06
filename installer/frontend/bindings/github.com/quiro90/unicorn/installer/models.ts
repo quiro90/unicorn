@@ -58,6 +58,31 @@ export interface Diagnostics {
 }
 
 /**
+ * LlamaBuildOption es una build del catálogo para este sistema.
+ */
+export interface LlamaBuildOption {
+    "tag": string;
+    "name": string;
+    "accel": string;
+    "size": number;
+    "recommended": boolean;
+    "installed": boolean;
+}
+
+/**
+ * LlamaInventory es lo que muestra Instalados › Programas.
+ */
+export interface LlamaInventory {
+    "servers": LlamaServer[] | null;
+
+    /**
+     * InUse es la ruta de [sessions] server ("" si no hay).
+     */
+    "in_use": string;
+    "builds": LlamaBuildOption[] | null;
+}
+
+/**
  * LlamaServer es un `llama-server` encontrado en el equipo.
  */
 export interface LlamaServer {
@@ -73,6 +98,17 @@ export interface LlamaServer {
      * Own: lo bajó Unicorn (está en <home>/llama).
      */
     "own": boolean;
+
+    /**
+     * Accel: vulkan, cpu o metal en las builds propias (el nombre de su carpeta); "" en las
+     * externas, porque averiguarlo obligaría a lanzar el servidor.
+     */
+    "accel": string;
+
+    /**
+     * Origin: dónde se encontró (unicorn, path, winget, homebrew o custom si se eligió a mano).
+     */
+    "origin": string;
 }
 
 /**
@@ -165,6 +201,12 @@ export interface ModelInfo {
     "license": string;
     "bytes": number;
     "present": boolean;
+
+    /**
+     * Sessions marca el modelo de la memoria de sesiones (Gemma): se muestra junto a los Blink,
+     * pero su descarga y su sha256 son de sessions.go, no de VerifyModels.
+     */
+    "sessions": boolean;
 }
 
 export interface PathStatus {
@@ -323,6 +365,11 @@ export interface SessionsStatus {
     "scheduled": boolean;
 
     /**
+     * Engine es el `llama-server` de [sessions] (nil si no hay uno o ya no existe).
+     */
+    "engine": LlamaServer | null;
+
+    /**
      * DisabledNow: el Manager la acaba de desactivar porque faltaba algo (dice qué en Missing).
      */
     "disabled_now": boolean;
@@ -347,6 +394,22 @@ export interface SessionsTopicView {
     "title": string;
     "tags": string[] | null;
     "notes": SessionsNote[] | null;
+}
+
+/**
+ * Setting es una entrada del catálogo (config.rs Setting). Default y Value son números o, en
+ * Kind "globs", listas de patrones.
+ */
+export interface Setting {
+    "key": string;
+    "tab": string;
+    "group": string;
+    "unit": string;
+    "kind": string;
+    "min": number;
+    "max": number;
+    "default": any;
+    "value": any;
 }
 
 /**

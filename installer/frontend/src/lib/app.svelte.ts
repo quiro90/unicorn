@@ -7,10 +7,10 @@ import type { ApplyRequest, LogEvent, ProgressEvent, State } from '../../binding
 import { ManagerLog, ManagerProgress } from '../../bindings/events'
 
 export type Lang = 'es' | 'en'
-export type Page = 'home' | 'agents' | 'api' | 'stats' | 'memory' | 'models' | 'settings'
+export type Page = 'home' | 'agents' | 'api' | 'stats' | 'memory' | 'installed' | 'settings' | 'advanced'
 
-// pages es el orden de la barra lateral (y de Ctrl+1…7).
-export const pages: Page[] = ['home', 'agents', 'api', 'stats', 'memory', 'models', 'settings']
+// pages es el orden de la barra lateral (y de Ctrl+1…8).
+export const pages: Page[] = ['home', 'agents', 'api', 'stats', 'memory', 'installed', 'settings', 'advanced']
 
 // Draft es lo marcado en la ventana. keys guarda solo claves nuevas, en memoria, hasta Apply.
 export interface Draft {
@@ -25,6 +25,8 @@ export interface Draft {
 
 export interface Operation {
   title: string
+  // notice: se muestra como aviso en una esquina (OperationToast) y no como diálogo
+  notice: boolean
   running: boolean
   error: string
   log: LogEvent[]
@@ -36,6 +38,9 @@ class AppState {
   lang = $state<Lang>('es')
   dark = $state(localStorage.getItem('theme') === 'dark')
   page = $state<Page>('home')
+  // tab es la pestaña con la que abre la próxima página (Memorias › Sesiones, Instalados ›
+  // Programas); la página la lee al abrir y la limpia
+  tab = $state('')
   draft = $state<Draft>(emptyDraft())
   op = $state<Operation | null>(null)
   toast = $state<{ text: string; error: boolean } | null>(null)
@@ -45,6 +50,18 @@ class AppState {
   #toastTimer: ReturnType<typeof setTimeout> | undefined
 
   t = (es: string, en: string) => (this.lang === 'en' ? en : es)
+
+  go(page: Page, tab = '') {
+    this.tab = tab
+    this.page = page
+  }
+
+  // takeTab devuelve la pestaña pedida si es una de las de la página, y la limpia.
+  takeTab<T extends string>(allowed: readonly T[], fallback: T): T {
+    const tab = this.tab as T
+    this.tab = ''
+    return allowed.includes(tab) ? tab : fallback
+  }
 
   // load relee el estado; keepDraft conserva lo marcado sin aplicar (cambios rápidos).
   async load(keepDraft = false) {
@@ -84,9 +101,13 @@ class AppState {
   }
 
   // run ejecuta una operación del servicio mostrando su registro; devuelve si terminó bien.
-  async run(title: string, call: () => Promise<unknown>): Promise<boolean> {
-    if (this.op?.running) return false
-    this.op = { title, running: true, error: '', log: [], progress: null }
+  // notice la muestra como aviso discreto: la ventana se sigue usando mientras corre.
+  async run(title: string, call: () => Promise<unknown>, notice = false): Promise<boolean> {
+    if (this.op?.running) {
+      this.say(this.t('Hay una operación en curso: esperá a que termine.', 'An operation is running: wait for it to finish.'), true)
+      return false
+    }
+    this.op = { title, notice, running: true, error: '', log: [], progress: null }
     try {
       await call()
       this.op.running = false
@@ -124,7 +145,15 @@ class AppState {
 
   minimise = () => Window.Minimise()
   toggleMaximise = () => Window.ToggleMaximise()
-  close = () => Window.Close()
+  // con una operación en curso no se cierra: dejaría una descarga o una calibración a medias
+  // (Go también cancela el cierre desde el sistema)
+  close = () => {
+    if (this.op?.running) {
+      this.say(this.t('Esperá a que termine la operación en curso.', 'Wait for the running operation to finish.'), true)
+      return
+    }
+    Window.Close()
+  }
 }
 
 function emptyDraft(): Draft {

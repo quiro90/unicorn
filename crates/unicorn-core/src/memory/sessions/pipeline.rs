@@ -3,7 +3,7 @@
 //! corrida (`run`) y el prototipo (`eval`), así miden lo mismo.
 use std::time::Duration;
 
-use super::block::{Block, words};
+use super::block::{Block, truncate_words, words};
 use super::extract::{self, Note};
 use super::llm::Chat;
 use super::topics::NewNote;
@@ -20,6 +20,10 @@ const EDGE_WORDS: usize = 40;
 /// Tokens que puede escribir el modelo por bloque: alcanza para una memoria breve y corta una
 /// respuesta que se desboca.
 pub const MAX_TOKENS: usize = 1536;
+/// Veces que se achica la entrada de un bloque que no entra en el contexto del servidor.
+const MAX_SHRINKS: usize = 2;
+/// Margen al achicar: las palabras no se convierten en tokens en proporción exacta.
+const SHRINK_MARGIN: f64 = 0.9;
 /// Lo que puede tardar un bloque (un modelo grande en una PC lenta).
 pub const TIMEOUT: Duration = Duration::from_secs(900);
 
@@ -51,7 +55,7 @@ pub struct Origin<'a> {
     pub session: &'a str,
 }
 
-/// Procesa `block`: un reintento si el pedido falla.
+/// Procesa `block`: un reintento si el pedido falla y, si no entra en el contexto, se achica.
 pub fn extract_block(
     block: &Block,
     origin: &Origin,
@@ -59,7 +63,7 @@ pub fn extract_block(
     embed: Embed,
     distill: bool,
 ) -> Extracted {
-    let messages = if distill {
+    let mut messages = if distill {
         reduce(&block.messages, embed)
     } else {
         block.messages.clone()
@@ -69,9 +73,15 @@ pub fn extract_block(
         input: conversation(&messages),
         ..Extracted::default()
     };
-    for attempt in 0..2 {
-        out.retries = attempt;
-        match chat.ask(extract::PROMPT, &out.input) {
+    let user: Vec<&str> = messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .map(|m| m.text.as_str())
+        .collect();
+    let prompt = extract::prompt(&user.join("\n"));
+    let (mut failures, mut shrinks) = (0, 0);
+    loop {
+        match chat.ask(&prompt, &out.input) {
             Ok(reply) => {
                 out.elapsed += reply.elapsed;
                 out.prompt_tokens += reply.prompt_tokens;
@@ -82,7 +92,26 @@ pub fn extract_block(
                 out.error = None;
                 break;
             }
-            Err(e) => out.error = Some(format!("{e:#}")),
+            Err(e) => {
+                let error = format!("{e:#}");
+                out.retries += 1;
+                // un bloque con mucho código puede pasar el contexto aunque tenga pocas
+                // palabras: fallaría siempre y trabaría el resto de su historial
+                if let Some((asked, available)) = context_overflow(&error)
+                    && shrinks < MAX_SHRINKS
+                {
+                    shrinks += 1;
+                    messages = fit(&messages, asked, available);
+                    out.words_sent = messages.iter().map(|m| words(&m.text)).sum();
+                    out.input = conversation(&messages);
+                    continue;
+                }
+                out.error = Some(error);
+                failures += 1;
+                if failures >= 2 {
+                    break;
+                }
+            }
         }
     }
     if out.error.is_some() {
@@ -105,6 +134,37 @@ pub fn extract_block(
         })
         .collect();
     out
+}
+
+/// Tokens pedidos y disponibles si `llama-server` rechazó el pedido por no entrar en el
+/// contexto («request (19341 tokens) exceeds the available context size (16384 tokens)»).
+fn context_overflow(error: &str) -> Option<(usize, usize)> {
+    let number_after = |key: &str| -> Option<usize> {
+        let rest = &error[error.find(key)? + key.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    if !error.contains("exceeds the available context size") {
+        return None;
+    }
+    Some((number_after("request (")?, number_after("context size (")?))
+}
+
+/// Achica cada mensaje en la proporción que falta para que el pedido y la respuesta entren en
+/// el contexto, conservando el comienzo de cada uno.
+fn fit(messages: &[Message], asked: usize, available: usize) -> Vec<Message> {
+    let room = available.saturating_sub(MAX_TOKENS) as f64;
+    let factor = (room / asked.max(1) as f64 * SHRINK_MARGIN).min(1.0);
+    messages
+        .iter()
+        .map(|m| {
+            let keep = ((words(&m.text) as f64) * factor).ceil() as usize;
+            Message {
+                text: truncate_words(&m.text, keep.max(1)),
+                ..m.clone()
+            }
+        })
+        .collect()
 }
 
 type Vectors = (Note, Option<Vec<f32>>, Vec<Option<Vec<f32>>>);
@@ -131,7 +191,6 @@ pub fn conversation(messages: &[Message]) -> String {
         let who = match m.role {
             Role::User => "user",
             Role::Assistant => "ai",
-            Role::Summary => "summary",
         };
         out.push_str(&format!("{who}: {}\n\n", m.text));
     }
@@ -201,7 +260,7 @@ fn edge<'a>(sentences: impl Iterator<Item = &'a &'a str>) -> Vec<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::sessions::llm::tests::{completion, fake_server};
+    use crate::memory::sessions::llm::tests::{completion, fake_server, fake_server_status};
     use std::path::PathBuf;
 
     fn msg(role: Role, text: &str) -> Message {
@@ -230,6 +289,31 @@ mod tests {
         assert!(words(short) < words(&long) / 2);
         assert!(short.starts_with("Propongo usar SQLite."));
         assert!(short.ends_with("Queda pendiente medir el tope."));
+    }
+
+    #[test]
+    fn a_block_too_big_for_the_context_is_shrunk_and_retried() {
+        let overflow = r#"{"error":{"code":400,"message":"request (20000 tokens) exceeds the available context size (16384 tokens), try increasing it"}}"#;
+        let (base, seen) = fake_server_status(vec![
+            (400, overflow.to_string()),
+            (200, completion("# Base\n- Se eligió SQLite.")),
+        ]);
+        let chat = Chat::new(&base, "local", 512, Duration::from_secs(10));
+        let long = "palabra ".repeat(1000);
+        let block = Block {
+            messages: vec![msg(Role::User, &long), msg(Role::Assistant, "SQLite.")],
+        };
+        let origin = Origin {
+            agent: "claude",
+            session: "s1",
+        };
+        let out = extract_block(&block, &origin, &chat, &|_, _| None, false);
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert_eq!(out.notes.len(), 1);
+        // (16384 - 1536) / 20000 × 0,9 ≈ 0,67 de cada mensaje
+        assert!((600..=700).contains(&out.words_sent), "{}", out.words_sent);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert_eq!(context_overflow("HTTP 500: boom"), None);
     }
 
     #[test]

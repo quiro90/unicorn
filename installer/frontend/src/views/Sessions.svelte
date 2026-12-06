@@ -9,6 +9,7 @@
   import Metric from '../components/Metric.svelte'
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
+  import { accelName, engineLabel, originName } from '../lib/llama'
 
   const PAGE = 25
   const INTERVALS = [5, 15, 30, 60]
@@ -17,9 +18,9 @@
   let status = $state<SessionsStatus | null>(null)
   let plan = $state<SessionsPlan | null>(null)
   let choice = $state('') // ruta de un llama-server instalado, o '' para descargar la build
+  let recommended = $state<string | null>(null) // la opción que propone el plan
   let interval = $state(15)
   let argsText = $state('')
-  let serverText = $state('')
   let project = $state('')
   let filter = $state('')
   let offset = $state(0)
@@ -47,7 +48,6 @@
       status = await ManagerService.SessionsStatus()
       interval = status.interval || 15
       argsText = (status.args ?? []).join(' ')
-      serverText = status.server ?? ''
       if (!status.enabled && !plan) await loadPlan()
     } catch (err) {
       app.say(errorText(err), true)
@@ -65,6 +65,7 @@
     plan = await ManagerService.SessionsPlan()
     // un llama-server al día que ya está instalado se usa; si no, se propone la build
     choice = plan.found?.find((s) => !s.old)?.path ?? ''
+    recommended = choice === '' && !plan.build ? null : choice
   }
 
   async function call(action: () => Promise<unknown>, done?: string) {
@@ -89,7 +90,7 @@
       ? app.t(`Se descarga, con versión fija y verificación sha256: ${parts.join(' · ')}. `, `This downloads, pinned and sha256-verified: ${parts.join(' · ')}. `)
       : '') + app.t('Después se calibra llama-server en tu equipo (unos minutos) y se programa la tarea.', 'Then llama-server is calibrated on your machine (a few minutes) and the task is scheduled.')
     ask(app.t('¿Activar la memoria de sesiones?', 'Turn session memory on?'), text, app.t('Activar', 'Turn on'), async () => {
-      if (await app.run(app.t('Activando la memoria de sesiones', 'Turning session memory on'), () => ManagerService.SessionsEnable(choice, interval))) {
+      if (await app.run(app.t('Activando la memoria de sesiones', 'Turning session memory on'), () => ManagerService.SessionsEnable(choice, interval), true)) {
         plan = null
       }
       await refresh()
@@ -98,7 +99,7 @@
 
   const recalibrate = () => ask(app.t('¿Calibrar de nuevo?', 'Calibrate again?'),
     app.t('Se prueban de nuevo las configuraciones de llama-server y se usan los flags elegidos (reemplazan los personalizados).', 'The llama-server settings are tried again and the chosen flags are used (they replace custom ones).'),
-    app.t('Calibrar', 'Calibrate'), async () => { await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate()); await refresh() }, false)
+    app.t('Calibrar', 'Calibrate'), async () => { await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate(), true); await refresh() }, false)
 
   // ---- explorar ----
 
@@ -164,23 +165,27 @@
     <h2>{app.t('Activar la memoria de sesiones', 'Turn session memory on')}</h2>
     <p>{app.t('Un modelo local (Gemma 4 E4B) lee los historiales de tus agentes en segundo plano y guarda lo que se decidió, propuso o quedó pendiente, por tema. Tu agente lo consulta con unicorn recall. Nada sale de tu equipo; usa memoria y procesador mientras corre, con prioridad baja.', 'A local model (Gemma 4 E4B) reads your agents’ histories in the background and saves what was decided, proposed or left pending, by topic. Your agent looks it up with unicorn recall. Nothing leaves your machine; it uses memory and CPU while it runs, at low priority.')}</p>
     {#if plan}
-      <h3>llama-server</h3>
+      <h3 class="step"><span>1</span>{app.t('Motor', 'Engine')}: llama-server</h3>
       <div class="list">
         {#each plan.found ?? [] as s (s.path)}
           <label class="listrow choice">
             <input type="radio" name="server" value={s.path} bind:group={choice} />
-            <div class="body"><h3 class="mono">{s.path}</h3><p>{s.build ? `build ${s.build}` : app.t('versión desconocida', 'unknown version')}{s.old ? ` · ${app.t('vieja: puede no conocer el modelo', 'old: may not know the model')}` : ''}{s.own ? ` · ${app.t('instalado por Unicorn', 'installed by Unicorn')}` : ''}</p></div>
+            <div class="body"><h3 class="mono">{s.path}</h3><p>{s.build ? `build ${s.build}` : app.t('versión desconocida', 'unknown version')} · {accelName(s.accel)} · {originName(s.origin)}{s.old ? ` · ${app.t('vieja: puede no conocer el modelo', 'old: may not know the model')}` : ''}
+              {#if recommended === s.path}<span class="tag">{app.t('Recomendado: ya instalado y al día', 'Recommended: already installed and up to date')}</span>{/if}</p></div>
           </label>
         {/each}
         {#if plan.build}
           <label class="listrow choice">
             <input type="radio" name="server" value="" bind:group={choice} />
-            <div class="body"><h3>{app.t('Descargar', 'Download')} llama.cpp {plan.build.tag} · {plan.build.accel}</h3><p class="mono">{plan.build.name} · {fmt.mb(plan.build.size)}</p></div>
+            <div class="body"><h3>{app.t('Descargar', 'Download')} llama.cpp {plan.build.tag} · {accelName(plan.build.accel)}</h3><p class="mono">{plan.build.name} · {fmt.mb(plan.build.size)}
+              {#if recommended === ''}<span class="tag">{app.t('Recomendado: la build para este equipo', 'Recommended: the build for this machine')}</span>{/if}</p></div>
           </label>
         {/if}
       </div>
-      <h3>{app.t('Modelo', 'Model')}</h3>
+      <p class="small"><button type="button" class="link" onclick={() => app.go('installed', 'programs')}>{app.t('Gestionar en Instalados', 'Manage in Installed')}</button></p>
+      <h3 class="step"><span>2</span>{app.t('Modelo', 'Model')}</h3>
       <p class="mono">{plan.model.name} · {fmt.mb(plan.model.size)} · {plan.model.present ? app.t('ya descargado', 'already downloaded') : app.t('se descarga', 'will be downloaded')}</p>
+      <h3 class="step"><span>3</span>{app.t('Frecuencia', 'Frequency')}</h3>
       <div class="listrow">
         <span class="tile-icon"><Icon name="clock" /></span>
         <div class="body"><label for="interval-off"><h3>{app.t('Cada cuánto corre', 'How often it runs')}</h3></label><p>{app.t('Procesa las sesiones que quedaron quietas.', 'It processes sessions that went quiet.')}</p></div>
@@ -193,7 +198,17 @@
     {/if}
   </div>
 {:else}
-  <div class="grid four">
+  <div class="glass card strip">
+    <span class="dot" class:off={!status?.scheduled}></span>
+    <div class="body">
+      <h3>{app.t('Activa', 'On')} · {status?.engine ? engineLabel(status.engine) : 'llama-server'} · Gemma 4 E4B · {app.t('cada', 'every')} {status?.interval} min</h3>
+      <p class="mono small">{status?.engine ? `${status.engine.path} · ${originName(status.engine.origin)}` : status?.server}{status?.scheduled ? '' : ` · ${app.t('la tarea programada no está', 'the scheduled task is missing')}`}</p>
+    </div>
+    <button type="button" class="btn small" onclick={() => app.go('installed', 'programs')}>{app.t('Cambiar', 'Change')}</button>
+    <button type="button" class="btn small" disabled={running} onclick={() => call(() => ManagerService.SessionsDisable(), app.t('Memoria de sesiones desactivada', 'Session memory turned off'))}>{app.t('Desactivar', 'Turn off')}</button>
+  </div>
+
+  <div class="grid four" style="margin-top:14px">
     <Metric label={app.t('Temas', 'Topics')} value={fmt.num(totals.topics)} sub={`${fmt.num(status?.projects?.length ?? 0)} ${app.t('proyectos', 'projects')}`} icon="brain" />
     <Metric label={app.t('Notas', 'Notes')} value={fmt.num(totals.notes)} sub={app.t('Una por tema y sesión', 'One per topic and session')} icon="search" />
     <Metric label={app.t('Última corrida', 'Last run')} value={status?.last_run?.status ?? '—'} sub={lastRun()} icon="clock" />
@@ -203,7 +218,7 @@
   <div class="grid two" style="margin-top:14px">
     <div class="glass card">
       <h2>{app.t('Procesar', 'Process')}</h2>
-      <p>{app.t('Corre sola cada', 'Runs on its own every')} {status?.interval} min{status?.scheduled ? '' : ` · ${app.t('la tarea programada no está', 'the scheduled task is missing')}`}. {app.t('Se salta con batería baja o poca memoria libre.', 'It skips on low battery or little free memory.')}</p>
+      <p>{app.t('Corre sola en segundo plano. Se salta con batería baja o poca memoria libre.', 'It runs on its own in the background. It skips on low battery or little free memory.')}</p>
       {#if running}<div class="progress-track"><div class="progress-fill busy"></div></div>{/if}
       <div class="listrow">
         <span class="tile-icon"><Icon name="clock" /></span>
@@ -213,7 +228,6 @@
         </select>
       </div>
       <div class="foot">
-        <button type="button" class="btn" onclick={() => call(() => ManagerService.SessionsDisable(), app.t('Memoria de sesiones desactivada', 'Session memory turned off'))}>{app.t('Desactivar', 'Turn off')}</button>
         {#if running}
           <button type="button" class="btn" onclick={() => call(() => ManagerService.SessionsCancel())}><Icon name="close" />{app.t('Cancelar', 'Cancel')}</button>
         {:else}
@@ -241,30 +255,6 @@
       </div>
     </div>
   </div>
-
-  <details class="glass card" style="margin-top:14px">
-    <summary><h2>{app.t('Avanzado', 'Advanced')}</h2></summary>
-    <p>{app.t('Los flags calibrados son los de por defecto; podés cambiarlos y volver a ellos.', 'The calibrated flags are the default; you can change them and go back to them.')}</p>
-    <label for="server"><h3>llama-server</h3></label>
-    <div class="row">
-      <input id="server" class="mono grow" bind:value={serverText} />
-      <button type="button" class="btn small" disabled={serverText === status?.server} onclick={() => call(() => ManagerService.SessionsSetServer(serverText), app.t('Guardado', 'Saved'))}>{app.t('Guardar', 'Save')}</button>
-    </div>
-    <p class="mono small">{app.t('Modelo', 'Model')}: {status?.model}</p>
-    <label for="args"><h3>{app.t('Flags', 'Flags')}</h3></label>
-    <div class="row">
-      <input id="args" class="mono grow" bind:value={argsText} />
-      <button type="button" class="btn small" disabled={argsText === (status?.args ?? []).join(' ')} onclick={() => call(() => ManagerService.SessionsSetArgs(argsText), app.t('Guardado', 'Saved'))}>{app.t('Guardar', 'Save')}</button>
-    </div>
-    <p class="mono small">{app.t('Calibrado', 'Calibrated')}: {(status?.calibrated ?? []).join(' ') || '—'}</p>
-    {#each status?.trials ?? [] as t}
-      <p class="small"><span class="mono">{(t.args ?? []).join(' ')}</span> · {t.ok ? `${app.t('lee', 'reads')} ${Math.round(t.read ?? 0)} t/s · ${app.t('escribe', 'writes')} ${(t.write ?? 0).toFixed(1)} t/s` : t.error}</p>
-    {/each}
-    <div class="foot">
-      <button type="button" class="btn" disabled={!status?.calibrated?.length} onclick={() => call(() => ManagerService.SessionsResetArgs(), app.t('Flags calibrados', 'Calibrated flags'))}>{app.t('Volver a lo calibrado', 'Back to calibrated')}</button>
-      <button type="button" class="btn" disabled={running} onclick={recalibrate}><Icon name="refresh" />{app.t('Calibrar de nuevo', 'Calibrate again')}</button>
-    </div>
-  </details>
 {/if}
 
 {#if projects.length}
@@ -321,6 +311,26 @@
   </div>
 {/if}
 
+{#if enabled}
+  <details class="glass card" style="margin-top:14px">
+    <summary><h2>{app.t('Avanzado', 'Advanced')}</h2></summary>
+    <p>{app.t('Flags de llama-server. Los calibrados son los de por defecto; podés cambiarlos y volver a ellos. El llama-server se cambia en Instalados.', 'llama-server flags. The calibrated ones are the default; you can change them and go back to them. The llama-server is changed in Installed.')}</p>
+    <label for="args"><h3>{app.t('Flags', 'Flags')}</h3></label>
+    <div class="row">
+      <input id="args" class="mono grow" bind:value={argsText} />
+      <button type="button" class="btn small" disabled={argsText === (status?.args ?? []).join(' ')} onclick={() => call(() => ManagerService.SessionsSetArgs(argsText), app.t('Guardado', 'Saved'))}>{app.t('Guardar', 'Save')}</button>
+    </div>
+    <p class="mono small">{app.t('Calibrado', 'Calibrated')}: {(status?.calibrated ?? []).join(' ') || '—'}</p>
+    {#each status?.trials ?? [] as t}
+      <p class="small"><span class="mono">{(t.args ?? []).join(' ')}</span> · {t.ok ? `${app.t('lee', 'reads')} ${Math.round(t.read ?? 0)} t/s · ${app.t('escribe', 'writes')} ${(t.write ?? 0).toFixed(1)} t/s` : t.error}</p>
+    {/each}
+    <div class="foot">
+      <button type="button" class="btn" disabled={!status?.calibrated?.length} onclick={() => call(() => ManagerService.SessionsResetArgs(), app.t('Flags calibrados', 'Calibrated flags'))}>{app.t('Volver a lo calibrado', 'Back to calibrated')}</button>
+      <button type="button" class="btn" disabled={running} onclick={recalibrate}><Icon name="refresh" />{app.t('Calibrar de nuevo', 'Calibrate again')}</button>
+    </div>
+  </details>
+{/if}
+
 {#if topic}
   {@const view = topic}
   <Modal title={view.title} wide onclose={() => (topic = null)}>
@@ -352,6 +362,15 @@
 
 <style>
   .choice { cursor: pointer }
+  .choice .tag { margin-left: 6px }
+  .step { display: flex; align-items: center; gap: 8px; margin-top: 14px }
+  .step span { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #d9f5eb; color: #0b5144; font-size: 11px }
+  :global(.dark) .step span { background: #1f4a40; color: #c7ede1 }
+  .link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit }
+  .strip { display: flex; align-items: center; gap: 12px }
+  .strip .body { flex: 1; min-width: 0 }
+  .strip .dot { width: 10px; height: 10px; border-radius: 50%; background: #2fb589; flex: none }
+  .strip .dot.off { background: #d99a2b }
   .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px }
   .grow { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: inherit }
   .small { font-size: 11px; word-break: break-all }

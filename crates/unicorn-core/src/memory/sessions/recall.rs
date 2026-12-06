@@ -11,22 +11,42 @@ use rusqlite::Connection;
 
 use super::run::{DB, EVENTS, Shown};
 use super::store::{Store, from_blob, tags_from};
-use super::topics::{self, OPEN_MARKERS, TopicView};
+use super::topics::{self, OPEN_MARKERS};
 use crate::semantic::dot;
 use crate::tokenize::{fold, is_stopword, tokenize};
 use crate::tokens::estimate_tokens;
 
 /// Espera máxima por la base en caliente.
 const BUSY: Duration = Duration::from_millis(20);
-/// Temas que muestra `recall` como mucho.
-const TOP: usize = 3;
-/// Tope de la salida.
-const MAX_TOKENS: usize = 600;
-/// Puntaje mínimo de un tema (con Blink: 0,7 × similitud + 0,3 × palabras; sin Blink: palabras).
+/// Temas que muestra `recall` como mucho, por defecto (`[recall] topics`).
+pub const TOP: usize = 3;
+/// Tope de la salida, por defecto (`[recall] tokens`).
+pub const MAX_TOKENS: usize = 600;
+/// Lo mínimo que tiene que quedar del tope para sumar otro tema (encabezado y una línea).
+const MIN_TOPIC_TOKENS: usize = 80;
+/// Tags del tema en el encabezado.
+const HEADER_TAGS: usize = 6;
+/// Líneas que muestra de cada tema como mucho: las más pertinentes, así un tema largo no se
+/// come el tope y entran otros temas.
+const LINES_PER_TOPIC: usize = 5;
+/// Puntaje mínimo de una línea (con Blink: 0,7 × similitud + 0,3 × palabras; sin Blink:
+/// palabras). Un tema vale lo que su mejor línea.
 const MIN_SCORE: f32 = 0.35;
 const MIN_LEXICAL: f32 = 0.5;
-/// Peso de la similitud frente a las palabras de la consulta presentes en el tema.
+/// Peso de la similitud frente a las palabras de la consulta presentes en la línea.
 const SEMANTIC_WEIGHT: f32 = 0.7;
+/// Peso de las palabras de la consulta que están en el título o los tags y no en la línea.
+const TOPIC_WORDS: f32 = 0.5;
+/// Letras iniciales que bastan para que dos palabras coincidan: «extracción» encuentra
+/// «extraer» y «extraction», y «decidimos» encuentra «decidió».
+const PREFIX: usize = 5;
+/// Palabras de pregunta que no dicen el tema: «cómo quedó el prompt» busca «prompt». Van aquí
+/// y no en las stopwords generales porque en el código y en la web sí pueden importar.
+const QUESTION_WORDS: &[&str] = &[
+    "como", "quedo", "quedaron", "quedamos", "cual", "cuales", "donde", "cuando", "hicimos",
+    "dijimos", "sobre", "what", "how", "which", "where", "when", "did", "we", "was", "were",
+    "about", "does", "do",
+];
 /// Temas que nombra la línea de inicio como mucho.
 const START_TOPICS: usize = 3;
 
@@ -39,6 +59,8 @@ pub struct Query<'a> {
     pub history: bool,
     /// Sesión del agente que pregunta, si se sabe (para no contar dos veces).
     pub session: &'a str,
+    /// Temas y tokens de la respuesta (`[recall]`).
+    pub limits: crate::config::Recall,
 }
 
 /// Vector Blink de la consulta (multilingüe); `None` sin motor.
@@ -55,16 +77,14 @@ pub fn recall(dir: &Path, query: &Query, vector: QueryVector, now: u64) -> Strin
     }
     let mut out = String::new();
     let mut shown = Vec::new();
-    for id in found {
-        let Ok(Some(view)) = topics::view(store.conn(), id, query.history) else {
-            continue;
-        };
-        let text = render(&view);
-        if !out.is_empty() && estimate_tokens(&out) + estimate_tokens(&text) > MAX_TOKENS {
+    for topic in found {
+        // cada tema entra recortado a lo que queda del tope, así aparecen varios
+        let left = query.limits.tokens.saturating_sub(estimate_tokens(&out));
+        if left < MIN_TOPIC_TOKENS {
             break;
         }
-        out.push_str(&clip(&text, MAX_TOKENS));
-        shown.push(id);
+        out.push_str(&clip(&render(&topic), left));
+        shown.push(topic.id);
     }
     log_shown(dir, &shown, query.session, now);
     out
@@ -103,91 +123,202 @@ pub fn start_line(dir: &Path, project: &str) -> Option<String> {
     })
 }
 
-/// Ids de los mejores temas que pasan el umbral.
-fn search(c: &Connection, query: &Query, vector: QueryVector) -> rusqlite::Result<Vec<i64>> {
+/// Un tema encontrado, con las líneas que se muestran.
+struct Found {
+    id: i64,
+    title: String,
+    tags: Vec<String>,
+    /// Fecha de la nota más nueva del tema.
+    last: String,
+    notes: usize,
+    /// Las más pertinentes, de la más nueva a la más vieja.
+    lines: Vec<Line>,
+    /// Líneas del tema que no entraron.
+    hidden: usize,
+}
+
+struct Line {
+    note: i64,
+    text: String,
+    /// Fecha de su nota (`AAAA-MM-DD…`).
+    at: String,
+    replaced: bool,
+    unverified: bool,
+    vector: Option<Vec<f32>>,
+    score: f32,
+}
+
+/// Los mejores temas: cada uno vale lo que su línea más pertinente.
+fn search(c: &Connection, query: &Query, vector: QueryVector) -> rusqlite::Result<Vec<Found>> {
     let words: Vec<String> = tokenize(query.text)
         .into_iter()
         .map(|t| fold(&t))
-        .filter(|t| !is_stopword(t))
+        .filter(|t| !is_stopword(t) && !QUESTION_WORDS.contains(&t.as_str()))
         .collect();
     let qv = vector(query.text);
     let (sql, filter) = match query.project {
         Some(root) => (
-            "SELECT t.id, t.title, t.tags, t.vector FROM topics t JOIN projects p ON t.project = p.id
+            "SELECT t.id, t.title, t.tags FROM topics t JOIN projects p ON t.project = p.id
              WHERE p.root = ?1",
             root,
         ),
         None => (
-            "SELECT t.id, t.title, t.tags, t.vector FROM topics t WHERE ?1 = ?1",
+            "SELECT t.id, t.title, t.tags FROM topics t WHERE ?1 = ?1",
             "",
         ),
     };
     let mut stmt = c.prepare(sql)?;
-    let rows = stmt.query_map([filter], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            tags_from(&r.get::<_, String>(2)?),
-            from_blob(r.get(3)?),
-        ))
-    })?;
-    let mut scored = Vec::new();
-    for row in rows {
-        let (id, title, tags, tv) = row?;
-        let lines = topics::current_lines(c, id).unwrap_or_default();
-        let text = fold(&format!("{title} {} {}", tags.join(" "), lines.join(" ")));
-        let lexical = if words.is_empty() {
-            0.0
-        } else {
-            words.iter().filter(|w| text.contains(w.as_str())).count() as f32 / words.len() as f32
-        };
-        let score = match (qv.as_deref(), tv.as_deref()) {
-            (Some(a), Some(b)) => SEMANTIC_WEIGHT * dot(a, b) + (1.0 - SEMANTIC_WEIGHT) * lexical,
-            _ => lexical,
-        };
-        let min = if qv.is_some() && tv.is_some() {
+    let rows: Vec<(i64, String, Vec<String>)> = stmt
+        .query_map([filter], |r| {
+            Ok((r.get(0)?, r.get(1)?, tags_from(&r.get::<_, String>(2)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut found = Vec::new();
+    for (id, title, tags) in rows {
+        let mut lines = lines(c, id, query.history)?;
+        let topic_words = fold(&format!("{title} {}", tags.join(" ")));
+        let mut best = 0.0f32;
+        for line in &mut lines {
+            // lo que solo está en el título o los tags vale la mitad: si no, todas las líneas
+            // de un tema con muchos tags empatan
+            let lexical =
+                lexical(&words, &fold(&line.text)).max(TOPIC_WORDS * lexical(&words, &topic_words));
+            line.score = match (qv.as_deref(), line.vector.as_deref()) {
+                (Some(a), Some(b)) => {
+                    SEMANTIC_WEIGHT * dot(a, b) + (1.0 - SEMANTIC_WEIGHT) * lexical
+                }
+                _ => lexical,
+            };
+            best = best.max(line.score);
+        }
+        let min = if qv.is_some() && lines.iter().any(|l| l.vector.is_some()) {
             MIN_SCORE
         } else {
             MIN_LEXICAL
         };
-        if score >= min {
-            scored.push((score, id));
+        if best < min {
+            continue;
         }
+        found.push((best, topic(id, title, tags, lines, min)));
     }
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    Ok(scored.into_iter().take(TOP).map(|(_, id)| id).collect())
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(found
+        .into_iter()
+        .take(query.limits.topics)
+        .map(|(_, f)| f)
+        .collect())
 }
 
-/// Un tema: título, fecha de la nota más nueva y sus líneas con la fecha de cada nota.
-fn render(view: &TopicView) -> String {
-    let last = view
-        .notes
-        .first()
-        .map_or("", |n| n.at.get(..10).unwrap_or(&n.at));
-    let notes = view.notes.len();
+/// Las líneas de un tema (las reemplazadas solo con `history`), de la nota más nueva a la más
+/// vieja: si dos líneas se contradicen, la de arriba es la vigente.
+fn lines(c: &Connection, topic: i64, history: bool) -> rusqlite::Result<Vec<Line>> {
+    let mut stmt = c.prepare(
+        "SELECT l.text, l.vector, l.replaced_by IS NOT NULL, n.at, n.unverified, n.id
+         FROM lines l JOIN notes n ON l.note = n.id
+         WHERE l.topic = ?1 AND (?2 OR l.replaced_by IS NULL) ORDER BY n.at DESC, l.id",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![topic, history], |r| {
+        let text: String = r.get(0)?;
+        let unverified = tags_from(&r.get::<_, String>(4)?);
+        Ok(Line {
+            unverified: unverified.iter().any(|u| text.contains(u.as_str())),
+            text,
+            vector: from_blob(r.get(1)?),
+            replaced: r.get(2)?,
+            at: r.get(3)?,
+            note: r.get(5)?,
+            score: 0.0,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Arma el tema con sus líneas más pertinentes (las que llegan a `min`), en orden de fecha.
+/// Cuenta las notas que tienen alguna línea a la vista.
+fn topic(id: i64, title: String, tags: Vec<String>, mut lines: Vec<Line>, min: f32) -> Found {
+    let mut notes: Vec<i64> = lines.iter().map(|l| l.note).collect();
+    notes.sort_unstable();
+    notes.dedup();
+    // vienen de la nota más nueva a la más vieja
+    let last = lines.first().map(|l| l.at.clone()).unwrap_or_default();
+    let total = lines.len();
+    lines.retain(|l| l.score >= min);
+    // las más pertinentes; `sort_by` es estable, así que a igual puntaje queda la más nueva
+    lines.sort_by(|a, b| b.score.total_cmp(&a.score));
+    lines.truncate(LINES_PER_TOPIC);
+    lines.sort_by(|a, b| b.at.cmp(&a.at));
+    Found {
+        id,
+        title,
+        tags,
+        last,
+        notes: notes.len(),
+        hidden: total - lines.len(),
+        lines,
+    }
+}
+
+/// Parte de las palabras de la consulta que aparecen en `text` (ya plegado), por palabra
+/// entera o por sus primeras [`PREFIX`] letras.
+fn lexical(words: &[String], text: &str) -> f32 {
+    if words.is_empty() {
+        return 0.0;
+    }
+    let tokens = tokenize(text);
+    let hits = words
+        .iter()
+        .filter(|w| tokens.iter().any(|t| same_word(w, t)))
+        .count();
+    hits as f32 / words.len() as f32
+}
+
+fn same_word(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let head = |s: &str| s.chars().take(PREFIX).collect::<String>();
+    a.chars().count() >= PREFIX && b.chars().count() >= PREFIX && head(a) == head(b)
+}
+
+/// Un tema: título, fecha de la nota más nueva y sus líneas más pertinentes con la fecha de
+/// cada nota.
+fn render(topic: &Found) -> String {
+    let last = topic.last.get(..10).unwrap_or(&topic.last);
     let mut out = format!(
-        "topic: {} · {last} · {notes} note{}{}\n",
-        view.title,
-        if notes == 1 { "" } else { "s" },
-        if view.tags.is_empty() {
+        "topic: {} · {last} · {} note{}{}\n",
+        topic.title,
+        topic.notes,
+        if topic.notes == 1 { "" } else { "s" },
+        if topic.tags.is_empty() {
             String::new()
         } else {
-            format!(" · tags: {}", view.tags.join(", "))
+            let tags: Vec<&str> = topic
+                .tags
+                .iter()
+                .take(HEADER_TAGS)
+                .map(String::as_str)
+                .collect();
+            format!(" · tags: {}", tags.join(", "))
         }
     );
-    for n in &view.notes {
-        let day = n.at.get(..10).unwrap_or(&n.at);
-        let unverified = !n.unverified.is_empty();
-        for l in &n.lines {
-            let mut marks = String::new();
-            if l.replaced {
-                marks.push_str(" (replaced)");
-            }
-            if unverified && n.unverified.iter().any(|u| l.text.contains(u.as_str())) {
-                marks.push_str(" (unverified)");
-            }
-            out.push_str(&format!("  hint ({day}): {}{marks}\n", l.text));
+    for l in &topic.lines {
+        // con la hora: dos notas del mismo día que se contradicen se ordenan solas
+        let day = l.at.get(..16).unwrap_or(&l.at).replace('T', " ");
+        let mut marks = String::new();
+        if l.replaced {
+            marks.push_str(" (replaced)");
         }
+        if l.unverified {
+            marks.push_str(" (unverified)");
+        }
+        out.push_str(&format!("  hint ({day}): {}{marks}\n", l.text));
+    }
+    if topic.hidden > 0 {
+        let s = if topic.hidden == 1 { "" } else { "s" };
+        out.push_str(&format!(
+            "  … {} more line{s} in this topic\n",
+            topic.hidden
+        ));
     }
     out
 }
@@ -312,6 +443,7 @@ mod tests {
             project: Some("/r"),
             history,
             session: "agent",
+            limits: crate::config::Recall::default(),
         }
     }
 
@@ -321,7 +453,7 @@ mod tests {
         let near = |_: &str| Some(vec![1.0, 0.0]);
         let out = recall(&tmp, &ask("¿qué base usamos?", false), &near, 7);
         assert!(out.starts_with("topic: Base de datos · 2026-12-05 · 1 note\n"));
-        assert!(out.contains("hint (2026-12-05): Se propuso `Redis`, se eligió `SQLite`."));
+        assert!(out.contains("hint (2026-12-05 10:00): Se propuso `Redis`, se eligió `SQLite`."));
         assert!(!out.contains("Interfaz"));
         // la línea vieja, parecida, quedó reemplazada: solo con historial
         let lines = out.lines().filter(|l| l.contains("hint")).count();
@@ -330,6 +462,24 @@ mod tests {
         assert!(full.contains("Se propuso `Redis`. (replaced)"));
         let log = std::fs::read_to_string(tmp.join(EVENTS)).unwrap();
         assert_eq!(log.lines().count(), 2);
+    }
+
+    #[test]
+    fn recall_limits_come_from_the_config() {
+        let tmp = fixture("sess-recall-limits");
+        let none = |_: &str| None;
+        let mut q = ask("base interfaz tema oscuro", false);
+        let both = recall(&tmp, &q, &none, 1);
+        q.limits.topics = 1;
+        let one = recall(&tmp, &q, &none, 2);
+        let topics = |out: &str| out.lines().filter(|l| l.starts_with("topic: ")).count();
+        assert!(
+            topics(&both) >= topics(&one),
+            "{both}
+---
+{one}"
+        );
+        assert_eq!(topics(&one), 1, "{one}");
     }
 
     #[test]
@@ -346,6 +496,74 @@ mod tests {
             recall(&empty, &ask("x", false), &none, 1),
             "no session memory yet\n"
         );
+    }
+
+    #[test]
+    fn natural_questions_find_the_topic_by_its_words() {
+        let tmp = fixture("sess-recall-natural");
+        let none = |_: &str| None;
+        // «cómo» y «quedó» no cuentan; «decidimos» encuentra «decidió» por el comienzo
+        assert!(
+            recall(&tmp, &ask("¿cómo quedó el tema oscuro?", false), &none, 1).contains("Interfaz")
+        );
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            let line = ["Se decidió el prompt de extracción en Markdown."];
+            save(
+                c,
+                p,
+                note("Prompt", &line, [-1.0, 0.0], "2026-12-05T12:00:00Z"),
+                JOIN,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        let out = recall(
+            &tmp,
+            &ask("qué decidimos del prompt de extracción", false),
+            &none,
+            1,
+        );
+        assert!(out.starts_with("topic: Prompt"), "{out}");
+    }
+
+    #[test]
+    fn a_long_topic_shows_only_its_relevant_lines_and_leaves_room_for_others() {
+        let tmp = TempPath::new("sess-recall-long");
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            // un tema largo: muchas líneas que no tienen que ver y una que sí
+            let mut lines: Vec<String> = (0..20)
+                .map(|i| format!("Se habló del detalle número {i} de la instalación."))
+                .collect();
+            lines.push("Se eligió `SQLite` para la base.".into());
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            save(
+                c,
+                p,
+                note("General", &refs, [1.0, 0.0], "2026-12-05T10:00:00Z"),
+                JOIN,
+            )?;
+            let other = ["La base de pruebas usa `SQLite` en memoria."];
+            save(
+                c,
+                p,
+                note("Tests", &other, [0.0, 1.0], "2026-12-05T11:00:00Z"),
+                JOIN,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        let none = |_: &str| None;
+        let out = recall(&tmp, &ask("sqlite", false), &none, 1);
+        assert!(out.contains("Se eligió `SQLite` para la base."), "{out}");
+        assert!(!out.contains("detalle número 3"), "{out}");
+        assert!(out.contains("more lines in this topic"), "{out}");
+        assert!(out.contains("topic: Tests"), "{out}");
     }
 
     #[test]

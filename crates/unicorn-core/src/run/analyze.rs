@@ -11,7 +11,7 @@ use crate::retrieve::is_noise_path;
 use crate::tokenize::{fold, fold_tokens, tokenize};
 
 /// Archivos de la salida que se analizan como máximo (el resto queda en el orden de la herramienta).
-const MAX_FILES: usize = 300;
+pub const MAX_FILES: usize = 300;
 /// Un fragmento más largo que esto se muestra como extracto alrededor de sus coincidencias.
 const EXCERPT_OVER: usize = 12;
 /// Líneas de contexto del extracto.
@@ -20,7 +20,7 @@ const EXCERPT_CONTEXT: u32 = 2;
 const WEIGHT_ZONE: f32 = 0.15;
 const WEIGHT_WORD: f32 = 0.1;
 /// Factor de los documentos cuando el patrón pide código.
-const DOCS_WHEN_CODE: f32 = 0.75;
+pub const DOCS_WHEN_CODE: f32 = 0.75;
 /// Puntaje de una línea que el motor no ubicó en ningún fragmento, por término que contiene.
 const LOOSE_LINE: f32 = 0.15;
 
@@ -51,6 +51,8 @@ pub struct Intent {
     pub phrase: String,
     /// Candidatos de similitud alta que se buscan para llenar la etapa alta (`max_candidates`).
     pub fill: usize,
+    /// Preferencias de `[search]`: archivos que se rankean, factores de ruido y omisión.
+    pub search: crate::config::Search,
 }
 
 /// Una palabra de `--words` con lo que también cuenta como ella.
@@ -127,6 +129,7 @@ impl Intent {
             exact: None,
             phrase: words.join(" "),
             fill: crate::config::Output::default().max_candidates,
+            search: crate::config::Search::default(),
             words: normalized,
             zones,
             zone_globs,
@@ -292,10 +295,12 @@ pub struct RankedLines {
 /// Desde cuántos archivos sin relación se omiten (con menos, van al final).
 pub const OMIT_FROM: usize = 2;
 
-/// Qué archivos se omiten: los que no tienen ninguna relación, si son al menos [`OMIT_FROM`] y
-/// queda alguno con relación. Devuelve el conjunto omitido y si nada tenía relación.
+/// Qué archivos se omiten: los que no tienen ninguna relación, si son al menos `omit_from`
+/// (por defecto [`OMIT_FROM`]) y queda alguno con relación. Devuelve el conjunto omitido y si
+/// nada tenía relación.
 pub fn unrelated_files<'a>(
     files: impl IntoIterator<Item = (&'a str, bool)>,
+    omit_from: usize,
 ) -> (HashSet<&'a str>, bool) {
     let mut related: HashSet<&str> = HashSet::new();
     let mut all: HashSet<&str> = HashSet::new();
@@ -309,7 +314,7 @@ pub fn unrelated_files<'a>(
         return (HashSet::new(), !all.is_empty());
     }
     let unrelated: HashSet<&str> = all.into_iter().filter(|p| !related.contains(p)).collect();
-    if unrelated.len() < OMIT_FROM {
+    if unrelated.len() < omit_from {
         return (HashSet::new(), false);
     }
     (unrelated, false)
@@ -349,6 +354,10 @@ fn engine(files: &[String], intent: &Intent, cwd: &Path) -> Engine {
     };
     q.index_dir = std::env::var_os("UNICORN_INDEX_DIR").map(PathBuf::from);
     q.limits.min_score = None;
+    q.weights = crate::model::Weights {
+        test: intent.search.test_weight,
+        noise: intent.search.noise_weight,
+    };
     // Blink reordena por ventanas, solo si `--words` trae palabras conceptuales y con ellas
     // como consulta
     let options = crate::neural::NeuralOptions {
@@ -387,7 +396,7 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
             files.push(h.path.clone());
         }
     }
-    files.truncate(MAX_FILES);
+    files.truncate(intent.search.max_files);
     let found = engine(&files, intent, cwd);
     let query = intent.query_text();
     let (units, first_seen) = build_units(hits, intent, cwd, &found.ranked, &query);
@@ -553,10 +562,10 @@ fn score_units(
             let matches = u.hits.iter().filter(|&&i| !hits[i].context).count();
             u.score += 0.02 * (matches as f32).ln_1p();
             if intent.code && !crate::chunk::is_code(&u.path) {
-                u.score *= DOCS_WHEN_CODE;
+                u.score *= intent.search.docs_weight;
             }
             if u.body.is_none() && is_noise_path(&u.path, query) {
-                u.score *= 0.5;
+                u.score *= intent.search.noise_weight;
             }
             (first_seen[&k], u)
         })
@@ -574,8 +583,10 @@ fn score_units(
 /// Omite los archivos sin relación, pero rescata la definición exacta que se iba con ellos.
 fn keep_related(units: Vec<Unit>, hits: &[Hit], intent: &Intent) -> (Vec<Unit>, usize, bool) {
     // un archivo tiene relación si alguna de sus partes la tiene
-    let (omit, nothing_related) =
-        unrelated_files(units.iter().map(|u| (u.path.as_str(), u.related)));
+    let (omit, nothing_related) = unrelated_files(
+        units.iter().map(|u| (u.path.as_str(), u.related)),
+        intent.search.omit_unrelated_from,
+    );
     let omit: HashSet<String> = omit.into_iter().map(str::to_owned).collect();
     let mut kept = Vec::new();
     let mut rescue = None;
@@ -755,14 +766,17 @@ mod tests {
 
     #[test]
     fn omission_starts_at_two_and_never_empties_everything() {
-        let (omit, none) = unrelated_files([("a", true), ("b", false)]);
+        let (omit, none) = unrelated_files([("a", true), ("b", false)], OMIT_FROM);
         assert!(omit.is_empty() && !none);
-        let (omit, _) = unrelated_files([("a", true), ("b", false), ("c", false)]);
+        let (omit, _) = unrelated_files([("a", true), ("b", false), ("c", false)], OMIT_FROM);
         assert_eq!(omit.len(), 2);
-        let (omit, none) = unrelated_files([("a", false), ("b", false), ("c", false)]);
+        let (omit, none) = unrelated_files([("a", false), ("b", false), ("c", false)], OMIT_FROM);
         assert!(omit.is_empty() && none);
         // un archivo con alguna parte relacionada no se omite
-        let (omit, _) = unrelated_files([("a", false), ("a", true), ("b", false), ("c", false)]);
+        let (omit, _) = unrelated_files(
+            [("a", false), ("a", true), ("b", false), ("c", false)],
+            OMIT_FROM,
+        );
         assert!(!omit.contains("a"));
     }
 

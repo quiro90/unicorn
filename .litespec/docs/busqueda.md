@@ -13,11 +13,11 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
 
 ## Ranking de la salida de la herramienta (`run/analyze.rs`)
 
-- El motor (`neural::retrieve` en modo texto, con sinónimos) corre sobre hasta 300 archivos de la salida; cada línea va al fragmento con nombre que la contiene (antes que al encabezado anónimo) o queda suelta. Rutas cruzadas relativas a `cwd`.
-- Puntaje = motor + `--weight` + 0.02·ln(1+coincidencias); docs ×0.75 si el patrón es regex o identificador. Los globs de `--weight` se compilan una vez por consulta (`Intent::new`).
+- El motor (`neural::retrieve` en modo texto, con sinónimos) corre sobre hasta `[search] max_files` (300) archivos de la salida; cada línea va al fragmento con nombre que la contiene (antes que al encabezado anónimo) o queda suelta. Rutas cruzadas relativas a `cwd`.
+- Puntaje = motor + `--weight` + 0.02·ln(1+coincidencias); docs × `docs_weight` (0.75) si el patrón es regex o identificador. Los globs de `--weight` se compilan una vez por consulta (`Intent::new`).
 - **Relación** (`Intent::relates`): comparte una palabra de `--words`, un sinónimo (`expand.rs`) o su raíz (Snowball), o una zona o palabra de `--weight`, o tiene similitud semántica alta. El patrón no cuenta. Sin `--words` ni `--weight`, todo tiene relación.
 - **Orden:** con relación primero; después puntaje; a igual puntaje, el orden de la herramienta.
-- **Omisión** (`OMIT_FROM = 2`): un archivo sin ninguna parte relacionada se omite si son 2 o más; con 1, va al final. Si nada tiene relación, no se omite nada y la búsqueda cuenta como débil. Igual con rutas (`find`, `-l`, `-c`) y con las partes de una lectura con `--words`. Excepción: la definición exacta del patrón (abajo, "Definición protegida").
+- **Omisión** (`[search] omit_unrelated_from`, 2 por defecto): un archivo sin ninguna parte relacionada se omite si son 2 o más; con menos, va al final. Si nada tiene relación, no se omite nada y la búsqueda cuenta como débil. Igual con rutas (`find`, `-l`, `-c`) y con las partes de una lectura con `--words`. Excepción: la definición exacta del patrón (abajo, "Definición protegida").
 
 ## Reglas y excepciones
 
@@ -34,7 +34,7 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
   - BM25F por campos (name 3, signature 2, doc 1.5, body 1, path 0.5; k1 1.2, b 0.75), más cobertura IDF (0.70) y bonos de nombre (0.15) y ruta (0.05).
   - Bono de definición (0.3) o declaración (0.1) si el fragmento define un identificador de la consulta y ya es de relevancia media.
   - Proximidad: +0.05 × la fracción de términos (desde el segundo) en 2 líneas seguidas de código o de un comentario pegado a algo; solo código. `admin eval --no-proximity` la apaga y entonces no se calcula.
-  - Tests ×0.6 y ruido (generado, vendorizado, lockfiles) ×0.5.
+  - Tests × `test_weight` (0.6) y ruido (generado, vendorizado, lockfiles) × `noise_weight` (0.5), de `[search]` vía `Query::weights`; `admin eval` usa los valores por defecto.
   - `TRY` propone identificadores reales de los 30 primeros candidatos parecidos (`suggest.rs`).
 - **Definición protegida** (`rank_lines`, `Intent::set_exact`): si la IA escribió un único patrón que es un identificador completo (no armado con `--words`, ni regex con alternativas, `-v` o `-f`), la línea de un archivo omitido que lo declara con valor o cuerpo (`definition::pattern` + `has_body`) vuelve como bloque de una línea detrás del mejor resultado. Una sola, solo si no hay otra visible, con la sensibilidad a mayúsculas de la herramienta (`builtin::single_pattern`). `OLD_TTL_SECS` no es `TTL_SECS`.
 - **Expansión** (`expand.rs`): sinónimos (`synonyms.rs`) activos; `--stem` y `--prf` solo en `admin eval`.

@@ -14,6 +14,7 @@
     <span class="window-divider"></span>
     <button type="button" class="windowbtn" onclick={app.minimise} aria-label={app.t('Minimizar', 'Minimize')}><Icon name="minimize" /></button>
     <button type="button" class="windowbtn" onclick={app.toggleMaximise} aria-label={app.t('Maximizar', 'Maximize')}><Icon name="maximize" /></button>
-    <button type="button" class="windowbtn close" onclick={app.close} aria-label={app.t('Cerrar', 'Close')}><Icon name="close" /></button>
+    <button type="button" class="windowbtn close" onclick={app.close} aria-label={app.t('Cerrar', 'Close')} aria-disabled={app.op?.running}
+      title={app.op?.running ? app.t('No se puede cerrar mientras hay una operación en curso', 'Cannot close while an operation is running') : app.t('Cerrar', 'Close')}><Icon name="close" /></button>
   </div>
 </header>

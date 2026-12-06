@@ -1,6 +1,6 @@
 # Unicorn · Memoria de archivos (relaciones por uso)
 
-Estado del cambio: **archived** (2026-12-04, **v0.4.3**; archivo autorizado por el usuario: «ya archivemos este spec»). Diseño acordado en la charla del 2026-12-04; implementación autorizada («Sí, seguí»). Commit y push pendientes de pedido. Lo no medido (ranking, Blink, prueba a mano del Manager) pasa al bench serio. Es independiente de la [memoria de sesiones](../../specs/2612041421-unicorn-memoria-sesiones/spec.md) (borrador, con LLM, base aparte).
+Estado del cambio: **archived** (2026-12-04, **v0.4.3**; archivo autorizado por el usuario: «ya archivemos este spec»). Diseño acordado en la charla del 2026-12-04; implementación autorizada («Sí, seguí»). Commit y push pendientes de pedido. Lo no medido (ranking, Blink, prueba a mano del Manager) pasa al bench serio. Es independiente de la [memoria de sesiones](../2612060229-unicorn-memoria-sesiones/spec.md) (borrador, con LLM, base aparte).
 
 ## Resultado y límites
 
@@ -69,7 +69,7 @@ Aceptación global: con una exploración hecha sobre historiales reales, la lín
 
 ## Fuera de este cambio
 
-- La memoria de sesiones (temas, objetivos, decisiones): [borrador aparte](../../specs/2612041421-unicorn-memoria-sesiones/spec.md).
+- La memoria de sesiones (temas, objetivos, decisiones): [borrador aparte](../2612060229-unicorn-memoria-sesiones/spec.md).
 - Las relaciones como señal de **ranking**. En v0.4.1 el grafo de llamadas como señal se midió y se borró (ver [cli.md](../../docs/cli.md)); acá solo se mide como variante en el paso 05 y se adopta si gana.
 - Lectores de Cursor, Antigravity, Gemini CLI y opencode: después de confirmar sus formatos. Este cambio lee **Claude Code y Codex**.
 

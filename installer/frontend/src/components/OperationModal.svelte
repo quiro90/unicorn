@@ -1,6 +1,6 @@
 <script lang="ts">
   // Operación del administrador (aplicar, reaplicar, revisar modelos) en un diálogo con su
-  // registro; se cierra cuando terminó.
+  // registro; se cierra cuando terminó. Las de aviso discreto van en OperationToast.
   import { app } from '../lib/app.svelte'
   import Modal from './Modal.svelte'
   import OperationLog from './OperationLog.svelte'
@@ -10,7 +10,7 @@
   }
 </script>
 
-{#if op}
+{#if op && !op.notice}
   <Modal title={op.title} wide onclose={close}>
     <OperationLog />
     {#snippet actions()}

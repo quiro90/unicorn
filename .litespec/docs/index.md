@@ -1,6 +1,6 @@
 # Unicorn: documentación viva
 
-Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le da al agente lo que importa del código, de la web y de lo que ya se habló, con menos tokens y menos turnos. La CLI en Rust entrega los resultados de las herramientas del agente dentro de un presupuesto de tokens. Unicorn Manager instala la CLI y los modelos a nivel usuario, agrega la skill a cada cliente seleccionado y configura los hooks disponibles. [Instalador](instalador.md) · [Hook](hook.md)
+Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le da al agente lo que importa del código, de la web y de lo que ya se habló, con menos tokens y menos turnos. La CLI en Rust entrega los resultados de las herramientas del agente dentro de un presupuesto de tokens. Unicorn Manager instala la CLI y los modelos a nivel usuario, agrega la skill a cada cliente seleccionado, configura los hooks disponibles y permite ajustar desde Avanzado cuánto devuelve cada búsqueda. [Instalador](instalador.md) · [Hook](hook.md)
 
 - **Explorar el proyecto.** Unicorn ejecuta la herramienta, selecciona candidatos con el ranking léxico y usa Blink para ordenar por significado. Una búsqueda puede sugerir archivos que cambian o se usan juntos en `-- often used with:`. [Búsqueda](busqueda.md) · [Semántica](semantica.md) · [CLI](cli.md)
 - **Consultar la web.** El buscador reúne fuentes y el lector selecciona pasajes con su texto y orden originales. Si hay una API de respuestas configurada, recibe la consulta web y aporta una respuesta con fuentes. [Fuentes](fuentes.md) · [Reducción](reduccion.md)
@@ -12,14 +12,14 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le 
 
 | Nota | Para qué sirve |
 |---|---|
-| [cli.md](cli.md) | Superficie `unicorn <herramienta>`, ejecución, `--words`/`--weight`, salida por etapas, strikes, `unicorn.toml`, estadísticas. |
+| [cli.md](cli.md) | Superficie `unicorn <herramienta>`, ejecución, `--words`/`--weight`, salida por etapas, strikes, `unicorn.toml` (rangos y exclusiones), estadísticas. |
 | [hook.md](hook.md) | Qué responde `unicorn hook` a cada agente y qué escribe el Manager en cada cliente. |
 | [busqueda.md](busqueda.md) | Cómo se ordena: ruteo, fragmentos, ranking de la salida de la herramienta, tokens, escrituras sin espacios, scoring, definición protegida, índice. |
-| [semantica.md](semantica.md) | Blink: cuándo corre, dos modelos, daemon `unicorn engine`, caché y `config.toml`. |
+| [semantica.md](semantica.md) | Blink: cuándo corre, dos modelos, daemon `unicorn engine`, caché y `[semantic]`. |
 | [fuentes.md](fuentes.md) | Web: `unicorn web`, motor propio (WSM), API inteligentes, `curl`/`iwr`, claves y seguridad. |
 | [reduccion.md](reduccion.md) | `distill/`: cómo se reduce una página (limpieza, puntaje, selección, contexto, presupuesto). |
 | [memoria.md](memoria.md) | Memoria de archivos (exploración, eventos, línea `often used with`) y de sesiones (LLM local en segundo plano, temas, `recall`). |
-| [instalador.md](instalador.md) | Unicorn Manager: flujo de instalación, servicio, clientes y hooks, claves, registro, desinstalación. |
+| [instalador.md](instalador.md) | Unicorn Manager: flujo de instalación, servicio, clientes y hooks, claves, registro, desinstalación, opciones avanzadas. |
 | [estado.md](estado.md) | Cada archivo que deja Unicorn (en `~/.unicorn`, el proyecto y los clientes), quién lo escribe y quién lo lee. |
 | [benchmarks.md](benchmarks.md) | Dónde están las mediciones (`bench/`, `bench/dev/`) y qué se concluyó. |
 
@@ -27,7 +27,8 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 
 ## Pendientes abiertos
 
-- **Memoria de sesiones:** [spec activo](../specs/2612041421-unicorn-memoria-sesiones/spec.md): falta la medición con el código final y una semana de uso real (paso 07).
+- **Memoria de sesiones:** primera versión cerrada; mejoras posibles y lo que falta verificar (semana de uso real) en [memoria.md](memoria.md#mejoras-posibles).
+- **Tests que escriben en `~/.unicorn/tmp`:** una corrida de `cargo test` dejó `tmp/strikes.json` en la carpeta real (rutas `unicorn-run-*` de los fixtures de `run/`). Los tests no tienen que tocar el estado real.
 - **Medición semántica:** `admin eval` con Blink y la prueba con opencode y un modelo chico; formato en [bench/dev/BENCHMARKS.md](../../bench/dev/BENCHMARKS.md).
 - **Recall semántico:** índice de vectores incremental con Blink para lo que el léxico no trae en el top 30 ([semantica.md](semantica.md)); medir antes el tiempo de indexar un repo mediano.
 - **Línea `often used with`:** verificar los candidatos también con Blink, no solo por palabras ([memoria.md](memoria.md)).

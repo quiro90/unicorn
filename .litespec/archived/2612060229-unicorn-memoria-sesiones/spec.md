@@ -1,6 +1,6 @@
 # Unicorn · Memoria de sesiones (conocimiento destilado)
 
-Estado del cambio: **in-progress** (2026-12-04). Diseño acordado en la charla del 2026-12-04 (reescritura completa del borrador anterior, a pedido del usuario); implementación autorizada («aplica el spec»), empezando por el prototipo del paso 00; el paso 00 es una **puerta**: si ningún modelo local la pasa, el cambio se replantea. Es independiente de la [memoria de archivos](../../archived/2612041420-unicorn-memoria-archivos/spec.md) (sin LLM, `relations.db`): comparte carpeta, lectores de historiales y patrones, no la base.
+Estado del cambio: **done** (cerrado el 2026-12-06). Iniciado el 2026-12-04. Diseño acordado en la charla del 2026-12-04 (reescritura completa del borrador anterior, a pedido del usuario); implementación autorizada («aplica el spec»), empezando por el prototipo del paso 00; el paso 00 es una **puerta**: si ningún modelo local la pasa, el cambio se replantea. Es independiente de la [memoria de archivos](../../archived/2612041420-unicorn-memoria-archivos/spec.md) (sin LLM, `relations.db`): comparte carpeta, lectores de historiales y patrones, no la base.
 
 ## Resultado
 
@@ -20,6 +20,8 @@ Qué se conserva, por prioridad. El modelo escribe una **memoria breve en Markdo
 | Divagaciones, saludos, repeticiones | Descartable | no se guardan |
 
 **Cambio de diseño (2026-12-05).** El borrador pedía operaciones en JSON con esquema, tipos, estados y una cita literal por ítem. En la calibración, ese prompt largo y estricto resultó lento y orientado a código, así que se reemplazó por la memoria en Markdown. Los pasos 01–05 ya describen el diseño en Markdown.
+
+**Calidad aceptada para la primera versión (2026-12-06, usuario).** Con el prompt de hechos concretos, el ruido que queda (algún «Decidido:» en cosas hechas, listas de pasos, comandos) se acepta: la memoria tiene que ser útil, no perfecta. Las mejoras de extracción quedan para versiones siguientes; la revisión de notas del agente en `bench/dev/sesiones.md` reemplaza la calificación a mano de `grading.csv`.
 
 ## Principios
 
@@ -41,7 +43,7 @@ Qué se conserva, por prioridad. El modelo escribe una **memoria breve en Markdo
    └─ unicorn memory sessions            ← proceso corto, prioridad baja
         1. verificar llama-server + modelo  → si falta: desactivar y salir
         2. exploración liviana (tamaño, fecha, offset)  → nada nuevo: salir   [ms]
-        3. bloques listos (contenido nuevo + 10 min quieto | ≥ 6.000 palabras | ≥ 4 h)
+        3. bloques listos (contenido nuevo + 10 min quieto | ~5.000 palabras | ≥ 4 h)
         4. por bloque: limpiar → acortar respuestas largas de la IA (distill)
         5. si hay bloques: levantar llama-server, procesar en lote (recientes primero)
         6. LLM → memoria en Markdown → leer, controlar `…`, agrupar por tema (Blink + tags)
@@ -71,7 +73,7 @@ En caliente, sin LLM: `unicorn recall "tema"` y, como mucho, una línea al inici
 ## Modelo e inferencia
 
 - **Motor:** `llama-server` (llama.cpp) como **proceso aparte**, lanzado solo cuando hay bloques y cerrado al terminar. Misma velocidad que integrarlo, sin compilar C++ en Unicorn, y cerrar el proceso garantiza que la RAM vuelve. Escucha en `127.0.0.1` con puerto libre. El cliente es compatible con OpenAI.
-- **Instalación:** el Manager busca primero un `llama-server` instalado (PATH, winget, brew) con versión suficiente; si no hay, propone la build según placa y procesador (Vulkan si hay controlador, CPU si no, Metal en macOS; CUDA opcional; en macOS también MLX con `mlx-lm`, que tiene el mismo formato de OpenAI) y la descarga con revisión fija y sha256. Siempre se puede elegir otra a mano. **Detectar el controlador no alcanza:** en la calibración, Vulkan sobre una Intel Iris Xe cayó con `ErrorDeviceLost` usando el lote por defecto, y con `-ub 256` anduvo estable y leyendo 3 veces más rápido. Por eso el Manager **calibra** al instalar (paso 06): prueba configuraciones con una entrada del tamaño real y se queda con la más rápida que no se cae. Esos valores quedan por defecto y se pueden cambiar a mano.
+- **Instalación:** el Manager busca primero un `llama-server` instalado (PATH, winget, brew) con versión suficiente; si no hay, propone la build según placa y procesador (Vulkan si hay controlador, CPU si no, Metal en macOS; CUDA y MLX descartados por ahora: Vulkan cubre NVIDIA, CUDA pesa 230–600 MB más y macOS ya usa Metal) y la descarga con revisión fija y sha256. Siempre se puede elegir otra a mano. **Detectar el controlador no alcanza:** en la calibración, Vulkan sobre una Intel Iris Xe cayó con `ErrorDeviceLost` usando el lote por defecto, y con `-ub 256` anduvo estable y leyendo 3 veces más rápido. Por eso el Manager **calibra** al instalar (paso 06): prueba configuraciones con una entrada del tamaño real y se queda con la más rápida que no se cae. Esos valores quedan por defecto y se pueden cambiar a mano. Si el servidor se cae en uso, la corrida baja un escalón y lo guarda.
 - **Candidatos** (licencias Apache 2.0, sin condiciones de uso): **Qwen3.5-2B**, **Qwen3.5-4B**, **Gemma 4 E2B**, **Gemma 4 E4B**, en GGUF Q6_K los chicos y Q5_K_M los grandes; cada uno con y sin razonamiento. LFM3 queda afuera por licencia (gratis solo bajo USD 10M de facturación); Phi-4-mini por rendimiento. **Elegido (2026-12-05): Gemma 4 E4B Q5_K_M, único modelo.** Distingue lo decidido de lo propuesto y guarda el porqué. En la PC de prueba tarda ~3,5 min por bloque en Vulkan. Quedan descartados Q4, Gemma 4 E2B (se equivoca demasiado) y Qwen3.5 (rinde peor con el mismo prompt); números en el paso 00.
 - **Recursos:** un modelo a la vez, prioridad baja, la mitad de los núcleos, contexto de ~16K, tope de RAM adaptable a la PC (E4B usa ~6–8 GB; con placa integrada, la RAM del sistema) y nada con batería baja.
 
@@ -79,14 +81,14 @@ En caliente, sin LLM: `unicorn recall "tema"` y, como mucho, una línea al inici
 
 | ID | Resultado | Requiere | Estado |
 |---|---|---|---|
-| 00 | [Prototipo y puerta: elegir modelo con historiales reales](00-prototipo-puerta.md) | — | done (falta calificar `grading.csv`) |
+| 00 | [Prototipo y puerta: elegir modelo con historiales reales](00-prototipo-puerta.md) | — | done (calificación a mano reemplazada por la revisión del agente) |
 | 01 | [Lectura de historiales en texto](01-lectura.md) | 00 | done |
 | 02 | [Base `sessions.db`, segmentación y coincidencia con Blink](02-base-temas.md) | 01 | done |
 | 03 | [Ciclo del proceso: exploración, bloques, lotes y modelo](03-ciclo.md) | 02 | done |
 | 04 | [Notas, validación, interés y limpieza](04-operaciones-interes.md) | 02, 03 | done |
 | 05 | [`recall`, línea de inicio y skill](05-recall.md) | 04 | done |
-| 06 | [Manager: activar, `llama-server`, modelos y programación](06-manager.md) | 03 | in-progress (falta: bajar escalón en uso; CUDA y MLX) |
-| 07 | [Medición y documentación](07-medicion-docs.md) | 01–06 | in-progress (docs hechos; falta medición) |
+| 06 | [Manager: activar, `llama-server`, modelos y programación](06-manager.md) | 03 | done (CUDA y MLX descartados por ahora) |
+| 07 | [Medición y documentación](07-medicion-docs.md) | 01–06 | done (semana de uso real fuera de este cambio) |
 
 **Aceptación global:** con la memoria activada sobre historiales reales del usuario, `recall` de un tema trabajado en varias sesiones devuelve su estado vigente (decisiones confirmadas, pendientes abiertos, ideas abiertas) sin decisiones reemplazadas ni contenido inventado, y un agente nuevo responde con eso al menos 4 de 5 preguntas sobre el estado del tema. Ninguna búsqueda de Unicorn cambia ni tarda más por esta memoria. Con la memoria apagada o sin `llama-server`, la salida es idéntica byte a byte a la actual.
 
@@ -97,3 +99,11 @@ En caliente, sin LLM: `unicorn recall "tema"` y, como mucho, una línea al inici
 - LFM3 y otros modelos con licencia restringida, salvo pedido explícito del usuario.
 - Integrar llama.cpp dentro del binario (`llama-cpp-2`): solo si el proceso aparte demuestra un problema real.
 - Mejoras de código ya encontradas en `memory/sessions/` y en el lector de `history.rs`, para aplicar cuando se estabilice: [orden del código](../../archived/2612050259-unicorn-orden-codigo/spec.md#para-el-spec-de-sesiones-no-se-hace-acá).
+
+## Cierre (2026-12-06)
+
+- **Autorización de archivo:** «archivemos con posibilidad de mejora y anotado» (usuario, 2026-12-06), con las mejoras anotadas en la documentación viva y no solo acá.
+- **Resultado:** memoria de sesiones con Gemma 4 E4B Q5_K_M y `llama-server` (Vulkan, calibrado) en segundo plano, notas por tema en `sessions.db` y `unicorn recall` sin LLM. Calidad aceptada para la primera versión (ver arriba).
+- **Verificación (2026-12-05, después del último cambio de código):** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (411 + 22 + 17 + 8 ok); `gofmt -l .`, `go vet ./...`, `go test ./...` ok. `sessions-eval` con el código final y una corrida real de 2 bloques sin fallos (`bench/dev/sesiones.md`).
+- **Docs:** `.litespec/docs/memoria.md` (corrida, bloques de ~5.000 palabras, `pipeline::fit`, prompt, unión 0,6, reemplazo por fecha, `recall` por línea; «Mejoras posibles» y «Sin verificar»), `.litespec/docs/index.md` (pendientes), `.litespec/docs/instalador.md` (escalón en uso; CUDA y MLX descartados), `bench/dev/sesiones.md`.
+- **Fuera de este cambio:** la semana de uso real y la calificación a mano de `grading.csv` (reemplazada). La red de seguridad de contexto no se ejercitó con un bloque real (cubierta por test).

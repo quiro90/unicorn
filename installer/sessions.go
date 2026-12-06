@@ -85,6 +85,8 @@ type SessionsStatus struct {
 	Calibrated []string           `json:"calibrated"`
 	Trials     []CalibrationTrial `json:"trials"`
 	Scheduled  bool               `json:"scheduled"`
+	// Engine es el `llama-server` de [sessions] (nil si no hay uno o ya no existe).
+	Engine *LlamaServer `json:"engine"`
 	// DisabledNow: el Manager la acaba de desactivar porque faltaba algo (dice qué en Missing).
 	DisabledNow bool `json:"disabled_now"`
 }
@@ -133,6 +135,10 @@ func (s *ManagerService) SessionsStatus() (SessionsStatus, error) {
 		status.DisabledNow = true
 	}
 	status.Scheduled = status.Enabled && s.env.schedule.installed()
+	if status.Server != nil && fileExists(*status.Server) {
+		engine := s.serverInfo(*status.Server)
+		status.Engine = &engine
+	}
 	return status, nil
 }
 

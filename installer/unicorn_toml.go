@@ -11,9 +11,10 @@ import (
 )
 
 // <home>/unicorn.toml es la configuración de usuario de Unicorn (unicorn-core config.rs). El
-// manager solo escribe ahí el idioma de lo que lee la persona ([ui] language, para
-// `unicorn stats`; la IA siempre lee inglés) y el tope de la memoria ([memory] relations_mb);
-// el resto es de la persona. Las claves de las API no pasan por este archivo: cada una está en
+// manager escribe ahí el idioma de lo que lee la persona ([ui] language, para `unicorn stats`;
+// la IA siempre lee inglés), el tope de la memoria ([memory] relations_mb), la memoria de
+// sesiones ([sessions]) y las opciones avanzadas del catálogo de `unicorn settings`
+// (advanced.go); el resto es de la persona. Las claves de las API no pasan por este archivo: cada una está en
 // el almacén seguro bajo su id por defecto.
 func unicornConfigPath(home string) string { return filepath.Join(home, "unicorn.toml") }
 

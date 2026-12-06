@@ -36,6 +36,9 @@ type ModelInfo struct {
 	License string `json:"license"`
 	Bytes   int64  `json:"bytes"`
 	Present bool   `json:"present"`
+	// Sessions marca el modelo de la memoria de sesiones (Gemma): se muestra junto a los Blink,
+	// pero su descarga y su sha256 son de sessions.go, no de VerifyModels.
+	Sessions bool `json:"sessions"`
 }
 
 func status(path string) PathStatus {
@@ -71,7 +74,27 @@ func diagnose(env environment) Diagnostics {
 		}
 		out.Models = append(out.Models, info)
 	}
+	if info, ok := sessionsModel(env.home); ok {
+		out.Models = append(out.Models, info)
+	}
 	return out
+}
+
+// sessionsModel es el GGUF de `[sessions] model`, si está en disco.
+func sessionsModel(home string) (ModelInfo, bool) {
+	path := readSessionsConfig(home).model
+	if path == "" {
+		return ModelInfo{}, false
+	}
+	stat, err := os.Stat(path)
+	if err != nil || stat.IsDir() {
+		return ModelInfo{}, false
+	}
+	name, license := filepath.Base(path), ""
+	if c, err := loadLlamaCatalog(); err == nil && filepath.Dir(path) == c.Model.dir(home) {
+		name, license = c.Model.Name, c.Model.License
+	}
+	return ModelInfo{Name: name, Dir: filepath.Dir(path), License: license, Bytes: stat.Size(), Present: true, Sessions: true}, true
 }
 
 // unicornVersion corre `unicorn --version` con un tope corto: un binario colgado no debe

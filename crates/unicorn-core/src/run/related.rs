@@ -18,8 +18,6 @@ use crate::tokens::chars_for;
 
 /// Nombres llamados que se buscan como máximo (más es tiempo sin ganancia).
 const MAX_LOOKUPS: usize = 6;
-/// Definiciones del anexo como máximo.
-const MAX_SHOWN: usize = 3;
 /// Plazo de la búsqueda de definiciones: el anexo es un extra, no puede demorar la salida.
 const DEADLINE: Duration = Duration::from_millis(400);
 /// Caracteres de una firma.
@@ -83,18 +81,20 @@ struct Found {
 }
 
 /// Líneas del anexo (con su cabecera), o vacío si no hay nada útil. `units` son los fragmentos
-/// de la etapa alta; `similar` da la similitud de cada firma con la consulta.
+/// de la etapa alta; `max_shown` son las definiciones como máximo (`[output] related_max`; 0
+/// apaga el anexo); `similar` da la similitud de cada firma con la consulta.
 pub(super) fn annex(
     units: &[Unit],
     hits: &[Hit],
     intent: &Intent,
     cwd: &Path,
     budget_tokens: usize,
+    max_shown: usize,
     similar: impl FnOnce(&str, &[String]) -> Option<Vec<Option<f32>>>,
 ) -> Vec<String> {
     let units: Vec<&Unit> = units.iter().filter(|u| is_code(&u.path)).collect();
     let query = query_phrase(intent);
-    if units.is_empty() || budget_tokens == 0 || query.is_empty() {
+    if units.is_empty() || budget_tokens == 0 || max_shown == 0 || query.is_empty() {
         return vec![];
     }
     let names = called_names(&units, hits, intent);
@@ -106,6 +106,9 @@ pub(super) fn annex(
             .filter(|f| !inside(&units, f))
             .collect();
         relevant(found, intent, &query, similar)
+            .into_iter()
+            .take(max_shown)
+            .collect()
     };
     let calls = callers(units[0], intent, cwd);
     render(&defs, calls.as_ref(), budget_tokens)
@@ -377,7 +380,6 @@ fn relevant(
                     .is_some_and(|s| s >= Model::Code.high())
         })
         .map(|(_, f)| f)
-        .take(MAX_SHOWN)
         .collect()
 }
 
@@ -481,9 +483,15 @@ mod tests {
     #[test]
     fn a_called_definition_related_to_the_query_is_annexed() {
         let dir = project("called");
-        let out = annex(&[main_unit()], &[], &intent("config"), &dir, 120, |_, _| {
-            None
-        });
+        let out = annex(
+            &[main_unit()],
+            &[],
+            &intent("config"),
+            &dir,
+            120,
+            3,
+            |_, _| None,
+        );
         assert_eq!(
             out,
             [
@@ -511,6 +519,7 @@ mod tests {
             &intent("config"),
             &dir,
             120,
+            3,
             |_, _| None,
         );
         assert!(out.is_empty(), "{out:?}");
@@ -526,6 +535,7 @@ mod tests {
             &intent("startup"),
             &dir,
             120,
+            3,
             |_, t| Some(vec![Some(0.2); t.len()]),
         );
         assert!(low.is_empty(), "{low:?}");
@@ -535,6 +545,7 @@ mod tests {
             &intent("startup"),
             &dir,
             120,
+            3,
             |_, t| {
                 Some(
                     t.iter()
@@ -565,9 +576,15 @@ mod tests {
 ",
         )
         .unwrap();
-        let out = annex(&[main_unit()], &[], &intent("config"), &dir, 120, |_, _| {
-            None
-        });
+        let out = annex(
+            &[main_unit()],
+            &[],
+            &intent("config"),
+            &dir,
+            120,
+            3,
+            |_, _| None,
+        );
         assert!(out.is_empty(), "{out:?}");
     }
 
@@ -593,22 +610,41 @@ mod tests {
         );
         top.symbol = Some("fn parse_config".into());
         let named = Intent::new(&["parse_config".into()], &["parse_config".into()], &[]);
-        let out = annex(&[top.clone()], &[], &named, &dir, 120, |_, _| None);
+        let out = annex(&[top.clone()], &[], &named, &dir, 120, 3, |_, _| None);
         assert_eq!(out.len(), 1, "{out:?}");
+        // `[output] related_max = 0` apaga el anexo
+        assert!(annex(&[top.clone()], &[], &named, &dir, 120, 0, |_, _| None).is_empty());
         assert!(out[0].starts_with("-- related: parse_config is called in 2 places: src/"));
         // sin nombrarlo, no es una consulta de definición
-        assert!(annex(&[top], &[], &intent("config"), &dir, 120, |_, _| None).is_empty());
+        assert!(annex(&[top], &[], &intent("config"), &dir, 120, 3, |_, _| None).is_empty());
     }
 
     #[test]
     fn the_annex_respects_its_budget() {
         let dir = project("budget");
-        assert!(annex(&[main_unit()], &[], &intent("config"), &dir, 0, |_, _| None).is_empty());
+        assert!(
+            annex(
+                &[main_unit()],
+                &[],
+                &intent("config"),
+                &dir,
+                0,
+                3,
+                |_, _| None
+            )
+            .is_empty()
+        );
         // la cabecera sola no cabe con una línea: nada
         assert!(
-            annex(&[main_unit()], &[], &intent("config"), &dir, 12, |_, _| {
-                None
-            })
+            annex(
+                &[main_unit()],
+                &[],
+                &intent("config"),
+                &dir,
+                12,
+                3,
+                |_, _| { None }
+            )
             .is_empty()
         );
     }

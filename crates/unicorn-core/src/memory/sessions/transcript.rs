@@ -6,7 +6,8 @@
 //! Formatos vistos en Windows (2026-12-04). Claude Code: `type` `user` con `message.content`
 //! en texto o con partes `text` (las partes `tool_result` son herramientas), `origin.kind`
 //! distinto de `human` para avisos del sistema, `isCompactSummary` en el resumen de
-//! compactación, `isSidechain` en subagentes; `assistant` con partes `text`, `thinking` y
+//! compactación (se descarta: repite en inglés lo que sigue en el historial y se procesa igual,
+//! y llenaba la memoria de notas duplicadas en otro idioma), `isSidechain` en subagentes; `assistant` con partes `text`, `thinking` y
 //! `tool_use`. Codex: `response_item` `message` con `role` y partes `input_text`/`output_text`;
 //! el contexto del entorno y las instrucciones llegan como mensajes `user` con etiquetas.
 use std::path::PathBuf;
@@ -22,8 +23,6 @@ use super::super::history::{Agent, Source, read_lines};
 pub enum Role {
     User,
     Assistant,
-    /// Resumen de compactación del agente: cuenta como texto de la conversación.
-    Summary,
 }
 
 /// Un mensaje con texto.
@@ -141,7 +140,7 @@ fn claude_line(v: &Value) -> Parsed {
         ..Parsed::default()
     };
     let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-    if flag("isSidechain") || flag("isMeta") {
+    if flag("isSidechain") || flag("isMeta") || flag("isCompactSummary") {
         return parsed;
     }
     let content = v.pointer("/message/content");
@@ -151,14 +150,9 @@ fn claude_line(v: &Value) -> Parsed {
                 .pointer("/origin/kind")
                 .and_then(Value::as_str)
                 .is_none_or(|k| k == "human");
-            let role = if flag("isCompactSummary") {
-                Role::Summary
-            } else {
-                Role::User
-            };
             // un resultado de herramienta también llega como `user`: solo cuentan las partes de texto
             let text = content.map(|c| texts(c, "text")).unwrap_or_default();
-            (human || role == Role::Summary).then_some((role, text))
+            human.then_some((Role::User, text))
         }
         Some("assistant") => content.map(|c| (Role::Assistant, texts(c, "text"))),
         _ => None,
@@ -261,7 +255,6 @@ mod tests {
             vec![
                 (Role::User, "usemos SQLite"),
                 (Role::Assistant, "Dale, SQLite con WAL.\n\nListo."),
-                (Role::Summary, "Resumen previo"),
             ]
         );
         assert_eq!(messages[0].at, "2026-12-04T10:00:00Z");
