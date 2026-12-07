@@ -20,7 +20,6 @@ use anyhow::{Context, Result};
 use keyring_core::Error;
 
 use super::SourceClient;
-use crate::config::WebConfig;
 
 /// Servicio con el que el instalador guarda las keys.
 const SERVICE: &str = "unicorn";
@@ -155,15 +154,14 @@ pub(crate) struct Auth {
     pub header: &'static str,
     /// Lo que va antes de la key en la cabecera (`Bearer `), o nada.
     pub prefix: &'static str,
-    /// Id de la key por defecto (`[web.keys]` de `unicorn.toml` lo cambia).
+    /// Id de la key (el mismo con el que la guarda el Manager).
     pub key_id: &'static str,
 }
 
 impl Auth {
-    /// La key de `name`: el id de `[web.keys]` o el de por defecto, resuelto con [`resolve`].
-    pub fn key(&self, name: &str, config: &WebConfig, store: &dyn KeyStore) -> Option<String> {
-        let id = config.keys.get(name).map_or(self.key_id, String::as_str);
-        resolve(store, id)
+    /// La key, resuelta con [`resolve`].
+    pub fn key(&self, store: &dyn KeyStore) -> Option<String> {
+        resolve(store, self.key_id)
     }
 
     /// `client` con la key en su cabecera. La key vive solo en memoria.

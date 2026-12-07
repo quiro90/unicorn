@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.0;
+
+import "./Ownable.sol";
+
+/// Un contrato de lienzo.
+contract Canvas is Ownable {
+    uint256 public zoom = 1;
+
+    event Zoomed(uint256 value);
+
+    modifier onlyPositive(uint256 v) {
+        require(v > 0);
+        _;
+    }
+
+    function setZoom(uint256 v) public onlyPositive(v) {
+        zoom = v;
+        emit Zoomed(v);
+    }
+}
+
+interface IShape {
+    function area() external view returns (uint256);
+}
+
+library MathLib {
+    function add(uint256 a, uint256 b) internal pure returns (uint256) {
+        return a + b;
+    }
+}

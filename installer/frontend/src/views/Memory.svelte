@@ -11,6 +11,7 @@
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
   import Sessions from './Sessions.svelte'
+  import { matches } from '../lib/filter'
 
   const PAGE = 25
   const BUDGETS = [300, 400, 500, 600, 700, 800, 900, 1024]
@@ -18,6 +19,7 @@
   let tab = $state(app.takeTab(['files', 'sessions'] as const, 'files'))
   let status = $state<MemoryStatus | null>(null)
   let project = $state('')
+  let projectQuery = $state('')
   let filter = $state('')
   let offset = $state(0)
   let listing = $state<MemoryListing | null>(null)
@@ -31,6 +33,7 @@
     files: (status?.projects ?? []).reduce((n, p) => n + p.files, 0),
     pairs: (status?.projects ?? []).reduce((n, p) => n + p.pairs, 0),
   })
+  const shownProjects = $derived((status?.projects ?? []).filter((p) => matches(p.root, projectQuery)))
   const lastExplored = $derived(Math.max(0, ...(status?.projects ?? []).map((p) => p.explored_at)))
   const usedPct = $derived(status ? Math.min(100, (100 * status.size_bytes) / (status.budget_mb * 1048576)) : 0)
 
@@ -75,6 +78,11 @@
     filter = ''
     offset = 0
     await load()
+  }
+
+  function closeProject() {
+    project = ''
+    listing = null
   }
 
   async function load() {
@@ -189,12 +197,17 @@
   </div>
 
   <div class="glass card" style="margin-top:14px">
-    <h2>{app.t('Proyectos', 'Projects')}</h2>
+    <div class="subhead first">
+      <h2>{app.t('Proyectos', 'Projects')}</h2>
+      {#if status?.projects?.length}<input class="search" type="search" placeholder={app.t('Filtrar proyectos', 'Filter projects')} aria-label={app.t('Filtrar proyectos', 'Filter projects')} bind:value={projectQuery} />{/if}
+    </div>
     {#if !status?.projects?.length}
       <p>{app.t('Todavía no hay nada. Explorá relaciones, o se va llenando solo cuando tu agente usa unicorn.', 'Nothing yet. Explore relations, or it fills up on its own when your agent uses unicorn.')}</p>
+    {:else if !shownProjects.length}
+      <p>{app.t('Ningún proyecto coincide.', 'No project matches.')}</p>
     {/if}
     <div class="list">
-      {#each status?.projects ?? [] as p (p.root)}
+      {#each shownProjects as p (p.root)}
         <div class="listrow">
           <span class="tile-icon"><Icon name="folder" /></span>
           <div class="body">
@@ -214,11 +227,8 @@
   </div>
 
   {#if project}
-    <div class="glass card" style="margin-top:14px">
-      <div class="subhead">
-        <div><h2>{app.t('Controlar', 'Review')}</h2><p class="mono">{project}</p></div>
-        <input class="search" type="search" placeholder={app.t('Buscar por ruta', 'Search by path')} aria-label={app.t('Buscar por ruta', 'Search by path')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
-      </div>
+    <Modal title={app.t('Controlar', 'Review')} subtitle={project} size="large" onclose={closeProject}>
+      <input class="search popup-search" type="search" placeholder={app.t('Buscar por ruta', 'Search by path')} aria-label={app.t('Buscar por ruta', 'Search by path')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
       {#if listing}
         {#if !listing.files?.length}<p>{app.t('Ningún archivo coincide.', 'No file matches.')}</p>{/if}
         <div class="list">
@@ -243,13 +253,15 @@
             </div>
           {/each}
         </div>
-        <div class="foot">
-          <small>{offset + 1}–{Math.min(offset + PAGE, listing.total)} {app.t('de', 'of')} {fmt.num(listing.total)}</small>
+      {/if}
+      {#snippet actions()}
+        {#if listing}
+          <small class="range">{listing.total ? offset + 1 : 0}–{Math.min(offset + PAGE, listing.total)} {app.t('de', 'of')} {fmt.num(listing.total)}</small>
           <button type="button" class="btn small" disabled={offset === 0} onclick={() => page(-1)}>{app.t('Anterior', 'Previous')}</button>
           <button type="button" class="btn small" disabled={offset + PAGE >= listing.total} onclick={() => page(1)}>{app.t('Siguiente', 'Next')}</button>
-        </div>
-      {/if}
-    </div>
+        {/if}
+      {/snippet}
+    </Modal>
   {/if}
 {/if}
 
@@ -269,5 +281,7 @@
   .relation { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap }
   .relation small { color: var(--muted) }
   .small { font-size: 11px; word-break: break-all }
-  .foot small { margin-right: auto; color: var(--muted) }
+  .range { margin-right: auto; color: var(--muted) }
+  .subhead.first { margin-top: 0 }
+  .popup-search { margin-bottom: 10px }
 </style>

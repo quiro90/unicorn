@@ -63,12 +63,9 @@
 //! answer_top = 1         # con respuesta de API: resultados con extracto
 //! answer_suggestions = 4
 //! answer_content_tokens = 300
-//! [web.keys]              # id de cada key en el almacén seguro (ver `sources::keys`)
-//! brave = "UNICORN_KEY_BRAVE"
-//! [web.models]            # modelo de cada API inteligente (por defecto, el de `answers`)
-//! openai = "gpt-6.2-astra"
 //! ```
-use std::collections::BTreeMap;
+//!
+//! El modelo y la URL de cada API van aparte, en `apis.toml` (ver `sources::apis`).
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -238,12 +235,6 @@ pub struct WebConfig {
     /// Idioma/región (`es-AR`); por defecto el del sistema operativo.
     pub language: String,
     pub limits: WebLimits,
-    /// Id de la key de cada fuente que la pide (`brave` → `UNICORN_KEY_BRAVE`); la que no
-    /// figura usa el id por defecto de la fuente.
-    pub keys: BTreeMap<String, String>,
-    /// Modelo de cada API inteligente (`openai` → `gpt-6.2-astra`); sin la clave, el de
-    /// `sources::answers`.
-    pub models: BTreeMap<String, String>,
 }
 
 impl Default for WebConfig {
@@ -251,8 +242,6 @@ impl Default for WebConfig {
         Self {
             language: DEFAULT_LANGUAGE.to_owned(),
             limits: WebLimits::default(),
-            keys: BTreeMap::new(),
-            models: BTreeMap::new(),
         }
     }
 }
@@ -428,10 +417,6 @@ struct RawWeb {
     answer_top: Option<usize>,
     answer_suggestions: Option<usize>,
     answer_content_tokens: Option<usize>,
-    #[serde(default)]
-    keys: BTreeMap<String, String>,
-    #[serde(default)]
-    models: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -487,10 +472,6 @@ struct Layer {
 impl Layer {
     /// Esta capa gana sobre `base`, campo a campo.
     fn over(self, base: Self) -> Self {
-        let mut keys = base.web.keys;
-        keys.extend(self.web.keys);
-        let mut models = base.web.models;
-        models.extend(self.web.models);
         Self {
             output: RawOutput {
                 content_tokens: self.output.content_tokens.or(base.output.content_tokens),
@@ -543,8 +524,6 @@ impl Layer {
                     .web
                     .answer_content_tokens
                     .or(base.web.answer_content_tokens),
-                keys,
-                models,
             },
             ui: RawUi {
                 language: self.ui.language.or(base.ui.language),
@@ -685,8 +664,6 @@ impl Config {
                         .answer_content_tokens
                         .unwrap_or(d.web.limits.answer_content_tokens),
                 },
-                keys: raw.web.keys,
-                models: raw.web.models,
             },
         };
         cfg.validate()?;
@@ -720,12 +697,6 @@ impl Config {
         }
         if s.max_blocks == 0 || s.max_minutes == 0 {
             bail!("sessions: max_blocks y max_minutes deben ser mayores que 0");
-        }
-        if let Some((api, _)) = self.web.models.iter().find(|(_, m)| m.trim().is_empty()) {
-            bail!("web.models.{api}: el modelo está vacío");
-        }
-        if let Some((source, _)) = self.web.keys.iter().find(|(_, id)| id.trim().is_empty()) {
-            bail!("web.keys.{source}: el id de la key está vacío");
         }
         Ok(())
     }
@@ -1211,8 +1182,8 @@ mod tests {
 
     #[test]
     fn project_wins_field_by_field() {
-        let user = "[output]\ncontent_tokens = 500\ntotal_tokens = 900\n[web]\nlanguage = \"es\"\n[web.keys]\nbrave = \"A\"\nother = \"B\"";
-        let project = "[output]\ntotal_tokens = 2000\n[strikes]\nweak = 4\n[web]\ncandidates = 7\ntimeout_secs = 2.5\n[web.keys]\nbrave = \"C\"";
+        let user = "[output]\ncontent_tokens = 500\ntotal_tokens = 900\n[web]\nlanguage = \"es\"";
+        let project = "[output]\ntotal_tokens = 2000\n[strikes]\nweak = 4\n[web]\ncandidates = 7\ntimeout_secs = 2.5";
         let cfg = Config::parse(Some(user), Some(project), Some("en".into())).unwrap();
         assert_eq!(cfg.output.content_tokens, 500);
         assert_eq!(cfg.output.total_tokens, 2000);
@@ -1221,8 +1192,6 @@ mod tests {
         assert_eq!(cfg.web.language, "es");
         assert_eq!(cfg.web.limits.candidates, 7);
         assert_eq!(cfg.web.limits.timeout, Duration::from_millis(2500));
-        assert_eq!(cfg.web.keys["brave"], "C");
-        assert_eq!(cfg.web.keys["other"], "B");
     }
 
     #[test]
@@ -1235,7 +1204,9 @@ mod tests {
             "[run]\nmax_lines = 0",
             "[strikes]\nempty = 0",
             "[web]\ncandidates = 0",
-            "[web.keys]\nbrave = \"\"",
+            // el modelo y la URL de cada API viven en `apis.toml`
+            "[web.keys]\nbrave = \"A\"",
+            "[web.models]\nopenai = \"gpt-6-luna\"",
             "[memory]\nrelations_mb = 299",
             "[memory]\nrelations_mb = 1025",
         ] {

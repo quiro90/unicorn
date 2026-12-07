@@ -1,0 +1,15 @@
+5-16 @6 class Canvas | class Canvas(var zoom: Double) | parent
+7-7 @7 property Canvas.scale | val scale: Double get() = zoom * 2 |
+9-11 @9 method Canvas.setZoom | fun setZoom(v: Double) |
+14-14 @14 method Canvas.empty | fun empty() = Canvas(1.0) |
+18-18 @18 class Point | data class Point(val x: Double, val y: Double) |
+20-22 @20 interface Drawable | interface Drawable | parent
+21-21 @21 method Drawable.draw | fun draw() |
+24-26 @24 object Registry | object Registry | parent
+25-25 @25 method Registry.register | fun register(name: String) |
+28-28 @28 class Tool | enum class Tool |
+30-30 @30 function shout | fun String.shout(): String = uppercase() |
+32-34 @32 function add | fun add(a: Int, b: Int): Int |
+36-41 @36 class CanvasTest | class CanvasTest | parent
+37-40 @38 method CanvasTest.zoomStartsAtOne | fun zoomStartsAtOne() | test
+header 1-3

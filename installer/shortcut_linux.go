@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -19,10 +20,15 @@ func defaultShortcutDir(userHome string, getenv func(string) string) string {
 	return filepath.Join(data, "applications")
 }
 
-// writeShortcut escribe el .desktop; el ícono queda junto a la copia del manager.
-func writeShortcut(file, target, home string) error {
-	icon := filepath.Join(binDir(home), "unicorn-manager.png")
-	if err := os.WriteFile(icon, appIcon, 0o644); err != nil {
+// writeShortcut escribe el .desktop; el ícono, el logo del payload, queda junto a la copia
+// del manager.
+func writeShortcut(file, target string, env environment) error {
+	logo, err := fs.ReadFile(env.payload, logoFileName)
+	if err != nil {
+		return fmt.Errorf("payload/%s: %w", logoFileName, err)
+	}
+	icon := filepath.Join(binDir(env.home), "unicorn-manager.png")
+	if err := os.WriteFile(icon, logo, 0o644); err != nil {
 		return err
 	}
 	entry := fmt.Sprintf("[Desktop Entry]\nType=Application\nName=%s\nExec=%q\nIcon=%s\nTerminal=false\nCategories=Development;Utility;\n",

@@ -1,0 +1,14 @@
+3-14 @4 class Canvas | class Canvas: Widget | parent
+7-9 @7 constructor Canvas.init | init(zoom: Double) |
+11-13 @11 method Canvas.setZoom | func setZoom(_ v: Double) |
+16-19 @16 struct Point | struct Point | parent
+18-18 @18 method Point.norm | func norm() -> Double |
+21-23 @21 protocol Drawable | protocol Drawable | parent
+22-22 @22 method Drawable.draw | func draw() |
+25-27 @25 extension Canvas | extension Canvas: Drawable | parent
+26-26 @26 method Canvas.draw | func draw() |
+29-31 @29 enum Tool | enum Tool |
+33-35 @33 function add | func add(_ a: Int, _ b: Int) -> Int |
+37-41 @37 class CanvasTests | final class CanvasTests: XCTestCase | parent
+38-40 @38 method CanvasTests.testZoom | func testZoom() | test
+header 1-1

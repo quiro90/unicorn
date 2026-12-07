@@ -10,15 +10,18 @@
   import Heading from './Heading.svelte'
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
+  import LlamaArgs from './LlamaArgs.svelte'
 
   type Value = number | string[]
-  type Tab = 'search' | 'web'
+  type Tab = 'search' | 'web' | 'llama'
 
   let items = $state<Setting[] | null>(null)
   let loadError = $state('')
   let tab = $state<Tab>('search')
   let saving = $state(false)
   let confirmReset = $state(false)
+  // la pestaña llama-server se ve siempre, pero solo se abre con la memoria de sesiones activa
+  let sessionsOn = $state(false)
   // lo editado sin guardar, por clave
   const draft = new SvelteMap<string, Value>()
 
@@ -95,6 +98,7 @@
   const pending = $derived([...draft.entries()].filter(([k, v]) => !same(v, item(k)?.value as Value)))
 
   load()
+  ManagerService.SessionsStatus().then((s) => (sessionsOn = !!s.enabled)).catch(() => (sessionsOn = false))
 
   async function load() {
     try {
@@ -177,12 +181,14 @@
 <Heading eyebrow={app.t('Ajustes finos', 'Fine tuning')} title={app.t('Avanzado', 'Advanced')}
   text={app.t('Cuánto devuelve Unicorn y cuánto ruido entra en cada búsqueda. Pasá el mouse sobre un nombre para ver la clave, el rango y el valor por defecto.', 'How much Unicorn returns and how much noise gets into each search. Hover a name to see the key, the range and the default.')} />
 
+{#if tab !== 'llama'}
 <div class="notice warn" role="note">
   <Icon name="info" />
   <span><b>{app.t('Modificá estos valores solo si sabés qué hacen:', 'Only change these values if you know what they do:')}</b>
     {app.t('cambiarlos puede producir resultados no deseados.', 'changing them can lead to unwanted results.')}
     <span class="muted">{app.t('Se guardan en ~/.unicorn/unicorn.toml; el unicorn.toml de un proyecto puede pisarlos.', 'They are saved in ~/.unicorn/unicorn.toml; a project unicorn.toml can override them.')}</span></span>
 </div>
+{/if}
 
 <div class="tabs" role="tablist">
   <button type="button" role="tab" aria-selected={tab === 'search'} class:active={tab === 'search'} onclick={() => (tab = 'search')}>
@@ -191,9 +197,17 @@
   <button type="button" role="tab" aria-selected={tab === 'web'} class:active={tab === 'web'} onclick={() => (tab = 'web')}>
     <Icon name="globe" />Web
   </button>
+  <!-- un botón deshabilitado no recibe el mouse: el aviso va en su contenedor -->
+  <span title={sessionsOn ? '' : app.t('Activá la memoria de sesiones en Memorias › Sesiones para ajustar llama-server', 'Turn session memory on in Memories › Sessions to tune llama-server')}>
+    <button type="button" role="tab" aria-selected={tab === 'llama'} class:active={tab === 'llama'} disabled={!sessionsOn} onclick={() => (tab = 'llama')}>
+      <Icon name="terminal" />llama-server
+    </button>
+  </span>
 </div>
 
-{#if loadError}
+{#if tab === 'llama'}
+  <LlamaArgs />
+{:else if loadError}
   <div class="notice error" role="alert"><Icon name="info" /><span>{loadError}</span></div>
   <div class="foot right"><button type="button" class="btn danger" onclick={() => (confirmReset = true)}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button></div>
 {:else if !items}
@@ -271,6 +285,7 @@
   .tabs button.active { background: #d9f5eb; border-color: #bce9db; color: #0b5144 }
   :global(.dark) .tabs button { background: #ffffff10 }
   :global(.dark) .tabs button.active { background: #1f4a40; color: #c7ede1 }
+  .tabs button:disabled { opacity: .45; cursor: not-allowed }
   .groups { display: grid; gap: 14px }
   h2 { display: flex; align-items: center; gap: 9px }
   h2 :global(svg) { width: 18px; color: var(--deep) }

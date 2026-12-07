@@ -1,0 +1,24 @@
+package paint
+
+import groovy.transform.CompileStatic
+
+/** Un lienzo. */
+class Canvas {
+    double zoom = 1
+
+    Canvas(double zoom) {
+        this.zoom = zoom
+    }
+
+    void setZoom(double v) {
+        zoom = v
+    }
+}
+
+interface Drawable {
+    void draw()
+}
+
+def add(a, b) {
+    a + b
+}

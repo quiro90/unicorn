@@ -40,15 +40,36 @@ Las fuentes con API no consultan `robots.txt` (`Spec.api`); las páginas sí. Si
 
 En orden, de a una: **Brave Answers → Google Gemini → Perplexity → OpenAI → Grok**. Solo las que tienen clave; la primera con texto corta la cadena y un error, un tiempo agotado (25 s) o una respuesta vacía pasa a la siguiente. Cada una devuelve texto y citas (`Answer {provider, text, citations}`); `tidy` limpia el Markdown y corta en `answer_tokens`.
 
-| Proveedor | Id de la clave | Modelo por defecto | Formato |
-|---|---|---|---|
-| `brave-answers` | `UNICORN_KEY_BRAVE_ANSWERS` | `brave` | chat completions con SSE |
-| `gemini` | `UNICORN_KEY_GEMINI` | `gemini-3.5-flash-lite` | `generateContent` con `google_search` (grounding) |
-| `perplexity` | `UNICORN_KEY_PERPLEXITY` | el de la API (sin fijar) | Responses con búsqueda web |
-| `openai` | `UNICORN_KEY_OPENAI` | `gpt-6.2-astra` | Responses con `web_search` |
-| `grok` | `UNICORN_KEY_GROK` | `grok-4.7` | Responses con búsqueda web |
+| Proveedor | Id de la clave | Recomendado | Alternativa | Formato |
+|---|---|---|---|---|
+| `brave-answers` | `UNICORN_KEY_BRAVE_ANSWERS` | `brave` | — | chat completions con SSE |
+| `gemini` | `UNICORN_KEY_GEMINI` | `gemini-3.5-flash-lite` | `gemini-3.8-flash` | `generateContent` con `google_search` (grounding) |
+| `perplexity` | `UNICORN_KEY_PERPLEXITY` | effort `fast` | effort `low` | Agent API por `/v1/responses` (alias de `/v1/agent`) |
+| `openai` | `UNICORN_KEY_OPENAI` | `gpt-6-luna` | `gpt-6.1-terra` | Responses con `web_search` |
+| `grok` | `UNICORN_KEY_GROK` | `grok-4.7` | — | Responses con búsqueda web |
 
-`[web.models]` cambia el modelo de cada una. Copilot no está: no tiene API de búsqueda para terceros.
+El recomendado es el modelo más liviano y reciente que busca bien; la alternativa es la otra opción que ofrece el Manager. En Perplexity se elige un nivel de `effort` (`fast`, `low`, `medium`, `high`, `xhigh`, `ultra`) y Perplexity pone el modelo; cualquier otro valor se manda como `model` (`openai/gpt-6-luna`). Copilot no está: no tiene API de búsqueda para terceros.
+
+## Modelo y URL de cada API (`sources/apis.rs`, `~/.unicorn/apis.toml`)
+
+Lo escribe el Manager y se puede editar a mano. Solo guarda lo que no es el recomendado: una API sin entrada usa el de esta versión, y una actualización de Unicorn la mejora sola.
+
+```toml
+[openai]
+model = "gpt-6.1-terra"
+[grok]
+model = "grok-5-mini"            # personalizado
+url = "https://mi-proxy.dev"     # base de la API; ausente = la oficial
+[brave]                          # motor de pago: solo url
+url = "https://mi-proxy.dev/brave"
+```
+
+- Secciones: las 5 API (`model` y `url`) y los motores con clave, `brave` y `perplexity-search` (solo `url`).
+- `model`: 1 a 100 caracteres `A-Z a-z 0-9 . _ - : /`; en Gemini sin `/` (va dentro de la ruta).
+- `url`: la base, no el endpoint (la ruta la arma Unicorn según el formato de cada API). `https://`, o `http://` solo para `localhost`, `127.0.0.1` o `[::1]`; sin query, fragmento ni usuario. Tiene que hablar el formato de la API oficial, y la clave de esa API viaja ahí.
+- Cada sección se valida por separado: una inválida (campo desconocido, valor fuera de regla, `model` en un motor) apaga solo esa API o motor. Un archivo que no se puede leer apaga todas las API y los motores de pago; la búsqueda integrada sigue. Una sección desconocida se ignora.
+- Si algo quedó apagado, `unicorn web` lo dice al final en una línea: `-- apis.toml: openai disabled (invalid entry); reset it in Unicorn Manager` o `-- apis.toml unreadable: …`.
+- `unicorn apis` (oculto) da al Manager el catálogo y el estado en JSON; `unicorn apis --check ARCHIVO` valida antes de guardar.
 
 ## Captura de `curl`/`wget`/`iwr`
 
@@ -64,7 +85,8 @@ En orden, de a una: **Brave Answers → Google Gemini → Perplexity → OpenAI 
 | `registry.rs`, `merge.rs`, `rank.rs` | registro, consulta en paralelo con timeout, RRF entre fuentes con dedup por URL, BM25F título (2) + descripción (1) |
 | `net.rs`, `robots.rs`, `guard.rs` | `ureq` + rustls: UA, transcodificación a UTF-8 (BOM, `charset` del header o `<meta>`, `encoding_rs`), limitador por fuente, backoff 429/`Retry-After`, tope de bytes, `robots.txt` (24 h) y bloqueo de direcciones internas; `post_json` para las API (caché por URL + hash del cuerpo, sin redirects) |
 | `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL y salud de cada fuente (una desactivada vuelve sola tras 1 h) |
-| `keys.rs` | claves del almacén seguro; `Auth` (cabecera, prefijo e id por defecto), compartida por motores y API |
+| `keys.rs` | claves del almacén seguro; `Auth` (cabecera, prefijo e id), compartida por motores y API |
+| `apis.rs` | `apis.toml`: modelo y URL elegidos, validados por sección |
 | `local.rs` | `LocalSource`: la búsqueda local como una fuente más del registro |
 | `answers.rs` | la cadena de API inteligentes |
 | `extract.rs` | HTML → Markdown liviano con las anclas (`id`) de los títulos; código con su lenguaje aunque esté en contenedores desconocidos (pestañas); cuenta imágenes y junta los enlaces. Una página armada con JavaScript usa su JSON embebido (`ld+json`, `__NEXT_DATA__`) y, por último, `og:description` |
@@ -72,8 +94,8 @@ En orden, de a una: **Brave Answers → Google Gemini → Perplexity → OpenAI 
 
 ## Claves
 
-- `keys::Auth::key` toma el id de `[web.keys]` o el de por defecto, y `keys::resolve(store, id)` mira primero la variable de entorno `id` y después el almacén del SO (`keyring`); un error equivale a "sin clave". Rust solo lee; escribe el instalador (`go-keyring Set("unicorn", id, clave)`).
-- Cada proveedor tiene su id por defecto (tablas de arriba). El instalador guarda cada clave bajo ese id; reutilizar la de la otra etapa de la misma cuenta (Brave, Perplexity) es copiarla. `[web.keys] nombre = "ID"` en `unicorn.toml` cambia el id (por ejemplo, para usar una variable de entorno propia); el instalador no lo escribe.
+- `keys::Auth::key` resuelve el id fijo de cada proveedor con `keys::resolve(store, id)`: primero la variable de entorno `id` y después el almacén del SO (`keyring`); un error equivale a "sin clave". Rust solo lee; escribe el instalador (`go-keyring Set("unicorn", id, clave)`).
+- Cada proveedor tiene su id (tablas de arriba). El instalador guarda cada clave bajo ese id; reutilizar la de la otra etapa de la misma cuenta (Brave, Perplexity) es copiarla.
 - Un motor o una API sin clave ni aparece; un 401/403 desactiva el motor. La clave no entra en la URL, la caché, `robots.txt`, `sources.db`, los logs ni la salida.
 
 ## Seguridad

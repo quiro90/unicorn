@@ -1,0 +1,15 @@
+-module(canvas).
+-export([add/2, reset/0]).
+-include("paint.hrl").
+
+-record(canvas, {zoom = 1.0}).
+
+%% Suma dos enteros.
+add(A, B) ->
+    A + B.
+
+reset() ->
+    ok.
+
+add_test() ->
+    3 = add(1, 2).

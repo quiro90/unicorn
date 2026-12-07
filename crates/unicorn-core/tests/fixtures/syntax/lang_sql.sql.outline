@@ -1,0 +1,4 @@
+1-5 @2 table layers | CREATE TABLE layers ( |
+7-8 @7 view visible_layers | CREATE VIEW visible_layers AS |
+10-10 @10 index idx_opacity | CREATE INDEX idx_opacity ON layers (opacity); |
+12-14 @12 function add | CREATE FUNCTION add(a integer, b integer) RETURNS integer AS $$ |

@@ -4,7 +4,7 @@ El motor son dos modelos estáticos **Blink** (`model2vec-rs`, dimensión 256, f
 
 | Modelo | Para | Carpeta en `~/.unicorn/models/` | Umbral alto |
 |---|---|---|---|
-| `blink-code-16M` | código y configuración (`chunk::is_code`) | `blink-code-16m` | 0,5 |
+| `blink-code-16M` | código y configuración (`chunk::is_code`, de la tabla `syntax/langs.rs`) | `blink-code-16m` | 0,5 |
 | `blink-multilingual-64M` | prosa, docs y web, en más de 100 idiomas | `blink-multilingual-64m` | 0,45 |
 
 Los instala siempre el Manager: ~63 MB y ~255 MB, ~318 MB en total (MB de 1.048.576 bytes, como los muestra el Manager). Si falta uno, su grupo sigue léxico con un aviso `SEMANTIC:`.

@@ -1,0 +1,44 @@
+package com.paint;
+
+import java.util.List;
+import static org.junit.Assert.assertEquals;
+
+/** Un lienzo. */
+@Entity
+public class Canvas extends Widget implements Drawable {
+    private double zoom = 1;
+
+    public Canvas(double zoom) {
+        this.zoom = zoom;
+    }
+
+    @Override
+    public void setZoom(double v) {
+        this.zoom = v;
+    }
+
+    static class Inner {
+        int value() { return 1; }
+    }
+}
+
+interface Drawable {
+    void draw();
+}
+
+enum Tool {
+    BRUSH, ERASER;
+
+    boolean paints() { return this == BRUSH; }
+}
+
+record Point(double x, double y) {
+    double norm() { return Math.hypot(x, y); }
+}
+
+class CanvasTest {
+    @Test
+    void zoomStartsAtOne() {
+        assertEquals(1, 1);
+    }
+}

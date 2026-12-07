@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use unicorn_core::config::{Config, WebConfig};
-use unicorn_core::sources::answers::{AnswerClient, PROVIDERS, first_answer};
+use unicorn_core::sources::answers::{AnswerClient, PROVIDERS, configured, first_answer};
+use unicorn_core::sources::apis::Apis;
 use unicorn_core::sources::{
     Client, MemoryKeyStore, PAID_CHAIN, PaidChain, Registry, Source, SourceKind, Store, WebSource,
     register_web, web_presets,
@@ -137,15 +138,17 @@ fn store() -> Arc<Store> {
     Arc::new(Store::open(Path::new(":memory:")).unwrap())
 }
 
-/// Id con el que las pruebas guardan la key de Brave: así no choca con `UNICORN_KEY_BRAVE`
-/// del entorno de quien corre las pruebas.
-const BRAVE_ID: &str = "UNICORN_KEY_TEST_BRAVE";
+/// Id de la key de Brave (el mismo que usa el Manager).
+const BRAVE_ID: &str = "UNICORN_KEY_BRAVE";
 
 fn config() -> WebConfig {
-    parse(
-        &format!("[web.keys]\nbrave = \"{BRAVE_ID}\""),
-        Some("es-AR"),
-    )
+    parse("", Some("es-AR"))
+}
+
+/// Registra las fuentes web con estas keys y este `apis.toml`.
+fn register(registry: &mut Registry, store: Arc<Store>, keys: &MemoryKeyStore, apis: &Apis) {
+    let client = Client::new(Arc::clone(&store));
+    register_web(registry, &client, store, &config(), keys, apis).unwrap();
 }
 
 fn parse(toml: &str, locale: Option<&str>) -> WebConfig {
@@ -362,7 +365,7 @@ fn registration_follows_the_health() {
     // sin key, las gratuitas
     let store = store();
     let mut all = Registry::new();
-    register_web(&mut all, Arc::clone(&store), &config(), &NO_KEYS).unwrap();
+    register(&mut all, Arc::clone(&store), &NO_KEYS, &Apis::default());
     assert_eq!(
         names(&all),
         ["wikipedia", "stackoverflow", "hackernews", "ddg"]
@@ -374,7 +377,7 @@ fn registration_follows_the_health() {
     let hn = WebSource::preset("hackernews", &client, Arc::clone(&store), &cfg).unwrap();
     store.disable("hackernews", &hn.hash(), "prueba").unwrap();
     let mut healthy = Registry::new();
-    register_web(&mut healthy, store, &cfg, &NO_KEYS).unwrap();
+    register(&mut healthy, store, &NO_KEYS, &Apis::default());
     assert_eq!(names(&healthy), ["wikipedia", "stackoverflow", "ddg"]);
 
     // pedir una desactivada dice por qué
@@ -437,13 +440,13 @@ fn brave(server: &Server, store: Arc<Store>, key: &str) -> WebSource {
 fn brave_only_registers_when_its_key_resolves() {
     let keys = MemoryKeyStore::default().with(BRAVE_ID, "test-key");
     let mut with = Registry::new();
-    register_web(&mut with, store(), &config(), &keys).unwrap();
+    register(&mut with, store(), &keys, &Apis::default());
     // los de pago van juntos en la cadena
     assert_eq!(names(&with).last().map(String::as_str), Some(PAID_CHAIN));
 
     // sin key ni aparece ni se menciona, ni siquiera al pedirla
     let mut without = Registry::new();
-    register_web(&mut without, store(), &config(), &NO_KEYS).unwrap();
+    register(&mut without, store(), &NO_KEYS, &Apis::default());
     assert!(!names(&without).contains(&PAID_CHAIN.to_owned()));
     let mut q = Query::new("x");
     (q.paths, q.web) = (vec![], vec!["brave".to_owned()]);
@@ -451,13 +454,32 @@ fn brave_only_registers_when_its_key_resolves() {
     assert!(err.to_string().starts_with("fuente desconocida `brave`"));
     assert!(!err.to_string().contains("disponibles: brave"));
     assert!(!err.to_string().contains(", brave"));
+}
 
-    // `[web.keys]` elige el id; sin él vale el id por defecto
-    let by_default = WebConfig::default();
-    let keys = MemoryKeyStore::default().with("UNICORN_KEY_BRAVE", "k");
-    let mut default_id = Registry::new();
-    register_web(&mut default_id, store(), &by_default, &keys).unwrap();
-    assert!(names(&default_id).contains(&PAID_CHAIN.to_owned()));
+#[test]
+fn apis_toml_points_an_engine_elsewhere_or_turns_it_off() {
+    let keys = MemoryKeyStore::default().with(BRAVE_ID, "test-key");
+    let server = Server::start(&[("/res/v1/web/search", "brave.json")]);
+    let apis = Apis::parse(&format!("[brave]\nurl = \"{}\"", server.base));
+    let store = store();
+    let mut registry = Registry::new();
+    let client = Client::with_loopback(Arc::clone(&store), true);
+    register_web(&mut registry, &client, store, &config(), &keys, &apis).unwrap();
+    let mut q = Query::new("rust async");
+    (q.paths, q.web) = (vec![], vec![PAID_CHAIN.to_owned()]);
+    let found = registry.retrieve(&q, Arc::new(NoLocal)).unwrap();
+    assert!(!found.ranked.is_empty());
+    assert_eq!(server.requests().len(), 1);
+
+    // una entrada inválida la apaga aunque tenga key
+    let mut off = Registry::new();
+    register(
+        &mut off,
+        self::store(),
+        &keys,
+        &Apis::parse("[brave]\nmodel = \"x\""),
+    );
+    assert!(!names(&off).contains(&PAID_CHAIN.to_owned()));
 }
 
 #[test]
@@ -623,6 +645,53 @@ fn the_answer_chain_stops_at_the_first_useful_answer() {
         head.contains("/v1beta/models/gemini-3.5-flash-lite:generatecontent"),
         "{head}"
     );
+}
+
+#[test]
+fn the_default_models_are_the_lightest() {
+    let (openai, perplexity) = (
+        Server::start(&[("/v1/responses", "answer_openai.json")]),
+        Server::start(&[("/v1/responses", "answer_openai.json")]),
+    );
+    first_answer(&[answering("openai", &openai)], "x", 100).unwrap();
+    first_answer(&[answering("perplexity", &perplexity)], "x", 100).unwrap();
+    let head = &openai.heads()[0];
+    assert!(head.contains(r#""model":"gpt-6-luna""#), "{head}");
+    let head = &perplexity.heads()[0];
+    assert!(head.contains(r#""effort":"fast""#), "{head}");
+    assert!(!head.contains(r#""model""#), "{head}");
+}
+
+#[test]
+fn apis_toml_chooses_the_model_and_url_or_turns_an_api_off() {
+    let server = Server::start(&[("/v1/responses", "answer_openai.json")]);
+    let apis = Apis::parse(&format!(
+        "[openai]\nmodel = \"gpt-6.1-terra\"\nurl = \"{}/\"\n[grok]\nmodel = \"\"",
+        server.base
+    ));
+    let keys = MemoryKeyStore::default()
+        .with("UNICORN_KEY_OPENAI", "sk-test-777")
+        .with("UNICORN_KEY_GROK", "sk-test-777");
+    let client = Client::with_loopback(store(), true);
+    let chain = configured(&client, &keys, &apis);
+    // grok quedó apagado por su entrada inválida
+    let names: Vec<_> = chain.iter().map(AnswerClient::name).collect();
+    assert_eq!(names, ["openai"]);
+    let a = first_answer(&chain, "latest tokio", 1000).unwrap();
+    assert_eq!(a.provider, "openai");
+    let head = &server.heads()[0];
+    assert!(head.contains(r#""model":"gpt-6.1-terra""#), "{head}");
+
+    // un modelo propio de perplexity va como `model`, sin `effort`
+    let server = Server::start(&[("/v1/responses", "answer_openai.json")]);
+    let apis = Apis::parse(&format!(
+        "[perplexity]\nmodel = \"openai/gpt-6-luna\"\nurl = \"{}\"",
+        server.base
+    ));
+    let keys = MemoryKeyStore::default().with("UNICORN_KEY_PERPLEXITY", "k");
+    first_answer(&configured(&client, &keys, &apis), "x", 100).unwrap();
+    let head = &server.heads()[0];
+    assert!(head.contains(r#""model":"openai/gpt-6-luna""#) && !head.contains("effort"));
 }
 
 #[test]

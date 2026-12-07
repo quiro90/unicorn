@@ -6,7 +6,7 @@ import (
 )
 
 // install ejecuta el plan: binario, copia del manager, unicorn.toml, PATH, acceso directo,
-// modelos Blink, claves y, por cliente, la skill (installSkills) y el hook (installHooks). Al
+// modelos Blink, claves, apis.toml y, por cliente, la skill (installSkills) y el hook (installHooks). Al
 // final quita la skill y los hooks registrados que no se volvieron a escribir (lo desmarcado).
 func install(plan Plan, env environment, ui UI) error {
 	text := ui.Lang().text
@@ -48,6 +48,9 @@ func install(plan Plan, env environment, ui UI) error {
 		return err
 	}
 	if err := installKeys(plan, env, ui); err != nil {
+		return err
+	}
+	if err := writeApis(plan, env, ui); err != nil {
 		return err
 	}
 	skills, err := installSkills(plan, env, ui)

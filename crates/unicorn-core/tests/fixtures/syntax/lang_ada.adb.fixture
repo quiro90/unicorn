@@ -1,0 +1,16 @@
+with Ada.Text_IO;
+
+package body Paint is
+
+   -- Suma dos enteros.
+   function Add (A, B : Integer) return Integer is
+   begin
+      return A + B;
+   end Add;
+
+   procedure Reset (X : in out Float) is
+   begin
+      X := 0.0;
+   end Reset;
+
+end Paint;

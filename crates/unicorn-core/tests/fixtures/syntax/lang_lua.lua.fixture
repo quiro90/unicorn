@@ -1,0 +1,23 @@
+local json = require("json")
+
+local M = {}
+
+--- Suma dos números.
+function M.add(a, b)
+  return a + b
+end
+
+function M:scale(k)
+  return self.zoom * k
+end
+
+local function helper(x)
+  return x
+end
+
+function global_fn()
+  local function inner() end
+  return inner
+end
+
+return M

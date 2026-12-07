@@ -16,13 +16,15 @@ type State struct {
 	ClaudeProfiles []ProfileState  `json:"claudeProfiles"`
 	CodexProfiles  []ProfileState  `json:"codexProfiles"`
 	Providers      []ProviderState `json:"providers"`
-	FreeEngines    []string        `json:"freeEngines"`
-	OnPath         bool            `json:"onPath"`
-	Shortcut       bool            `json:"shortcut"`
-	Home           string          `json:"home"`
-	Config         string          `json:"config"`
-	Bin            string          `json:"bin"`
-	Models         string          `json:"models"`
+	// ApisError es por qué no se pudo leer apis.toml (vacío si se leyó o no existe).
+	ApisError   string   `json:"apisError"`
+	FreeEngines []string `json:"freeEngines"`
+	OnPath      bool     `json:"onPath"`
+	Shortcut    bool     `json:"shortcut"`
+	Home        string   `json:"home"`
+	Config      string   `json:"config"`
+	Bin         string   `json:"bin"`
+	Models      string   `json:"models"`
 	// ModelBytes es lo que pesan los dos modelos Blink según el catálogo.
 	ModelBytes int64 `json:"modelBytes"`
 }
@@ -45,12 +47,20 @@ type ProfileState struct {
 type ProviderState struct {
 	Name       string `json:"name"`
 	Label      string `json:"label"`
-	Stage      string `json:"stage"` // "answer" o "search"
-	URL        string `json:"url"`
+	Stage      string `json:"stage"`  // "answer" o "search"
+	KeyURL     string `json:"keyUrl"` // dónde se crea la clave
 	HelpES     string `json:"helpEs"`
 	HelpEN     string `json:"helpEn"`
 	Account    string `json:"account"`
 	Configured bool   `json:"configured"`
+	// Recommended y Alternative son los modelos que ofrece unicorn (vacíos antes de instalar:
+	// la ventana pide solo la clave); Model y URL, lo guardado en apis.toml; Problem, por qué
+	// esa entrada no sirve (la API queda apagada).
+	Recommended string `json:"recommended"`
+	Alternative string `json:"alternative"`
+	Model       string `json:"model"`
+	URL         string `json:"url"`
+	Problem     string `json:"problem"`
 }
 
 // currentState arma la foto: con instalación, los elegidos salen del registro; sin ella, de
@@ -76,15 +86,23 @@ func currentState(env environment) State {
 	registered, _ := readRegistry(env.home)
 	out.ClaudeProfiles = profileStates(env.claudeProfiles(), registered, installed)
 	out.CodexProfiles = profileStates(env.codexProfiles(), registered, installed)
+	apis, _ := readApis(env)
+	out.ApisError = apis.FileError
 	for _, p := range providers {
 		stage := "answer"
 		if p.stage == stageSearch {
 			stage = "search"
 		}
-		out.Providers = append(out.Providers, ProviderState{
-			Name: p.name, Label: p.label, Stage: stage, URL: p.url, HelpES: p.helpES, HelpEN: p.helpEN,
+		ps := ProviderState{
+			Name: p.name, Label: p.label, Stage: stage, KeyURL: p.url, HelpES: p.helpES, HelpEN: p.helpEN,
 			Account: p.account, Configured: keyStored(p.keyID),
-		})
+		}
+		for _, a := range apis.APIs {
+			if a.Name == p.name {
+				ps.Recommended, ps.Alternative, ps.Model, ps.URL, ps.Problem = a.Recommended, a.Alternative, a.Model, a.URL, a.Problem
+			}
+		}
+		out.Providers = append(out.Providers, ps)
 	}
 	if catalog, err := loadCatalog(); err == nil {
 		for _, m := range catalog {

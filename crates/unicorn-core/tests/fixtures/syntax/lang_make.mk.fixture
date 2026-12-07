@@ -1,0 +1,17 @@
+CC = gcc
+CFLAGS = -O2
+
+.PHONY: all clean
+
+# Compila todo.
+all: paint
+
+paint: canvas.o main.o
+	$(CC) -o $@ $^
+
+clean:
+	rm -f *.o paint
+
+define greet
+	@echo hola
+endef

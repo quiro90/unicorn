@@ -1,0 +1,16 @@
+-- Capas del lienzo.
+CREATE TABLE layers (
+    id INTEGER PRIMARY KEY,
+    opacity REAL NOT NULL
+);
+
+CREATE VIEW visible_layers AS
+SELECT * FROM layers WHERE opacity > 0;
+
+CREATE INDEX idx_opacity ON layers (opacity);
+
+CREATE FUNCTION add(a integer, b integer) RETURNS integer AS $$
+    SELECT a + b;
+$$ LANGUAGE sql;
+
+SELECT * FROM layers;

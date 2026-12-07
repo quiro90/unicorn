@@ -91,27 +91,8 @@ static DEF_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Extensiones de código (lo que el fragmentador entiende por estructura) y de configuración.
-const CODE_EXTS: &[&str] = &[
-    "rs", "dart", "cs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "kt", "kts", "swift",
-    "java", "scala", "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "inl", "cu", "cuh", "m", "mm",
-    "metal", "rb", "php", "lua", "sh", "bash", "ps1", "psm1", "wgsl", "glsl", "hlsl", "comp",
-    "vert", "frag", "sql", "vue", "svelte", "zig", "cmake", "gradle", "toml", "json", "jsonc",
-    "yaml", "yml", "ini", "cfg", "conf", "xml", "csproj", "props", "proto",
-];
-
-/// El archivo es código o configuración; lo demás es texto.
-pub fn is_code(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    if matches!(
-        name.as_str(),
-        "makefile" | "cmakelists.txt" | "dockerfile" | "justfile"
-    ) {
-        return true;
-    }
-    name.rsplit_once('.')
-        .is_some_and(|(_, e)| CODE_EXTS.contains(&e))
-}
+/// El archivo es código o configuración (tabla de `syntax::langs`); lo demás es texto.
+pub use crate::syntax::is_code;
 
 /// Se fragmenta por secciones de Markdown: los `.md` y los documentos, que `content` entrega
 /// convertidos a Markdown.
@@ -714,7 +695,7 @@ mod tests {
     fn heuristic_window_expands_to_impl_and_names_symbol() {
         // extensión sin gramática: sigue la heurística
         let src = "struct Layer {\n    opacity: f32,\n}\n\nimpl Layer {\n    fn new() -> Self {\n        todo!()\n    }\n\n    fn set_opacity(&mut self, o: f32) {\n        self.opacity = o;\n    }\n}\n\nfn other() {}\n";
-        let c = chunks("a.kt", src, "opacity", &["layer", "opacity"]);
+        let c = chunks("a.xyz", src, "opacity", &["layer", "opacity"]);
         assert_eq!(c.len(), 2);
         assert_eq!((c[0].start, c[0].end), (0, 2));
         assert_eq!(c[0].symbol.as_deref(), Some("Layer"));
@@ -727,7 +708,7 @@ mod tests {
     #[test]
     fn symbol_fallback_upwards() {
         let src = "fn run() {\n    let x = 1;\n    zzz();\n}\n";
-        let c = chunks("a.kt", src, "zzz", &["zzz"]);
+        let c = chunks("a.xyz", src, "zzz", &["zzz"]);
         assert_eq!(c[0].symbol.as_deref(), Some("run"));
         assert_eq!(c[0].start, 0);
     }
@@ -735,7 +716,7 @@ mod tests {
     #[test]
     fn contiguous_windows_merge() {
         let src = "fn a() {\n    x;\n    x;\n}\nfn b() {\n    x;\n}\n";
-        let c = chunks("a.kt", src, "x;", &[]);
+        let c = chunks("a.xyz", src, "x;", &[]);
         assert_eq!(c.len(), 1);
         assert_eq!((c[0].start, c[0].end), (0, 6));
     }

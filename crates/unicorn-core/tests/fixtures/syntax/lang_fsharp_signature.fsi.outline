@@ -1,0 +1,2 @@
+4-4 @4 function add | val add : int -> int -> int |
+6-8 @6 type Canvas | type Canvas = |

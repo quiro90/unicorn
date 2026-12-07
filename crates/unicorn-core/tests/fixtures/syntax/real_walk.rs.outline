@@ -1,0 +1,52 @@
+17-32 @18 struct SourceFile | pub struct SourceFile |
+34-42 @36 struct Inside | pub struct Inside |
+44-50 @45 fn mtime_nanos | pub fn mtime_nanos(meta: &std::fs::Metadata) -> i64 |
+52-57 @53 fn unix_now | pub fn unix_now() -> u64 |
+59-74 @60 fn normalize | pub(crate) fn normalize(p: &Path) -> PathBuf |
+76-82 @76 fn display_path | fn display_path(path: &Path, cwd: Option<&Path>) -> String |
+84-86 @84 fn is_excluded_dir | fn is_excluded_dir(name: &str) -> bool |
+88-99 @89 fn is_sensitive_file | pub fn is_sensitive_file(name: &str) -> bool |
+101-105 @102 fn path_has_excluded_dir | pub(crate) fn path_has_excluded_dir(p: &Path) -> bool |
+107-115 @107 fn to_slash | pub(crate) fn to_slash(p: &Path) -> String |
+117-137 @118 fn split_list | pub fn split_list(v: &str) -> Vec<String> |
+139-156 @140 fn strip_root | fn strip_root(abs: &Path, root: &Path) -> Option<String> |
+158-191 @164 fn normalize_pattern | fn normalize_pattern(raw: &str, root: &Path, cwd: &Path) -> Option<String> |
+193-197 @194 struct Patterns | struct Patterns |
+199-215 @199 impl Patterns | impl Patterns | parent
+200-206 @200 method Patterns::new | fn new(q: &Query) -> Self |
+208-210 @208 method Patterns::is_empty | fn is_empty(&self) -> bool |
+212-214 @212 method Patterns::all | fn all(&self) -> impl Iterator<Item = &String> |
+217-227 @218 struct FilterStats | struct FilterStats |
+229-240 @235 struct UserFilter | struct UserFilter |
+242-329 @242 impl UserFilter | impl UserFilter | parent
+243-284 @244 method UserFilter::new | fn new(p: &Patterns, root: &Path, cwd: &Path) -> Result<(Self, Vec<Option<String>>)> |
+286-291 @286 method UserFilter::hit | fn hit(&self, glob: &ignore::gitignore::Glob, stats: &FilterStats) |
+293-308 @294 method UserFilter::prunes | fn prunes(&self, rel: &str, stats: &FilterStats) -> bool |
+310-328 @310 method UserFilter::allows | fn allows(&self, rel: &str, stats: &FilterStats) -> bool |
+331-338 @334 struct Prefer | pub struct Prefer |
+340-377 @340 impl Prefer | impl Prefer | parent
+341-365 @341 method Prefer::new | pub fn new(values: &[String], root: &Path) -> Result<Self> |
+367-369 @367 method Prefer::is_empty | pub fn is_empty(&self) -> bool |
+371-376 @372 method Prefer::matches | pub fn matches(&self, rel: &str) -> bool |
+379-388 @382 fn dedup_key | fn dedup_key(path: &Path, multi_root: bool) -> PathBuf |
+390-399 @391 struct Scan | struct Scan<'a> |
+401-433 @401 impl Scan | impl Scan<'_> | parent
+402-432 @403 method Scan::accept | fn accept(&self, entry: &ignore::DirEntry) -> Option<SourceFile> |
+435-440 @436 fn is_excluded_entry | fn is_excluded_entry(e: &ignore::DirEntry) -> bool |
+442-485 @443 fn scan_root | fn scan_root(root: &Path, hidden: bool, scan: &Scan) -> Vec<SourceFile> |
+487-513 @489 fn expand | fn expand(file: &SourceFile, named: bool, prefix: &str, scan: &Scan) -> Vec<SourceFile> |
+515-532 @516 fn virtual_root | fn virtual_root(archive: &Path, prefix: &str, scan: &Scan) -> Vec<SourceFile> |
+534-577 @537 fn opaque_files | pub fn opaque_files( |
+579-581 @579 fn walk | pub fn walk(q: &Query) -> Result<Vec<SourceFile>> |
+583-588 @585 fn walk_filtered | pub fn walk_filtered(q: &Query) -> Result<(Vec<SourceFile>, Option<Filters>)> |
+590-598 @591 struct Walked | pub struct Walked |
+600-697 @601 fn walk_all | pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> |
+699-762 @700 mod tests | mod tests | test parent
+703-728 @704 fn tests::opaque_files_follow_the_tool_rules | fn opaque_files_follow_the_tool_rules() | test
+730-733 @730 fn tests::fs_write | fn fs_write(path: &Path, text: &str) | test
+735-755 @736 fn tests::sensitive_names | fn sensitive_names() | test
+757-761 @758 fn tests::excluded_dirs_in_path | fn excluded_dirs_in_path() | test
+764-791 @765 mod filter_tests | mod filter_tests | test parent
+768-772 @769 fn filter_tests::lists_split_on_unescaped_commas | fn lists_split_on_unescaped_commas() | test
+774-790 @775 fn filter_tests::filesystem_paths_are_anchored_to_the_root | fn filesystem_paths_are_anchored_to_the_root() | test
+header 1-15

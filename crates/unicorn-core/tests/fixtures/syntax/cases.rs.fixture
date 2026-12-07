@@ -1,0 +1,96 @@
+//! Casos del esquema de Rust.
+use std::collections::HashMap;
+use std::fmt::{self, Display};
+extern crate alloc;
+
+pub const LIMIT: usize = 10;
+static NAME: &str = "x";
+type Map = HashMap<String, u32>;
+
+mod outer;
+
+/// Una capa.
+#[derive(Debug, Clone)]
+pub struct Layer {
+    opacity: f32,
+}
+
+pub union Bits {
+    i: u32,
+    f: f32,
+}
+
+pub enum Mode {
+    Normal,
+    Multiply,
+}
+
+macro_rules! square {
+    ($x:expr) => {
+        $x * $x
+    };
+}
+
+pub trait Shape {
+    fn area(&self) -> f64;
+    fn name(&self) -> String {
+        String::from("shape")
+    }
+}
+
+impl<T> crate::wrap::Holder<T> {
+    pub fn get(&self) -> &T {
+        &self.0
+    }
+}
+
+impl Display for Layer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.opacity)
+    }
+}
+
+impl &mut Layer {
+    fn touch(self) {}
+}
+
+pub mod geometry {
+    pub struct Point {
+        pub x: f64,
+    }
+
+    impl Point {
+        /// Distancia al origen.
+        #[inline]
+        pub fn norm(&self) -> f64 {
+            fn helper(v: f64) -> f64 {
+                v.abs()
+            }
+            helper(self.x)
+        }
+    }
+
+    pub fn origin() -> Point {
+        Point { x: 0.0 }
+    }
+}
+
+pub fn run(layers: &[Layer]) -> usize {
+    let total = layers.len();
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_empty() {
+        assert_eq!(run(&[]), 0);
+    }
+
+    fn helper() {}
+}
+
+#[tokio::test]
+async fn async_case() {}

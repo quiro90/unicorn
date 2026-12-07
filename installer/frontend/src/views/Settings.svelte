@@ -84,7 +84,7 @@
 
 {#if diag}
   {@const d = diag}
-  <Modal title={app.t('Diagnóstico', 'Diagnostics')} wide onclose={() => (diag = null)}>
+  <Modal title={app.t('Diagnóstico', 'Diagnostics')} size="wide" onclose={() => (diag = null)}>
     <div class="log mono">
       <div>unicorn --version: {d.version || app.t('sin respuesta', 'no answer')}</div>
       {#each [[app.t('binario', 'binary'), d.binary], ['manager', d.manager], ['unicorn.toml', d.config], ['stats.json', d.stats], [app.t('acceso directo', 'shortcut'), d.shortcut]] as [name, st]}

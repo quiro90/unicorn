@@ -1,0 +1,69 @@
+library canvas;
+
+import 'dart:math';
+import 'package:flutter/widgets.dart' show Widget;
+export 'src/brush.dart';
+part 'src/layer.dart';
+
+const maxZoom = 8.0;
+final defaultName = 'canvas';
+
+/// Un lienzo.
+class Canvas {
+  double _zoom = 1;
+
+  Canvas(this._zoom);
+  Canvas.empty() : _zoom = 1;
+  factory Canvas.fromJson(Map<String, dynamic> j) => Canvas(j['zoom']);
+  const Canvas.fixed() : _zoom = 2;
+
+  @override
+  void setZoom(double v) {
+    _zoom = v;
+  }
+
+  double get zoom => _zoom;
+  set zoom(double v) => _zoom = v;
+
+  Canvas operator +(Canvas o) => Canvas(_zoom + o._zoom);
+
+  static const int maxPalette = 256;
+}
+
+mixin Undo on Canvas {
+  void undo() {}
+}
+
+extension CanvasX on Canvas {
+  bool get isZoomed => zoom != 1;
+}
+
+extension on String {
+  String shout() => toUpperCase();
+}
+
+extension type Meters(double value) {
+  double twice() => value * 2;
+}
+
+enum Tool {
+  brush,
+  eraser;
+
+  bool get paints => this == brush;
+}
+
+abstract class Shape {
+  double area();
+}
+
+int add(int a, int b) {
+  return a + b;
+}
+
+void main() {
+  test('adds', () {
+    expect(add(1, 2), 3);
+  });
+  group('canvas', () {});
+}

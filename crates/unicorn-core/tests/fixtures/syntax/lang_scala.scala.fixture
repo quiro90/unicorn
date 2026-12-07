@@ -1,0 +1,24 @@
+package paint
+
+import scala.math.abs
+
+/** Un lienzo. */
+class Canvas(var zoom: Double) {
+  def setZoom(v: Double): Unit = {
+    zoom = v
+  }
+}
+
+case class Point(x: Double, y: Double) {
+  def norm: Double = math.hypot(x, y)
+}
+
+trait Drawable {
+  def draw(): Unit
+}
+
+object Registry {
+  def register(name: String): Unit = ()
+}
+
+def add(a: Int, b: Int): Int = a + b

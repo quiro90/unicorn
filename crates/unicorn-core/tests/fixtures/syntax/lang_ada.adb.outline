@@ -1,0 +1,4 @@
+3-16 @3 package Paint | package body Paint is | parent
+6-9 @6 function Paint.Add | function Add (A, B : Integer) return Integer is |
+11-14 @11 function Paint.Reset | procedure Reset (X : in out Float) is |
+header 1-1

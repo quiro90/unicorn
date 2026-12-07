@@ -1,0 +1,37 @@
+18-23 @19 enum Lang | pub enum Lang |
+25-40 @25 impl Lang | impl Lang | parent
+26-32 @26 method Lang::language | fn language(self) -> Language |
+34-39 @34 method Lang::sep | fn sep(self) -> &'static str |
+42-54 @43 fn lang_for | pub fn lang_for(path: &str) -> Option<Lang> |
+56-72 @57 struct Def | pub struct Def |
+74-80 @75 struct Outline | pub struct Outline |
+82-96 @82 impl Outline | impl Outline | parent
+83-95 @85 method Outline::members_of | pub fn members_of(&self, parent: usize) -> impl Iterator<Item = &Def> |
+98-103 @99 struct Scope | struct Scope |
+105-117 @106 enum Class | enum Class |
+130-150 @131 fn outline | pub fn outline(path: &str, text: &str) -> Option<Outline> |
+152-159 @154 enum Structure | pub enum Structure |
+161-169 @161 impl Structure | impl Structure | parent
+162-168 @163 method Structure::outline | pub fn outline(&self, path: &str, text: &str) -> Option<Cow<'_, Outline>> |
+171-176 @171 struct Ctx | struct Ctx<'a> |
+178-180 @178 fn text | fn text<'s>(n: Node, src: &'s str) -> &'s str |
+182-190 @182 fn name_of | fn name_of(n: Node, src: &str) -> Option<String> |
+192-194 @192 fn is_comment | fn is_comment(n: Node) -> bool |
+196-554 @196 impl Ctx | impl Ctx<'_> | parent
+197-203 @197 method Ctx::walk_children | fn walk_children(&mut self, node: Node, scope: &Scope) |
+205-229 @205 method Ctx::visit | fn visit(&mut self, node: Node, scope: &Scope) |
+231-256 @232 method Ctx::leading | fn leading(&self, node: Node) -> (usize, Vec<String>) |
+258-307 @258 method Ctx::push_def | fn push_def( |
+309-317 @310 method Ctx::skip_line | fn skip_line(&self, row: usize) -> bool |
+319-325 @319 method Ctx::classify | fn classify(&self, node: Node, scope: &Scope) -> Class |
+327-337 @327 method Ctx::def | fn def(&self, kind: &'static str, name: Option<String>, container: bool) -> Class |
+339-379 @339 method Ctx::classify_rust | fn classify_rust(&self, node: Node, scope: &Scope) -> Class |
+381-402 @381 method Ctx::classify_csharp | fn classify_csharp(&self, node: Node, scope: &Scope) -> Class |
+404-465 @404 method Ctx::classify_dart | fn classify_dart(&self, node: Node, scope: &Scope) -> Class |
+467-498 @468 method Ctx::dart_sig | fn dart_sig(&self, node: Node) -> Option<(&'static str, String)> |
+500-531 @501 method Ctx::find_headers | fn find_headers(&mut self, root: Node) |
+533-553 @534 method Ctx::collect_top | fn collect_top<'t>(&self, node: Node<'t>, out: &mut Vec<Node<'t>>) |
+556-578 @557 mod tests | mod tests | test parent
+560-577 @561 fn tests::members_are_the_direct_children_of_a_container | fn members_are_the_direct_children_of_a_container() | test
+header 1-16
+header 119-128

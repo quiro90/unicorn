@@ -1,0 +1,5 @@
+7-10 @7 class Tool | public class Tool | parent
+9-9 @9 method Tool.Use | public void Use() |
+12-17 @13 class ToolTests | public class ToolTests | test parent
+15-16 @16 method ToolTests.Uses | public void Uses() | test
+header 1-1

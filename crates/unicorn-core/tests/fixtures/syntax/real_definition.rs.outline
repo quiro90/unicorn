@@ -1,0 +1,16 @@
+22-46 @23 fn pattern | pub fn pattern(name: &str) -> String |
+48-57 @50 enum Defines | pub enum Defines |
+59-65 @60 struct Definitions | pub struct Definitions |
+70-157 @70 impl Definitions | impl Definitions | parent
+71-95 @73 method Definitions::of_query | pub fn of_query(text: &str) -> Self |
+97-99 @97 method Definitions::is_empty | pub fn is_empty(&self) -> bool |
+101-127 @104 method Definitions::value_definition | fn value_definition(&self, line: &str) -> Defines |
+129-156 @130 method Definitions::classify | pub fn classify(&self, lines: &[&str]) -> Defines |
+159-169 @161 fn is_identifier | fn is_identifier(word: &str) -> bool |
+171-191 @173 fn has_body | pub(crate) fn has_body(from: &[&str]) -> bool |
+193-263 @194 mod tests | mod tests | test parent
+197-219 @198 fn tests::a_constant_named_with_the_query_words_is_the_definition | fn a_constant_named_with_the_query_words_is_the_definition() | test
+221-240 @222 fn tests::a_multiline_c_definition_beats_its_header_prototype | fn a_multiline_c_definition_beats_its_header_prototype() | test
+242-262 @243 fn tests::macros_options_and_types_are_definitions | fn macros_options_and_types_are_definitions() | test
+header 1-20
+header 67-68

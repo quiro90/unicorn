@@ -1,0 +1,10 @@
+library(stats)
+
+# Suma dos números.
+add <- function(a, b) {
+  a + b
+}
+
+square = function(x) x * x
+
+MAX_LAYERS <- 8

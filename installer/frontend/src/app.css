@@ -44,9 +44,11 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-
 .dot.off { background: #c4962f; box-shadow: 0 0 0 4px #c4962f19 }
 .shortcuts { font-size: 11px; color: var(--muted); padding: 10px 8px 0; border-top: 1px solid var(--line); margin-top: 12px }
 
-.main { height: 100vh; overflow: auto; padding: 18px 38px 40px }
-.main > .inner { max-width: 1200px; margin: auto }
-.topbar { display: flex; justify-content: space-between; align-items: center; background: var(--panel); border: 1px solid var(--line); padding: 8px 12px 8px 18px; border-radius: 14px; margin-bottom: 18px; box-shadow: var(--shadow); --wails-draggable: drag; user-select: none; position: sticky; top: 0; z-index: 5 }
+/* la barra es de sistema: ocupa todo el ancho de .main; el margen lateral (--gutter) lo pone .inner */
+.main { height: 100vh; overflow: auto; padding: 0 0 40px; --gutter: 38px }
+.main > .inner { max-width: calc(1200px + 2 * var(--gutter)); margin: auto; padding: 0 var(--gutter) }
+/* el relleno lateral alinea el texto y los botones con el contenido centrado, como cuando era tarjeta */
+.topbar { display: flex; justify-content: space-between; align-items: center; background: var(--panel); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); --side: max(var(--gutter), (100% - 1200px) / 2); padding: 8px calc(var(--side) + 12px) 8px calc(var(--side) + 18px); margin-bottom: 18px; --wails-draggable: drag; user-select: none; position: sticky; top: 0; z-index: 5 }
 .topbar button, .topbar select { --wails-draggable: no-drag }
 .crumb { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted) }
 .crumb svg { width: 14px; height: 14px }
@@ -165,10 +167,17 @@ select.inline { width: auto; padding: 7px 10px }
 .log div { margin: 4px 0 }
 .log .warn { color: #ffd98a }
 .modal-bg { position: fixed; inset: 0; background: #173d3450; backdrop-filter: blur(5px); display: grid; place-items: center; padding: 18px; z-index: 20 }
-.modal { width: min(520px, 100%); padding: 24px; background: #f5fcf9; border: 1px solid white; border-radius: 19px; box-shadow: 0 20px 60px #153d3433; max-height: 90vh; overflow: auto }
+/* encabezado y pie quedan fijos; solo el cuerpo scrollea */
+.modal { width: min(520px, 100%); padding: 24px; background: #f5fcf9; border: 1px solid white; border-radius: 19px; box-shadow: 0 20px 60px #153d3433; max-height: 90vh; display: flex; flex-direction: column }
 .modal.wide { width: min(680px, 100%) }
-.modal h2 { margin-bottom: 9px }
-.modal .foot { margin-top: 20px }
+.modal.large { width: min(80vw, 1100px); max-height: 80vh }
+.modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 9px; flex: none }
+.modal-head .windowbtn { flex: none; margin: -6px -10px 0 0 }
+.modal-title { min-width: 0 }
+.modal-title p { font-size: 12px; color: var(--muted); word-break: break-all; margin-top: 3px }
+/* el relleno evita que el scroll recorte el borde de foco de los controles */
+.modal-body { overflow: auto; min-height: 0; padding: 3px; margin: -3px }
+.modal .foot { flex: none; margin-top: 20px }
 .check { display: flex; gap: 10px; align-items: center; padding: 8px 0 }
 .toast { position: fixed; bottom: 20px; right: 24px; background: #173e35; color: #fff; box-shadow: 0 10px 25px #0002; border-radius: 13px; padding: 13px 18px; font-size: 13px; z-index: 30 }
 .toast.error { background: #7c2731 }
@@ -200,7 +209,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums }
 .dark .progress-track, .dark .split { background: #2b3533 }
 
 @media (max-width: 1000px) {
-  .app { grid-template-columns: 205px 1fr } .main { padding: 18px 22px } .sidebar { padding: 22px 12px }
+  .app { grid-template-columns: 205px 1fr } .main { --gutter: 22px } .sidebar { padding: 22px 12px }
   .grid.four { grid-template-columns: repeat(2, 1fr) } .hero h1 { font-size: 29px } .agentgrid { grid-template-columns: 1fr }
 }
 

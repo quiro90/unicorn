@@ -1,0 +1,9 @@
+6-6 @6 type Canvas | data Canvas = Canvas |
+8-8 @8 type Size | newtype Size = Size Int |
+10-10 @10 type Name | type Name = String |
+12-13 @12 class Drawable | class Drawable a where |
+15-16 @15 instance Drawable | instance Drawable Canvas where | parent
+16-16 @16 method Drawable.draw | draw c = "canvas" |
+19-20 @19 function add | add :: Int -> Int -> Int |
+22-22 @22 function square | square x = x * x |
+header 1-3

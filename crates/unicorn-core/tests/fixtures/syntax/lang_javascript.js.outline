@@ -1,0 +1,10 @@
+6-24 @7 class Canvas | export class Canvas extends Widget | parent
+8-11 @8 method Canvas.constructor | constructor(zoom) |
+13-15 @13 method Canvas.setZoom | setZoom(v) |
+17-19 @17 method Canvas.scale | get scale() |
+21-23 @21 method Canvas.empty | static empty() |
+26-28 @26 function add | export function add(a, b) |
+30-30 @30 function square | const square = (x) => x * x; |
+32-34 @32 function helper | const helper = function (x) |
+36-39 @36 function main | export default async function main() |
+header 1-4

@@ -1,0 +1,11 @@
+3-7 @3 class Canvas | @interface Canvas : NSObject | parent
+4-4 @4 property Canvas.zoom | @property (nonatomic) double zoom; |
+5-5 @5 method Canvas.setZoom | - (void)setZoom:(double)v; |
+6-6 @6 method Canvas.canvas | + (instancetype)canvas; |
+9-16 @9 class Canvas | @implementation Canvas | parent
+10-12 @10 method Canvas.setZoom | - (void)setZoom:(double)v |
+13-15 @13 method Canvas.canvas | + (instancetype)canvas |
+18-20 @18 protocol Drawable | @protocol Drawable | parent
+19-19 @19 method Drawable.draw | - (void)draw; |
+22-24 @22 function add | static int add(int a, int b) |
+header 1-1

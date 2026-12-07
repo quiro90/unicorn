@@ -103,16 +103,21 @@ func providerNamed(name string) (provider, bool) {
 
 // choice es un proveedor elegido: key va al almacén bajo provider.keyID (reutilizar la clave de
 // la otra etapa de la misma cuenta es copiarla). key vacío es conservar la que ya está guardada.
+// model y url van a apis.toml; vacíos, lo recomendado.
 type choice struct {
 	provider provider
 	key      sensitive
+	model    string
+	url      string
 }
 
 // ProviderRequest es un proveedor marcado en la ventana. Key vacía conserva la clave guardada o
-// reutiliza la de la otra etapa de la misma cuenta.
+// reutiliza la de la otra etapa de la misma cuenta. Model y URL vacíos son lo recomendado.
 type ProviderRequest struct {
-	Name string `json:"name"`
-	Key  string `json:"key"`
+	Name  string `json:"name"`
+	Key   string `json:"key"`
+	Model string `json:"model"`
+	URL   string `json:"url"`
 }
 
 // resolveProviders convierte lo marcado en la ventana en las elecciones del plan, en el orden
@@ -120,11 +125,13 @@ type ProviderRequest struct {
 // nueva, sin guardada y sin otra de su cuenta es un error: sin clave no funciona.
 func resolveProviders(requested []ProviderRequest, stored func(id string) string, lang language) ([]choice, error) {
 	keys := map[string]string{}
+	picked := map[string]ProviderRequest{}
 	for _, r := range requested {
 		if _, ok := providerNamed(r.Name); !ok {
 			return nil, fmt.Errorf(lang.text("proveedor desconocido %q", "unknown provider %q"), r.Name)
 		}
 		keys[r.Name] = strings.TrimSpace(r.Key)
+		picked[r.Name] = r
 	}
 	// accountKey es una clave de la misma cuenta, nueva o guardada, para reutilizarla.
 	accountKey := func(p provider) string {
@@ -147,16 +154,17 @@ func resolveProviders(requested []ProviderRequest, stored func(id string) string
 		if !ok {
 			continue
 		}
+		c := choice{provider: p, model: strings.TrimSpace(picked[p.name].Model), url: strings.TrimSpace(picked[p.name].URL)}
 		switch {
 		case key != "":
-			out = append(out, choice{provider: p, key: sensitive(key)})
+			c.key = sensitive(key)
 		case stored(p.keyID) != "":
-			out = append(out, choice{provider: p})
 		case accountKey(p) != "":
-			out = append(out, choice{provider: p, key: sensitive(accountKey(p))})
+			c.key = sensitive(accountKey(p))
 		default:
 			return nil, fmt.Errorf(lang.text("%s necesita su clave", "%s needs its key"), p.label)
 		}
+		out = append(out, c)
 	}
 	return out, nil
 }

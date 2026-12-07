@@ -1,0 +1,43 @@
+"""Lienzos."""
+import os
+from typing import List
+
+MAX = 8
+
+
+class Canvas(Widget):
+    """Un lienzo."""
+
+    def __init__(self, zoom):
+        self.zoom = zoom
+
+    # Cambia el zoom.
+    def set_zoom(self, v):
+        self.zoom = v
+
+    @property
+    def scale(self):
+        return self.zoom * 2
+
+    async def load(self):
+        def inner():
+            pass
+        return inner
+
+
+def add(a, b):
+    return a + b
+
+
+@cache
+def square(x):
+    return x * x
+
+
+def test_add():
+    assert add(1, 2) == 3
+
+
+class TestCanvas:
+    def test_zoom(self):
+        assert True

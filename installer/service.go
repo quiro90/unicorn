@@ -58,7 +58,7 @@ func (s *ManagerService) Reapply() error {
 	req.CodexProfiles = selectedPaths(state.CodexProfiles)
 	for _, p := range state.Providers {
 		if p.Configured {
-			req.Providers = append(req.Providers, ProviderRequest{Name: p.Name})
+			req.Providers = append(req.Providers, ProviderRequest{Name: p.Name, Model: p.Model, URL: p.URL})
 		}
 	}
 	return s.Apply(req)

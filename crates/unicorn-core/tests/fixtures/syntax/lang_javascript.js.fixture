@@ -1,0 +1,45 @@
+import { readFile } from 'fs';
+const path = require('path');
+
+const MAX = 8;
+
+/** Un lienzo. */
+export class Canvas extends Widget {
+  constructor(zoom) {
+    super();
+    this.zoom = zoom;
+  }
+
+  setZoom(v) {
+    this.zoom = v;
+  }
+
+  get scale() {
+    return this.zoom * 2;
+  }
+
+  static empty() {
+    return new Canvas(1);
+  }
+}
+
+export function add(a, b) {
+  return a + b;
+}
+
+const square = (x) => x * x;
+
+const helper = function (x) {
+  return x;
+};
+
+export default async function main() {
+  function inner() {}
+  inner();
+}
+
+describe('canvas', () => {
+  it('zooms', () => {
+    expect(add(1, 2)).toBe(3);
+  });
+});

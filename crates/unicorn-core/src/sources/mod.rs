@@ -4,6 +4,7 @@
 //! ([`Registry`]) las consulta en paralelo, cada una con su timeout, y fusiona las listas en
 //! un solo ranking. Las fuentes externas se puntúan por título y descripción (ver `rank`).
 pub mod answers;
+pub mod apis;
 pub(crate) mod extract;
 mod guard;
 mod keys;
@@ -33,8 +34,8 @@ pub use registry::Registry;
 pub use store::Store;
 pub(crate) use store::definition_hash;
 pub use web::{
-    PAID as PAID_CHAIN, PaidChain, WebReader, WebSource, html_document, presets as web_presets,
-    register as register_web,
+    PAID as PAID_CHAIN, PaidChain, WebReader, WebSource, html_document, keyed as keyed_engines,
+    presets as web_presets, register as register_web,
 };
 
 use crate::{Candidate, Query, Retrieved};

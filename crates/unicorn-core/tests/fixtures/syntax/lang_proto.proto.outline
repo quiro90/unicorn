@@ -1,0 +1,6 @@
+7-13 @8 message Canvas | message Canvas | parent
+10-12 @10 message Canvas.Layer | message Layer |
+15-17 @15 enum Tool | enum Tool |
+19-21 @19 service Painter | service Painter | parent
+20-20 @20 method Painter.Draw | rpc Draw(Canvas) returns (google.protobuf.Empty); |
+header 1-5

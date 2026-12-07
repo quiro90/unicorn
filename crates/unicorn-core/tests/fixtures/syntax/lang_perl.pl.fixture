@@ -1,0 +1,17 @@
+package Paint::Canvas;
+
+use strict;
+use warnings;
+
+# Suma dos enteros.
+sub add {
+    my ($a, $b) = @_;
+    return $a + $b;
+}
+
+sub set_zoom {
+    my ($self, $v) = @_;
+    $self->{zoom} = $v;
+}
+
+1;

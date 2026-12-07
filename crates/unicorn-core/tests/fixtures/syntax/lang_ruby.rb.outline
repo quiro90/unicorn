@@ -1,0 +1,10 @@
+6-25 @6 module Paint | module Paint | parent
+8-22 @8 class Paint::Canvas | class Canvas < Widget | parent
+11-13 @11 method Paint::Canvas::initialize | def initialize(zoom) |
+15-17 @15 method Paint::Canvas::set_zoom | def set_zoom(v) |
+19-21 @19 method Paint::Canvas::empty | def self.empty |
+24-24 @24 method Paint::reset | def self.reset; end |
+27-29 @27 function add | def add(a, b) |
+31-35 @31 class CanvasTest | class CanvasTest < Minitest::Test | parent
+32-34 @32 method CanvasTest::test_zoom | def test_zoom | test
+header 1-4

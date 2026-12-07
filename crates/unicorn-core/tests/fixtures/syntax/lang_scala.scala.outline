@@ -1,0 +1,10 @@
+5-10 @6 class Canvas | class Canvas(var zoom: Double) | parent
+7-9 @7 method Canvas.setZoom | def setZoom(v: Double): Unit = |
+12-14 @12 class Point | case class Point(x: Double, y: Double) | parent
+13-13 @13 method Point.norm | def norm: Double = math.hypot(x, y) |
+16-18 @16 trait Drawable | trait Drawable | parent
+17-17 @17 method Drawable.draw | def draw(): Unit |
+20-22 @20 object Registry | object Registry | parent
+21-21 @21 method Registry.register | def register(name: String): Unit = () |
+24-24 @24 function add | def add(a: Int, b: Int): Int = a + b |
+header 1-3

@@ -1,0 +1,23 @@
+11-31 @12 class Canvas | class Canvas | parent
+15-15 @15 constructor Canvas.Canvas | Canvas(this._zoom); |
+16-16 @16 constructor Canvas.empty | Canvas.empty() : _zoom = 1; |
+17-17 @17 constructor Canvas.fromJson | factory Canvas.fromJson(Map<String, dynamic> j) => Canvas(j['zoom']); |
+18-18 @18 constructor Canvas.fixed | const Canvas.fixed() : _zoom = 2; |
+20-23 @21 method Canvas.setZoom | void setZoom(double v) |
+25-25 @25 getter Canvas.zoom | double get zoom => _zoom; |
+26-26 @26 setter Canvas.zoom | set zoom(double v) => _zoom = v; |
+33-35 @33 mixin Undo | mixin Undo on Canvas | parent
+34-34 @34 method Undo.undo | void undo() |
+37-39 @37 extension CanvasX | extension CanvasX on Canvas | parent
+38-38 @38 getter CanvasX.isZoomed | bool get isZoomed => zoom != 1; |
+41-43 @41 extension extension | extension on String | parent
+42-42 @42 method extension.shout | String shout() => toUpperCase(); |
+45-47 @45 class Meters | extension type Meters(double value) | parent
+46-46 @46 method Meters.twice | double twice() => value * 2; |
+49-54 @49 enum Tool | enum Tool | parent
+53-53 @53 getter Tool.paints | bool get paints => this == brush; |
+56-58 @56 class Shape | abstract class Shape | parent
+57-57 @57 method Shape.area | double area(); |
+60-62 @60 function add | int add(int a, int b) |
+64-69 @64 function main | void main() | test
+header 1-9

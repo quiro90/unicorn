@@ -1,7 +1,7 @@
 <script lang="ts">
   // Memoria de sesiones: un LLM local (Gemma 4 E4B con llama-server) destila los historiales de
   // los agentes en notas por tema. Acá se activa (descarga, calibración y tarea programada), se
-  // ajusta y se revisa lo guardado. Todo pasa por el servicio; acá no se abre la base.
+  // ajusta y se revisa lo guardado. Los flags de llama-server están en Avanzado (LlamaArgs.svelte). Todo pasa por el servicio; acá no se abre la base.
   import { onDestroy } from 'svelte'
   import { app, errorText, fmt } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
@@ -10,6 +10,7 @@
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
   import { accelName, engineLabel, originName } from '../lib/llama'
+  import { matches } from '../lib/filter'
 
   const PAGE = 25
   const INTERVALS = [5, 15, 30, 60]
@@ -20,8 +21,8 @@
   let choice = $state('') // ruta de un llama-server instalado, o '' para descargar la build
   let recommended = $state<string | null>(null) // la opción que propone el plan
   let interval = $state(15)
-  let argsText = $state('')
   let project = $state('')
+  let projectQuery = $state('')
   let filter = $state('')
   let offset = $state(0)
   let listing = $state<SessionsListing | null>(null)
@@ -37,7 +38,8 @@
   })
   // la corrida registra todo proyecto con historiales; se muestran los que tienen temas o están excluidos
   const projects = $derived((status?.projects ?? []).filter((p) => p.topics > 0 || p.excluded))
-  const usedPct =$derived(status ? Math.min(100, (100 * status.size_bytes) / (status.budget_mb * 1048576)) : 0)
+  const shownProjects = $derived(projects.filter((p) => matches(p.root, projectQuery)))
+  const usedPct = $derived(status ? Math.min(100, (100 * status.size_bytes) / (status.budget_mb * 1048576)) : 0)
   const download = $derived.by(() => {
     if (!plan) return 0
     return (choice === '' ? plan.build?.size ?? 0 : 0) + (plan.model.present ? 0 : plan.model.size)
@@ -47,7 +49,6 @@
     try {
       status = await ManagerService.SessionsStatus()
       interval = status.interval || 15
-      argsText = (status.args ?? []).join(' ')
       if (!status.enabled && !plan) await loadPlan()
     } catch (err) {
       app.say(errorText(err), true)
@@ -97,10 +98,6 @@
     }, false)
   }
 
-  const recalibrate = () => ask(app.t('¿Calibrar de nuevo?', 'Calibrate again?'),
-    app.t('Se prueban de nuevo las configuraciones de llama-server y se usan los flags elegidos (reemplazan los personalizados).', 'The llama-server settings are tried again and the chosen flags are used (they replace custom ones).'),
-    app.t('Calibrar', 'Calibrate'), async () => { await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate(), true); await refresh() }, false)
-
   // ---- explorar ----
 
   async function open(root: string) {
@@ -109,6 +106,11 @@
     offset = 0
     topic = null
     await load()
+  }
+
+  function closeProject() {
+    project = ''
+    listing = null
   }
 
   async function load() {
@@ -259,9 +261,13 @@
 
 {#if projects.length}
   <div class="glass card" style="margin-top:14px">
-    <h2>{app.t('Proyectos', 'Projects')}</h2>
+    <div class="subhead first">
+      <h2>{app.t('Proyectos', 'Projects')}</h2>
+      <input class="search" type="search" placeholder={app.t('Filtrar proyectos', 'Filter projects')} aria-label={app.t('Filtrar proyectos', 'Filter projects')} bind:value={projectQuery} />
+    </div>
+    {#if !shownProjects.length}<p>{app.t('Ningún proyecto coincide.', 'No project matches.')}</p>{/if}
     <div class="list">
-      {#each projects as p (p.root)}
+      {#each shownProjects as p (p.root)}
         <div class="listrow">
           <span class="tile-icon"><Icon name="folder" /></span>
           <div class="body">
@@ -282,11 +288,8 @@
 {/if}
 
 {#if project}
-  <div class="glass card" style="margin-top:14px">
-    <div class="subhead">
-      <div><h2>{app.t('Temas', 'Topics')}</h2><p class="mono">{project}</p></div>
-      <input class="search" type="search" placeholder={app.t('Buscar por título o tag', 'Search by title or tag')} aria-label={app.t('Buscar por título o tag', 'Search by title or tag')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
-    </div>
+  <Modal title={app.t('Temas', 'Topics')} subtitle={project} size="large" onclose={closeProject}>
+    <input class="search popup-search" type="search" placeholder={app.t('Buscar por título o tag', 'Search by title or tag')} aria-label={app.t('Buscar por título o tag', 'Search by title or tag')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
     {#if listing}
       {#if !listing.topics?.length}<p>{app.t('Ningún tema coincide.', 'No topic matches.')}</p>{/if}
       <div class="list">
@@ -302,38 +305,21 @@
           </div>
         {/each}
       </div>
-      <div class="foot">
-        <small>{listing.total ? offset + 1 : 0}–{Math.min(offset + PAGE, listing.total)} {app.t('de', 'of')} {fmt.num(listing.total)}</small>
+    {/if}
+    {#snippet actions()}
+      {#if listing}
+        <small class="range">{listing.total ? offset + 1 : 0}–{Math.min(offset + PAGE, listing.total)} {app.t('de', 'of')} {fmt.num(listing.total)}</small>
         <button type="button" class="btn small" disabled={offset === 0} onclick={() => page(-1)}>{app.t('Anterior', 'Previous')}</button>
         <button type="button" class="btn small" disabled={offset + PAGE >= listing.total} onclick={() => page(1)}>{app.t('Siguiente', 'Next')}</button>
-      </div>
-    {/if}
-  </div>
+      {/if}
+    {/snippet}
+  </Modal>
 {/if}
 
-{#if enabled}
-  <details class="glass card" style="margin-top:14px">
-    <summary><h2>{app.t('Avanzado', 'Advanced')}</h2></summary>
-    <p>{app.t('Flags de llama-server. Los calibrados son los de por defecto; podés cambiarlos y volver a ellos. El llama-server se cambia en Instalados.', 'llama-server flags. The calibrated ones are the default; you can change them and go back to them. The llama-server is changed in Installed.')}</p>
-    <label for="args"><h3>{app.t('Flags', 'Flags')}</h3></label>
-    <div class="row">
-      <input id="args" class="mono grow" bind:value={argsText} />
-      <button type="button" class="btn small" disabled={argsText === (status?.args ?? []).join(' ')} onclick={() => call(() => ManagerService.SessionsSetArgs(argsText), app.t('Guardado', 'Saved'))}>{app.t('Guardar', 'Save')}</button>
-    </div>
-    <p class="mono small">{app.t('Calibrado', 'Calibrated')}: {(status?.calibrated ?? []).join(' ') || '—'}</p>
-    {#each status?.trials ?? [] as t}
-      <p class="small"><span class="mono">{(t.args ?? []).join(' ')}</span> · {t.ok ? `${app.t('lee', 'reads')} ${Math.round(t.read ?? 0)} t/s · ${app.t('escribe', 'writes')} ${(t.write ?? 0).toFixed(1)} t/s` : t.error}</p>
-    {/each}
-    <div class="foot">
-      <button type="button" class="btn" disabled={!status?.calibrated?.length} onclick={() => call(() => ManagerService.SessionsResetArgs(), app.t('Flags calibrados', 'Calibrated flags'))}>{app.t('Volver a lo calibrado', 'Back to calibrated')}</button>
-      <button type="button" class="btn" disabled={running} onclick={recalibrate}><Icon name="refresh" />{app.t('Calibrar de nuevo', 'Calibrate again')}</button>
-    </div>
-  </details>
-{/if}
 
 {#if topic}
   {@const view = topic}
-  <Modal title={view.title} wide onclose={() => (topic = null)}>
+  <Modal title={view.title} size="wide" onclose={() => (topic = null)}>
     {#if view.tags?.length}<p class="small">{view.tags.join(' · ')}</p>{/if}
     {#each view.notes ?? [] as n (n.id)}
       <div class="note">
@@ -371,13 +357,11 @@
   .strip .body { flex: 1; min-width: 0 }
   .strip .dot { width: 10px; height: 10px; border-radius: 50%; background: #2fb589; flex: none }
   .strip .dot.off { background: #d99a2b }
-  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px }
-  .grow { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: inherit }
   .small { font-size: 11px; word-break: break-all }
   .warn { color: #a15c00 }
-  .foot small { margin-right: auto; color: var(--muted) }
-  details summary { cursor: pointer; list-style: none }
-  details summary h2 { display: inline }
+  .range { margin-right: auto; color: var(--muted) }
+  .subhead.first { margin-top: 0 }
+  .popup-search { margin-bottom: 10px }
   .note { border-top: 1px solid var(--line); padding: 10px 0 }
   .note-head { display: flex; align-items: center; justify-content: space-between; gap: 8px }
   .note-head small { color: var(--muted) }

@@ -1,0 +1,5 @@
+5-8 @5 variable zoom | variable "zoom" |
+10-13 @11 resource canvas | resource "aws_s3_bucket" "canvas" |
+15-17 @15 module network | module "network" |
+19-21 @19 variable bucket | output "bucket" |
+header 1-3

@@ -25,6 +25,38 @@ fn a_known_command_comes_back_ranked() {
     );
 }
 
+/// Una definición por nombre (`ARCHIVO#nombre`) en lenguajes con gramática (Pascal, C++, PHP,
+/// VB.NET) y sin ella (VBScript, por la heurística).
+#[test]
+fn definitions_by_name_in_any_language() {
+    let langs = fixture().join("../langs");
+    let home = Home::new("langs");
+    let cat = |target: &str| home.run_in(&langs, &["cat", target]);
+    assert!(cat("canvas.pas#SetZoom").contains("procedure SetZoom(V: Double);"));
+    assert!(cat("canvas.cpp#zoom").contains("double zoom() const;"));
+    let php = cat("canvas.php#setZoom");
+    assert!(
+        php.contains("public function setZoom(float $v): void")
+            && php.contains("$this->zoom = $v;"),
+        "{php}"
+    );
+    let vb = cat("canvas.vb#Scale");
+    assert!(
+        vb.contains("Public Function Scale() As Double") && vb.contains("End Function"),
+        "{vb}"
+    );
+    let vbs = cat("factura.vbs#Total");
+    assert!(
+        vbs.contains("' Total de la factura.") && vbs.contains("End Function"),
+        "{vbs}"
+    );
+    let rg = home.run_in(
+        &langs,
+        &["rg", "-n", "zoom", "canvas.cpp", "--words", "canvas zoom"],
+    );
+    assert!(rg.contains("canvas.cpp:24-26 paint::Canvas::zoom"), "{rg}");
+}
+
 #[test]
 fn an_unknown_command_lists_the_supported_ones() {
     let out = unicorn(&["rm", "-rf", "src"]);
@@ -54,9 +86,13 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> String {
+        self.run_in(&fixture(), args)
+    }
+
+    fn run_in(&self, dir: &Path, args: &[&str]) -> String {
         let out = Command::new(cargo_bin("unicorn"))
             .args(args)
-            .current_dir(fixture())
+            .current_dir(dir)
             .env("UNICORN_HOME", &self.0)
             .output()
             .unwrap();

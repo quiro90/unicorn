@@ -1,0 +1,19 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+
+// Ventana principal.
+ApplicationWindow {
+    id: root
+    property real zoom: 1.0
+    signal zoomed(real value)
+
+    function setZoom(v) {
+        zoom = v
+        zoomed(v)
+    }
+
+    Rectangle {
+        id: canvas
+        width: 100
+    }
+}

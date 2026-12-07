@@ -17,7 +17,7 @@ func defaultShortcutDir(userHome string, _ func(string) string) string {
 
 // writeShortcut arma un .app mínimo cuyo ejecutable es un enlace a la copia del manager, así
 // Launchpad y Spotlight lo encuentran sin duplicar el binario. Sin verificar en una Mac real.
-func writeShortcut(file, target, _ string) error {
+func writeShortcut(file, target string, _ environment) error {
 	contents := filepath.Join(file, "Contents")
 	macOS := filepath.Join(contents, "MacOS")
 	if err := os.MkdirAll(macOS, 0o755); err != nil {

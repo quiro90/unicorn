@@ -20,7 +20,7 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**. Le 
 
 | Ruta | Qué hay |
 |---|---|
-| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `content/` (único lector de archivos: documentos de Office/ODF a Markdown y comprimidos como carpetas), `sources/` (red, motores, API, claves), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos; `memory/sessions/`, memoria de sesiones) |
+| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `content/` (único lector de archivos: documentos de Office/ODF a Markdown y comprimidos como carpetas), `sources/` (red, motores, API, claves), `syntax/` (estructura del código: tabla de lenguajes, consultas de tree-sitter y heurística), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos; `memory/sessions/`, memoria de sesiones) |
 | `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `recall`, `admin`, `memory` (oculto, para el Manager) |
 | `installer/` | Unicorn Manager: Go + Wails 3 (servicio, clientes y perfiles, hooks, skill, claves, memorias con `llama-server` y tarea programada, estadísticas, acceso directo, desinstalación) con frontend Svelte en `installer/frontend/` (bindings TS versionados) y diseño de referencia en `installer/design/` |
 | `skills/unicorn/SKILL.md` | La skill; también es la guía que da el hook al iniciar sesión. Siempre LF y menos de 450 tokens (hay test) |

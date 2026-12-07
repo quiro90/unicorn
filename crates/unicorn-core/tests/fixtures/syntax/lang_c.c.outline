@@ -1,0 +1,11 @@
+5-5 @5 macro SQUARE | #define SQUARE(x) ((x) * (x)) |
+7-10 @8 struct layer | struct layer |
+12-14 @12 type size_t2 | typedef struct |
+16-16 @16 enum mode | enum mode |
+18-18 @18 union bits | union bits |
+22-22 @22 function area | int area(size_t2 s); |
+24-27 @25 function add | int add(int a, int b) |
+29-31 @29 function name_of | static const char *name_of(struct layer *l) |
+33-35 @33 function test_add | void test_add(void) |
+header 1-4
+header 20-20

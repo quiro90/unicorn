@@ -1,0 +1,39 @@
+package paint
+
+import (
+	"fmt"
+	"math"
+)
+
+const MaxLayers = 8
+
+// Canvas es un lienzo.
+type Canvas struct {
+	zoom float64
+}
+
+type Drawable interface {
+	Draw()
+}
+
+type Size = int
+
+// SetZoom cambia el zoom.
+func (c *Canvas) SetZoom(v float64) {
+	c.zoom = v
+}
+
+func (c Canvas) Zoom() float64 {
+	return c.zoom
+}
+
+func Add(a, b int) int {
+	inner := func() int { return 1 }
+	return a + b + inner()
+}
+
+func TestAdd(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fail()
+	}
+}

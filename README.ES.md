@@ -10,7 +10,7 @@ El agente explora el proyecto con sus herramientas habituales, como `rg`, `find`
 
 Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** aprende qué archivos cambian o se usan juntos y sugiere cuáles conviene consultar. La **memoria de sesiones**, opcional, convierte conversaciones de Claude Code y Codex en notas por tema. Con `unicorn recall "tema"`, el agente recupera decisiones, propuestas y pendientes para retomar el trabajo.
 
-- **Las herramientas de siempre, ordenadas:** Unicorn ejecuta la herramienta real con tus argumentos (sin shell) y ordena su salida con BM25F, símbolos (tree-sitter para Rust, C# y Dart), un bono a las definiciones y la proximidad de los términos. Si la herramienta no está instalada, responde un motor interno de la misma forma.
+- **Las herramientas de siempre, ordenadas:** Unicorn ejecuta la herramienta real con tus argumentos (sin shell) y ordena su salida con BM25F, símbolos (tree-sitter para 68 lenguajes, de C, Python y TypeScript a Pascal, F#, Visual Basic y Fortran, más una heurística universal para cualquier otro código), un bono a las definiciones y la proximidad de los términos. Si la herramienta no está instalada, responde un motor interno de la misma forma.
 - **Etapas con tope:** `-- high relevance` con los mejores resultados y su código (~800 tokens), `-- low relevance` con el resto en el formato de la herramienta (~1 100 tokens en total), `-- omitted N files` con lo que no comparte nada con `--words` y, en código, `-- related:` con las definiciones que llama el código mostrado. Si la memoria de archivos encuentra una relación pertinente, `-- often used with:` sugiere otros archivos para consultar.
 - **`--words` y `--weight`:** lo único que se agrega. Dicen qué se busca, para que Unicorn pueda ordenar; con `--words` solo, Unicorn arma la búsqueda.
 - **Documentos y comprimidos:** `.docx`, `.xlsx` y `.pptx` (y los `.odt`, `.ods`, `.odp` de LibreOffice) se leen y se buscan como Markdown; `.zip`, `.7z` y `.tar.gz` funcionan como carpetas (`unicorn cat backup.zip/src/a.rs`), leídos en memoria y sin extraer nada.
@@ -18,7 +18,7 @@ Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** a
 - **Integración con agentes:** todos los clientes (14 en total) reciben una skill breve, y los que lo permiten también un **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… pasan por Unicorn solos, la búsqueda web propia del agente (WebSearch, WebFetch) va a `unicorn web` y cada sesión empieza con la guía corta de uso (y, con la memoria de sesiones activada, los temas abiertos del proyecto).
 - **Seguro por defecto:** los argumentos nunca pasan por un shell, lo que no es lectura (`find -delete`, `sed -i`, `rg --pre`…) ejecuta la herramienta real tal cual para que valgan los permisos del propio agente, las claves de API viven solo en el almacén seguro del sistema, los archivos `.env*`, las claves y los certificados nunca aparecen en los resultados, y la memoria de sesiones tapa los secretos (claves de API, tokens, `Bearer …`, contraseñas, claves privadas) antes de que el modelo local lea una conversación. Unicorn solo sale a la red cuando el agente corre `unicorn web`, `curl`, `wget` o `Invoke-WebRequest`; la búsqueda local y las dos memorias nunca salen del equipo.
 
-> **Experimental (v0.5.2).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
+> **Experimental (v0.5.3).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
 
 ## Cómo usa los modelos
 
@@ -146,8 +146,6 @@ answer_tokens = 1000     # respuesta de una API inteligente
 answer_top = 1           # con respuesta: páginas resumidas
 answer_suggestions = 4
 answer_content_tokens = 300
-[web.models]
-openai = "gpt-6.2-astra" # modelo de cada API inteligente (por defecto, uno rápido con búsqueda web)
 [memory]
 relations_mb = 300       # tope de la memoria de archivos (300–1024)
 [sessions]               # memoria de sesiones, solo en el archivo del usuario (lo escribe el Manager)
@@ -164,7 +162,9 @@ language = "es"          # idioma de `unicorn stats` (lo escribe el Manager; por
 
 **Estadísticas locales:** `unicorn stats` muestra todos los proyectos (con una ruta, solo ese): consultas, búsquedas e intentos por búsqueda, tiempo promedio y p95, archivos y fragmentos por consulta, tokens entregados, tokens evitados (estimado: el archivo top de cada búsqueda no leído entero), caché e indexación. `unicorn admin stats --reset` las borra (con `--all`, las de todos). Se guardan solo números en `~/.unicorn/stats.json`, nunca consultas ni código, y nada sale de tu equipo. `UNICORN_STATS=0` las desactiva.
 
-Las claves viven en el almacén seguro del sistema (Administrador de credenciales, Keychain, Secret Service) con el id de cada proveedor (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); una variable de entorno con el mismo nombre tiene prioridad, y `[web.keys] gemini = "MI_ID"` cambia el id.
+Las claves viven en el almacén seguro del sistema (Administrador de credenciales, Keychain, Secret Service) con el id de cada proveedor (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); una variable de entorno con el mismo nombre tiene prioridad.
+
+Cada API inteligente usa por defecto su modelo más liviano y reciente (OpenAI `gpt-6-luna`, Gemini `gemini-3.5-flash-lite`, Perplexity effort `fast`, Grok `grok-4.7`). En el Manager, la ventana de cada proveedor deja elegir el recomendado, una alternativa o un modelo y una URL base personalizados (también para Brave Search y Perplexity Search). Lo elegido va a `~/.unicorn/apis.toml`, que también se puede editar a mano; una entrada que Unicorn no reconoce apaga solo esa API y el Manager ofrece **Restablecer**.
 
 **Hook a mano** (sin el Manager), Claude Code en `~/.claude/settings.json`:
 
@@ -186,17 +186,17 @@ Las claves viven en el almacén seguro del sistema (Administrador de credenciale
 | Rust (stable, edition 2024) | 1.85+ | `unicorn` |
 | Go | 1.26+ | `unicorn-manager` |
 | Node.js | 24+ | Frontend del Manager (Svelte) |
-| PowerShell | 7.3+ | `unicorn_build.ps1` (Windows; Linux y macOS usan `unicorn_build.sh`) |
+| PowerShell | 5.1+ (el que trae Windows) | `unicorn_build.ps1` (Windows; Linux y macOS usan `unicorn_build.sh`) |
 
 ```
 ./unicorn_build.ps1                 # Windows: unicorn + Unicorn Manager en out/
 ./unicorn_build.sh                  # Linux y macOS: lo mismo
 ./unicorn_build.ps1 --test          # primero las verificaciones (Rust, frontend, Go); compila solo si pasan
 ./unicorn_build.ps1 --core --test   # verificaciones de Rust y solo el binario unicorn
-./unicorn_build.ps1 --help          # todas las opciones: --core --test --clean --bench --package --version
+./unicorn_build.ps1 --help          # todas las opciones: --core --test --clean --purge --bench --package --version
 ```
 
-Todo queda en `out/` (no se versiona): `unicorn[.exe]` y `unicorn-manager[.exe]`, que embebe unicorn y la skill (Wails 3; en Linux necesita `libgtk-4-dev` y `libwebkitgtk-6.0-dev`). Rust puro: sin compilador C/C++ ni CMake. Con `--package` crea además `unicorn-<versión>-<os>-<arch>.zip|tar.gz` y su `.sha256`.
+Todo queda en `out/` (no se versiona): `unicorn[.exe]` y `unicorn-manager[.exe]`, que embebe unicorn y la skill (Wails 3; en Linux necesita `libgtk-4-dev` y `libwebkitgtk-6.0-dev`). Rust puro: sin compilador C/C++ ni CMake. Si Windows dice que la ejecución de scripts está deshabilitada: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` una vez, o `powershell -ExecutionPolicy Bypass -File .\unicorn_build.ps1`. Con `--package` crea además `unicorn-<versión>-<os>-<arch>.zip|tar.gz` y su `.sha256`.
 
 ## Versiones y publicación
 

@@ -1,0 +1,17 @@
+using System;
+
+namespace Paint.Scoped;
+
+static int Counter = 0;
+
+public class Tool
+{
+    public void Use() { }
+}
+
+[TestClass]
+public class ToolTests
+{
+    [TestMethod]
+    public void Uses() { }
+}

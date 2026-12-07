@@ -1,0 +1,7 @@
+5-16 @6 class Canvas | class Canvas | parent
+9-11 @9 constructor Canvas.this | this(double zoom) |
+13-15 @13 method Canvas.setZoom | void setZoom(double v) |
+18-20 @18 struct Point | struct Point |
+22-24 @22 function add | int add(int a, int b) |
+26-28 @26 function unittest | unittest | test
+header 1-3

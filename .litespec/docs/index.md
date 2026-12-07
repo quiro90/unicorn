@@ -28,6 +28,7 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 ## Pendientes abiertos
 
 - **Documentos y comprimidos:** probarlos con archivos reales y el hook reinstalado, medir en release el recorrido rápido que junta documentos y comprimidos para las herramientas reales ([cli.md](cli.md#documentos-y-comprimidos-content)), y confirmar los tests en Ubuntu y macOS con la CI de la próxima release.
+- **Estructura de código en todos los lenguajes:** medir con las pruebas automatizadas con agentes cómo rinde en proyectos reales fuera de Rust, Dart y C# (68 con gramática, 24 por heurística), el tamaño del binario en release y las búsquedas con `bench/`; ajustar consultas y heurística según lo que salga ([busqueda.md](busqueda.md), [spec](../archived/2612061715-unicorn-lenguajes/spec.md)).
 - **Memoria de sesiones:** primera versión cerrada; mejoras posibles y lo que falta verificar (semana de uso real) en [memoria.md](memoria.md#mejoras-posibles).
 - **Tests que escriben en `~/.unicorn/tmp`:** una corrida de `cargo test` dejó `tmp/strikes.json` en la carpeta real (rutas `unicorn-run-*` de los fixtures de `run/`). Los tests no tienen que tocar el estado real.
 - **Medición semántica:** `admin eval` con Blink y la prueba con opencode y un modelo chico; formato en [bench/dev/BENCHMARKS.md](../../bench/dev/BENCHMARKS.md).

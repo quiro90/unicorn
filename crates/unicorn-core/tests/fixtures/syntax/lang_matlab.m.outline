@@ -1,0 +1,2 @@
+1-4 @1 function add | function y = add(a, b) |
+6-8 @6 function square | function r = square(x) |

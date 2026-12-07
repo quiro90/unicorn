@@ -1,7 +1,6 @@
 package main
 
 import (
-	_ "embed"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,10 +11,9 @@ import (
 // shortcutTitle es el nombre visible del acceso directo en el menú del sistema.
 const shortcutTitle = "Unicorn Manager"
 
-// appIcon es el logo de unicorn; el .desktop de Linux lo necesita como archivo.
-//
-//go:embed build/appicon.png
-var appIcon []byte
+// logoFileName es el logo dentro del payload; el script de compilación lo copia de
+// assets/unicorn.logo.png. El .desktop de Linux lo necesita como archivo.
+const logoFileName = "unicorn.png"
 
 // shortcutFile es el acceso directo en la carpeta del menú del sistema (env.shortcutDir).
 func shortcutFile(env environment) string { return filepath.Join(env.shortcutDir, shortcutFileName()) }
@@ -32,7 +30,7 @@ func createShortcut(env environment, manager string, ui UI) error {
 	if err := os.MkdirAll(env.shortcutDir, 0o755); err != nil {
 		return err
 	}
-	if err := writeShortcut(file, manager, env.home); err != nil {
+	if err := writeShortcut(file, manager, env); err != nil {
 		return fmt.Errorf(ui.Lang().text("no se pudo crear el acceso directo %s: %w", "could not create the shortcut %s: %w"), file, err)
 	}
 	ui.Info(fmt.Sprintf(ui.Lang().text("Acceso directo creado en %s", "Shortcut created at %s"), file))

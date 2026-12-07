@@ -1,0 +1,35 @@
+require 'json'
+require_relative 'widget'
+
+MAX = 8
+
+module Paint
+  # Un lienzo.
+  class Canvas < Widget
+    attr_reader :zoom
+
+    def initialize(zoom)
+      @zoom = zoom
+    end
+
+    def set_zoom(v)
+      @zoom = v
+    end
+
+    def self.empty
+      new(1)
+    end
+  end
+
+  def self.reset; end
+end
+
+def add(a, b)
+  a + b
+end
+
+class CanvasTest < Minitest::Test
+  def test_zoom
+    assert true
+  end
+end

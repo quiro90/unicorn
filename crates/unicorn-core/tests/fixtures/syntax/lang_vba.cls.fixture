@@ -1,0 +1,16 @@
+Option Explicit
+
+Private mZoom As Double
+
+' Cambia el zoom.
+Public Sub SetZoom(ByVal v As Double)
+    mZoom = v
+End Sub
+
+Public Function Scale() As Double
+    Scale = mZoom * 2
+End Function
+
+Public Property Get Zoom() As Double
+    Zoom = mZoom
+End Property

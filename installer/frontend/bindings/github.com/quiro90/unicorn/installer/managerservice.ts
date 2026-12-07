@@ -135,6 +135,14 @@ export function ResetAdvanced(keys: string[] | null): $CancellablePromise<void> 
 }
 
 /**
+ * ResetApis vuelve a lo recomendado: sin nombres borra apis.toml entero (el caso de un
+ * archivo ilegible); con nombres, solo esas secciones.
+ */
+export function ResetApis(names: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(4282576748, names);
+}
+
+/**
  * SessionsCancel termina la corrida en curso: lo guardado por bloque queda completo.
  */
 export function SessionsCancel(): $CancellablePromise<void> {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,6 +63,7 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 		payload: fstest.MapFS{
 			binaryName():  {Data: []byte("binario falso")},
 			skillFileName: {Data: []byte(testSkill)},
+			logoFileName:  {Data: []byte("logo falso")},
 		},
 		path:        paths,
 		getenv:      func(string) string { return "" },
@@ -69,6 +71,8 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 		stopEngine:  func(string) {},
 		shortcutDir: t.TempDir(),
 		version:     func(string) string { return "unicorn 0.0.0-test" },
+		// sin binario real: `unicorn apis` no responde y la ventana ofrece solo la clave
+		memory: memoryRunner{run: func(string, ...string) ([]byte, error) { return nil, errors.New("sin binario") }},
 		// sin comandos del sistema: una tarea programada nunca se crea de verdad
 		schedule: scheduler{goos: "linux", system: func(string, ...string) error { return nil }},
 	}, paths

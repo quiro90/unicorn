@@ -1,0 +1,13 @@
+9-23 @10 class Canvas | class Canvas extends Widget implements Drawable | parent
+14-17 @14 method Canvas.__construct | public function __construct(float $zoom) |
+19-22 @19 method Canvas.setZoom | public function setZoom(float $v): void |
+25-28 @25 interface Drawable | interface Drawable | parent
+27-27 @27 method Drawable.draw | public function draw(): void; |
+30-33 @30 trait Undo | trait Undo | parent
+32-32 @32 method Undo.undo | public function undo(): void |
+35-40 @35 enum Tool | enum Tool: string | parent
+39-39 @39 method Tool.paints | public function paints(): bool |
+42-45 @42 function add | function add(int $a, int $b): int |
+47-53 @47 class CanvasTest | class CanvasTest extends TestCase | parent
+49-52 @49 method CanvasTest.testZoom | public function testZoom(): void | test
+header 3-7

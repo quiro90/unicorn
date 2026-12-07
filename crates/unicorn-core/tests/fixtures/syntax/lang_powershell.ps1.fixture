@@ -1,0 +1,27 @@
+param([string]$Target = "all")
+
+Import-Module ./Build.psm1
+
+# Compila el proyecto.
+function Invoke-Build {
+    param([string]$Name)
+    Write-Host $Name
+}
+
+function Get-Version([string]$Path) {
+    return "1.0"
+}
+
+class Canvas {
+    [double]$Zoom = 1
+
+    [void] SetZoom([double]$v) {
+        $this.Zoom = $v
+    }
+}
+
+Describe "Canvas" {
+    It "zooms" {
+        1 | Should -Be 1
+    }
+}

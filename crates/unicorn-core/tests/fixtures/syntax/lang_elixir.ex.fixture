@@ -1,0 +1,24 @@
+defmodule Paint.Canvas do
+  @moduledoc "Un lienzo."
+  alias Paint.Layer
+  import Enum
+
+  @doc "Suma dos enteros."
+  def add(a, b), do: a + b
+
+  def set_zoom(canvas, v) do
+    %{canvas | zoom: v}
+  end
+
+  defp helper(x), do: x
+
+  defmacro twice(x), do: quote(do: unquote(x) * 2)
+end
+
+defmodule Paint.CanvasTest do
+  use ExUnit.Case
+
+  test "adds" do
+    assert Paint.Canvas.add(1, 2) == 3
+  end
+end

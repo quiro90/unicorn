@@ -1,4 +1,5 @@
 mod admin;
+mod apis;
 mod hook;
 mod memory;
 mod recall;
@@ -43,6 +44,9 @@ enum Command {
     /// Lo ajustable de `unicorn.toml` con sus rangos, y validación (lo usa el Manager).
     #[command(hide = true)]
     Settings(settings::SettingsArgs),
+    /// Modelo y URL de cada API en `apis.toml`, y validación (lo usa el Manager).
+    #[command(hide = true)]
+    Apis(apis::ApisArgs),
     /// Daemon de embeddings (lo lanza unicorn solo; `--stop` lo cierra).
     #[command(hide = true)]
     Engine {
@@ -51,7 +55,7 @@ enum Command {
     },
 }
 
-/// `stats`, `admin`, `recall`, `memory`, `settings` y `engine` (y la ayuda o la versión) los maneja clap; el
+/// `stats`, `admin`, `recall`, `memory`, `settings`, `apis` y `engine` (y la ayuda o la versión) los maneja clap; el
 /// resto es un comando conocido.
 fn is_own(first: Option<&str>) -> bool {
     matches!(
@@ -63,6 +67,7 @@ fn is_own(first: Option<&str>) -> bool {
                 | "engine"
                 | "memory"
                 | "settings"
+                | "apis"
                 | "help"
                 | "-h"
                 | "--help"
@@ -80,6 +85,7 @@ fn run_own() -> Result<()> {
         Command::Recall(r) => print!("{}", recall::run(r)?),
         Command::Memory(m) => print!("{}", memory::run(m)?),
         Command::Settings(a) => print!("{}", settings::run(a)?),
+        Command::Apis(a) => print!("{}", apis::run(a)?),
         Command::Engine { stop: true } => {
             unicorn_core::neural::stop_daemon();
         }

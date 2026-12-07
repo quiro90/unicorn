@@ -9,6 +9,8 @@ bench/work/
 .codex/
 installer/payload/*
 !installer/payload/README.md
+# recursos de Windows: los generan los scripts desde assets/unicorn.logo.png
+installer/rsrc_windows_*.syso
 # binarios y temporales del instalador y de pruebas
 *.exe
 *.part

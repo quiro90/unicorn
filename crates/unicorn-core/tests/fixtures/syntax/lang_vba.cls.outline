@@ -1,0 +1,4 @@
+5-8 @6 function SetZoom | Public Sub SetZoom(ByVal v As Double) |
+10-12 @10 function Scale | Public Function Scale() As Double |
+14-16 @14 property Zoom | Public Property Get Zoom() As Double |
+header 1-1

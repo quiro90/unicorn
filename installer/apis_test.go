@@ -1,0 +1,161 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+)
+
+// Un estado como el de `unicorn apis`.
+const apisJSON = `{"file_error":"","apis":[
+ {"name":"openai","stage":"answer","recommended":"gpt-6-luna","alternative":"gpt-6.1-terra","model":"","url":"","problem":""},
+ {"name":"grok","stage":"answer","recommended":"grok-4.7","alternative":"","model":"","url":"","problem":"unknown field modle"}
+],"unknown":[]}`
+
+// apisService responde el estado y valida como Rust: rechaza un modelo vacío.
+func apisService(t *testing.T) (*ManagerService, string, *[]string) {
+	return apisServiceWith(t, apisJSON)
+}
+
+func apisServiceWith(t *testing.T, report string) (*ManagerService, string, *[]string) {
+	t.Helper()
+	env, _ := testEnvironment(t)
+	var checked []string
+	env.memory = memoryRunner{run: func(_ string, args ...string) ([]byte, error) {
+		if len(args) == 1 && args[0] == "apis" {
+			return []byte(report), nil
+		}
+		if len(args) == 3 && args[0] == "apis" && args[1] == "--check" {
+			data, err := os.ReadFile(args[2])
+			if err != nil {
+				return nil, err
+			}
+			checked = append(checked, string(data))
+			if strings.Contains(string(data), "model = ''") {
+				return nil, errors.New("error: apis.toml [openai]: invalid model\n")
+			}
+			return nil, nil
+		}
+		return nil, errors.New("unexpected " + strings.Join(args, " "))
+	}}
+	return newManagerService(env, func(string, any) {}), apisPath(env.home), &checked
+}
+
+func applyProviders(t *testing.T, s *ManagerService, providers ...ProviderRequest) error {
+	t.Helper()
+	return s.Apply(ApplyRequest{Language: "es", Providers: providers})
+}
+
+func TestStateCarriesTheModelsAndProblems(t *testing.T) {
+	s, _, _ := apisService(t)
+	state := s.State()
+	for _, p := range state.Providers {
+		switch p.Name {
+		case "openai":
+			if p.Recommended != "gpt-6-luna" || p.Alternative != "gpt-6.1-terra" || p.Problem != "" {
+				t.Fatalf("%+v", p)
+			}
+		case "grok":
+			if p.Problem == "" {
+				t.Fatalf("falta el problema: %+v", p)
+			}
+		}
+	}
+}
+
+func TestApplyWritesOnlyWhatIsNotRecommended(t *testing.T) {
+	s, path, checked := apisService(t)
+	err := applyProviders(t, s,
+		ProviderRequest{Name: "openai", Key: "o-1", Model: "gpt-6.1-terra"},
+		ProviderRequest{Name: "grok", Key: "g-1", Model: " grok-5-mini ", URL: "https://proxy.dev"},
+		ProviderRequest{Name: "gemini", Key: "k-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := readText(t, path)
+	for _, want := range []string{"[openai]", "model = 'gpt-6.1-terra'", "[grok]", "model = 'grok-5-mini'", "url = 'https://proxy.dev'"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("falta %q en\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "gemini") {
+		t.Fatalf("lo recomendado no se escribe:\n%s", text)
+	}
+	if len(*checked) != 1 || (*checked)[0] != text || fileExists(path+".check") {
+		t.Fatalf("lo validado no es lo escrito: %v", *checked)
+	}
+
+	// volver a lo recomendado y quitar el otro: el archivo queda sin secciones y se borra
+	if err := applyProviders(t, s, ProviderRequest{Name: "openai"}); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(path) {
+		t.Fatalf("quedó %s:\n%s", path, readText(t, path))
+	}
+}
+
+func TestApplyKeepsUnknownSectionsAndRefusesWhatRustRejects(t *testing.T) {
+	s, path, _ := apisService(t)
+	writeText(t, path, "[claude]\nmodel = 'x'\n[grok]\nmodle = 'y'\n")
+	if err := applyProviders(t, s, ProviderRequest{Name: "openai", Key: "o-1", URL: "https://proxy.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	text := readText(t, path)
+	// la sección ajena se conserva; la de grok (quitado) se va
+	if !strings.Contains(text, "[claude]") || strings.Contains(text, "grok") || !strings.Contains(text, "[openai]") {
+		t.Fatalf("%s", text)
+	}
+
+	before := readText(t, path)
+	err := saveApis(s.env, map[string]any{"openai": map[string]any{"model": ""}})
+	if err == nil || !strings.Contains(err.Error(), "invalid model") {
+		t.Fatalf("error esperado de Rust, vino %v", err)
+	}
+	if readText(t, path) != before {
+		t.Fatal("un archivo rechazado no debe escribirse")
+	}
+}
+
+func TestAnUnreadableFileIsLeftAloneAndResetRemovesIt(t *testing.T) {
+	s, path, _ := apisService(t)
+	writeText(t, path, "[openai\nmodel = ")
+	if err := applyProviders(t, s, ProviderRequest{Name: "openai", Key: "o-1", Model: "gpt-6.1-terra"}); err != nil {
+		t.Fatal(err) // avisa y sigue con la instalación
+	}
+	if readText(t, path) != "[openai\nmodel = " {
+		t.Fatal("no debe pisar un archivo ilegible")
+	}
+	if err := s.ResetApis(nil); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(path) {
+		t.Fatal("restablecer todo borra el archivo")
+	}
+}
+
+func TestResetOneApiRemovesOnlyItsSection(t *testing.T) {
+	s, path, _ := apisService(t)
+	writeText(t, path, "[openai]\nmodel = 'gpt-6.1-terra'\n[grok]\nmodel = 'grok-5-mini'\n")
+	if err := s.ResetApis([]string{"openai"}); err != nil {
+		t.Fatal(err)
+	}
+	text := readText(t, path)
+	if strings.Contains(text, "openai") || !strings.Contains(text, "grok-5-mini") {
+		t.Fatalf("%s", text)
+	}
+}
+
+func TestReapplyKeepsTheChosenModels(t *testing.T) {
+	saved := strings.Replace(apisJSON, `"alternative":"gpt-6.1-terra","model":""`, `"alternative":"gpt-6.1-terra","model":"gpt-6.1-terra"`, 1)
+	s, path, _ := apisServiceWith(t, saved)
+	if err := storeKey("UNICORN_KEY_OPENAI", "o-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reapply(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(readText(t, path), "model = 'gpt-6.1-terra'") {
+		t.Fatalf("Reapply perdió el modelo elegido")
+	}
+}

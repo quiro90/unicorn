@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package paint;
+
+import "google/protobuf/empty.proto";
+
+// Un lienzo.
+message Canvas {
+  double zoom = 1;
+  message Layer {
+    float opacity = 1;
+  }
+}
+
+enum Tool {
+  BRUSH = 0;
+}
+
+service Painter {
+  rpc Draw(Canvas) returns (google.protobuf.Empty);
+}

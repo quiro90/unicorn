@@ -1,0 +1,20 @@
+7-29 @9 class Canvas | public class Canvas | parent
+13-16 @13 constructor Canvas.Canvas | public Canvas(double zoom) |
+18-18 @18 property Canvas.Zoom | public double Zoom |
+20-23 @20 method Canvas.SetZoom | public void SetZoom(double v) |
+25-28 @25 class Canvas.Inner | public class Inner | parent
+27-27 @27 method Canvas.Inner.Value | public int Value() => 1; |
+31-35 @31 struct Point | public struct Point | parent
+34-34 @34 method Point.Norm | public double Norm() => Math.Abs(X); |
+37-40 @37 interface IShape | public interface IShape | parent
+39-39 @39 method IShape.Area | double Area(); |
+42-45 @42 record Brush | public record Brush(string Name) | parent
+44-44 @44 method Brush.Label | public string Label() => Name; |
+47-47 @47 record Size | public record struct Size(int W, int H); |
+49-53 @49 enum Tool | public enum Tool |
+55-55 @55 delegate Changed | public delegate void Changed(object sender); |
+60-75 @60 class CanvasTests | public class CanvasTests | parent
+62-65 @63 method CanvasTests.ZoomStartsAtOne | public void ZoomStartsAtOne() | test
+67-70 @68 method CanvasTests.Other | public void Other() | test
+72-74 @72 method CanvasTests.Helper | private void Helper() |
+header 1-3

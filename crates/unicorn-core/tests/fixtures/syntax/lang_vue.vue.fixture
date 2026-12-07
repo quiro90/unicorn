@@ -1,0 +1,22 @@
+<template>
+  <div>{{ title }}</div>
+</template>
+
+<script>
+export default {
+  name: 'Canvas',
+  methods: {
+    setZoom(v) {
+      this.zoom = v;
+    },
+  },
+};
+
+function helper(x) {
+  return x;
+}
+</script>
+
+<style scoped>
+div { color: red; }
+</style>

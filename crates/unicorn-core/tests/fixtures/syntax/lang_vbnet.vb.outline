@@ -1,0 +1,15 @@
+4-42 @4 namespace Paint | Namespace Paint | parent
+5-22 @6 class Paint.Canvas | Public Class Canvas | parent
+9-11 @9 constructor Paint.Canvas.New | Public Sub New(zoom As Double) |
+13-13 @13 property Paint.Canvas.Zoom | Public Property Zoom As Double |
+15-17 @15 method Paint.Canvas.SetZoom | Public Sub SetZoom(v As Double) |
+19-21 @19 method Paint.Canvas.Scale | Public Function Scale() As Double |
+24-28 @24 module Paint.Helpers | Public Module Helpers | parent
+25-27 @25 method Paint.Helpers.Add | Public Function Add(a As Integer, b As Integer) As Integer |
+30-32 @30 interface Paint.IShape | Public Interface IShape | parent
+31-31 @31 method Paint.IShape.Area | Function Area() As Double |
+34-37 @34 enum Paint.Tool | Public Enum Tool |
+39-41 @39 struct Paint.Point | Public Structure Point |
+44-49 @45 class CanvasTests | Public Class CanvasTests | test parent
+46-48 @47 method CanvasTests.ZoomStartsAtOne | Public Sub ZoomStartsAtOne() | test
+header 1-2

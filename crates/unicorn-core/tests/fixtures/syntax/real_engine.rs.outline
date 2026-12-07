@@ -1,0 +1,60 @@
+41-61 @43 enum Request | enum Request |
+63-71 @64 struct Reply | struct Reply |
+73-80 @75 struct Status | pub struct Status |
+82-89 @84 struct Endpoint | pub struct Endpoint |
+91-163 @91 impl Endpoint | impl Endpoint | parent
+92-106 @92 method Endpoint::of | pub fn of(home: &Path) -> Self |
+108-119 @108 method Endpoint::name | fn name(&self) -> io::Result<Name<'_>> |
+121-127 @121 method Endpoint::connect | fn connect(&self) -> io::Result<LocalSocketStream> |
+129-162 @130 method Endpoint::listen | fn listen(&self) -> Result<Option<LocalSocketListener>> |
+165-168 @166 fn is_pipe_busy | fn is_pipe_busy(e: &io::Error) -> bool |
+170-179 @172 fn build_id | pub fn build_id() -> String |
+184-229 @187 fn serve | pub fn serve( |
+233-241 @233 struct Server | struct Server |
+243-337 @243 impl Server | impl Server | parent
+244-246 @244 method Server::touch | fn touch(&self) |
+248-250 @248 method Server::idle_for | fn idle_for(&self) -> Duration |
+252-275 @252 method Server::handle | fn handle(&self, mut stream: LocalSocketStream) -> Result<()> |
+277-307 @277 method Server::answer | fn answer(&self, request: Request) -> Result<(Reply, Vec<Vec<f32>>)> |
+309-317 @309 method Server::engine | fn engine(&self, model: Model) -> Result<SharedEngine> |
+319-336 @319 method Server::status_reply | fn status_reply(&self) -> Reply |
+342-350 @344 struct Remote | pub struct Remote |
+352-400 @352 impl Remote | impl Remote | parent
+353-390 @355 method Remote::connect | pub fn connect( |
+392-399 @392 method Remote::vectors | fn vectors(&self, request: &Request) -> Result<Vec<Vec<f32>>> |
+402-427 @402 impl Remote | impl EmbedEngine for Remote | parent
+403-405 @403 method Remote::model_id | fn model_id(&self) -> Vec<u8> |
+406-408 @406 method Remote::dim | fn dim(&self) -> usize |
+409-418 @409 method Remote::embed_query | fn embed_query(&self, query: &str) -> Result<Vec<f32>> |
+419-426 @419 method Remote::embed_documents | fn embed_documents(&self, texts: &[String], _: Instant) -> Result<Vec<Vec<f32>>> |
+429-441 @432 fn call | fn call(endpoint: &Endpoint, request: &Request) -> Result<(Reply, Vec<Vec<f32>>)> |
+443-463 @443 fn exchange | fn exchange(endpoint: &Endpoint, body: &[u8]) -> Result<(Reply, Vec<Vec<f32>>)> |
+465-468 @466 fn status | pub fn status(endpoint: &Endpoint) -> Option<Status> |
+470-473 @471 fn stop | pub fn stop(endpoint: &Endpoint) -> bool |
+475-512 @476 fn spawn_daemon | pub fn spawn_daemon() -> Result<()> |
+514-517 @517 struct PrivateStdHandles | struct PrivateStdHandles(Vec<(windows_sys::Win32::Foundation::HANDLE, u32)>); |
+519-548 @520 impl PrivateStdHandles | impl PrivateStdHandles | parent
+521-547 @521 method PrivateStdHandles::new | fn new() -> Self |
+550-561 @551 impl PrivateStdHandles | impl Drop for PrivateStdHandles | parent
+552-560 @552 method PrivateStdHandles::drop | fn drop(&mut self) |
+563-571 @563 fn read_frame | fn read_frame(stream: &mut impl Read) -> Result<Vec<u8>> |
+573-578 @573 fn write_frame | fn write_frame(stream: &mut impl Write, body: &[u8]) -> Result<()> |
+580-742 @581 mod tests | mod tests | test parent
+585-601 @586 fn tests::models_travel_as_snake_case_names | fn models_travel_as_snake_case_names() | test
+603-606 @604 struct tests::Fake | struct Fake | test
+608-624 @608 impl tests::Fake | impl EmbedEngine for Fake | test parent
+609-611 @609 method tests::Fake::model_id | fn model_id(&self) -> Vec<u8> | test
+612-614 @612 method tests::Fake::dim | fn dim(&self) -> usize | test
+615-617 @615 method tests::Fake::embed_query | fn embed_query(&self, q: &str) -> Result<Vec<f32>> | test
+618-623 @618 method tests::Fake::embed_documents | fn embed_documents(&self, texts: &[String], _: Instant) -> Result<Vec<Vec<f32>>> | test
+626-633 @627 fn tests::home | fn home() -> PathBuf | test
+635-650 @636 fn tests::start | fn start( | test
+652-658 @652 fn tests::wait_up | fn wait_up(endpoint: &Endpoint) | test
+660-662 @660 fn tests::no_spawn | fn no_spawn() -> Result<()> | test
+664-686 @665 fn tests::vectors_from_the_daemon_match_the_engine_and_load_once | fn vectors_from_the_daemon_match_the_engine_and_load_once() | test
+688-700 @689 fn tests::a_second_daemon_exits_and_the_first_keeps_serving | fn a_second_daemon_exits_and_the_first_keeps_serving() | test
+702-719 @703 fn tests::it_closes_after_the_idle_time_and_each_request_renews_it | fn it_closes_after_the_idle_time_and_each_request_renews_it() | test
+721-730 @722 fn tests::another_build_closes_the_daemon_and_the_client_gets_an_error | fn another_build_closes_the_daemon_and_the_client_gets_an_error() | test
+732-741 @733 fn tests::without_a_daemon_the_client_fails_fast | fn without_a_daemon_the_client_fails_fast() | test
+header 1-39
+header 231-231

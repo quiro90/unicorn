@@ -1,0 +1,17 @@
+Attribute VB_Name = "Helpers"
+Option Explicit
+
+Private Const MAX_LAYERS As Integer = 8
+
+' Suma dos enteros.
+Public Function Add(ByVal a As Integer, ByVal b As Integer) As Integer
+    Add = a + b
+End Function
+
+Public Sub Reset()
+    Debug.Print "reset"
+End Sub
+
+Private Property Get Zoom() As Double
+    Zoom = 1
+End Property

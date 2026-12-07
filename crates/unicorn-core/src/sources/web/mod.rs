@@ -21,6 +21,7 @@ use anyhow::{Result, bail};
 
 pub use reader::{WebReader, html_document};
 
+use super::apis::Apis;
 use super::keys::Auth;
 
 use super::net::NetError;
@@ -47,6 +48,11 @@ pub const PAID: &str = "search-api";
 /// Nombres de las fuentes preseteadas.
 pub fn presets() -> impl Iterator<Item = &'static str> {
     SPECS.iter().map(|s| s.name)
+}
+
+/// Nombres de las fuentes que piden key (las que admiten URL propia en `apis.toml`).
+pub fn keyed() -> impl Iterator<Item = &'static str> {
+    SPECS.iter().filter(|s| s.auth.is_some()).map(|s| s.name)
 }
 
 /// Datos de una consulta que necesitan los adaptadores.
@@ -297,21 +303,27 @@ impl Source for WebSource {
 }
 
 /// Registra las fuentes web salvo las que la salud del `store` dejó desactivadas. Una fuente
-/// que pide key solo se registra si `keys` (o el entorno) la tiene: sin ella ni aparece.
+/// que pide key solo se registra si `keys` (o el entorno) la tiene y `apis` no la apagó: si
+/// no, ni aparece. La URL elegida en `apis` reemplaza a la oficial.
 pub fn register(
     registry: &mut Registry,
+    client: &Client,
     store: Arc<Store>,
     config: &WebConfig,
     keys: &dyn KeyStore,
+    apis: &Apis,
 ) -> Result<()> {
-    let client = Client::new(Arc::clone(&store));
     let mut paid = vec![];
     for name in SPECS.iter().map(|s| s.name) {
-        let mut source = WebSource::preset(name, &client, Arc::clone(&store), config)?;
+        let mut source = WebSource::preset(name, client, Arc::clone(&store), config)?;
         if let Some(auth) = &source.spec.auth {
-            match auth.key(name, config, keys) {
+            let key = apis.enabled(name).then(|| auth.key(keys)).flatten();
+            match key {
                 Some(key) => source = source.with_key(&key),
                 None => continue,
+            }
+            if let Some(url) = apis.entry(name).and_then(|e| e.url.as_deref()) {
+                source = source.with_base(url);
             }
         }
         let health = store.health(name, &source.hash())?;

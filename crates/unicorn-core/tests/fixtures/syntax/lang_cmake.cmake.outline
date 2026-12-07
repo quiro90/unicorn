@@ -1,0 +1,3 @@
+4-7 @5 function add_paint_test | function(add_paint_test name) |
+9-11 @9 macro paint_option | macro(paint_option name) |
+header 1-2

@@ -1,0 +1,8 @@
+3-4 @4 type canvas | type canvas = |
+6-6 @6 function add | let add a b = a + b |
+8-8 @8 function fact | let rec fact n = if n <= 1 then 1 else n * fact (n - 1) |
+10-12 @10 module Helpers | module Helpers = struct | parent
+11-11 @11 function Helpers.square | let square x = x * x |
+14-16 @14 class point | class point x = object | parent
+15-15 @15 method point.get_x | method get_x = x |
+header 1-1

@@ -1,0 +1,5 @@
+5-8 @6 function M.add | function M.add(a, b) |
+10-12 @10 method M.scale | function M:scale(k) |
+14-16 @14 function helper | local function helper(x) |
+18-21 @18 function global_fn | function global_fn() |
+header 1-3

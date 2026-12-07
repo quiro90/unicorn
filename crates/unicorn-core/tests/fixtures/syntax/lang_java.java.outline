@@ -1,0 +1,14 @@
+6-23 @8 class Canvas | public class Canvas extends Widget implements Drawable | parent
+11-13 @11 constructor Canvas.Canvas | public Canvas(double zoom) |
+15-18 @16 method Canvas.setZoom | public void setZoom(double v) |
+20-22 @20 class Canvas.Inner | static class Inner | parent
+21-21 @21 method Canvas.Inner.value | int value() |
+25-27 @25 interface Drawable | interface Drawable | parent
+26-26 @26 method Drawable.draw | void draw(); |
+29-33 @29 enum Tool | enum Tool | parent
+32-32 @32 method Tool.paints | boolean paints() |
+35-37 @35 record Point | record Point(double x, double y) | parent
+36-36 @36 method Point.norm | double norm() |
+39-44 @39 class CanvasTest | class CanvasTest | parent
+40-43 @41 method CanvasTest.zoomStartsAtOne | void zoomStartsAtOne() | test
+header 1-4

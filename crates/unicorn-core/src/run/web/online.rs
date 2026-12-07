@@ -9,9 +9,10 @@ use crate::model::{Query, normalize_url};
 use crate::neural::NeuralOptions;
 use crate::run::exec;
 use crate::run::strikes::{self, Status};
+use crate::sources::apis::Apis;
 use crate::sources::web::json::json_fields;
 use crate::sources::{
-    Document, LocalSource, NetError, Registry, Store, WebReader, answers, default_store,
+    Client, Document, LocalSource, NetError, Registry, Store, WebReader, answers, default_store,
     register_web,
 };
 use crate::tokenize::{fold, fold_tokens};
@@ -366,14 +367,16 @@ struct Gathered {
 /// Motor web propio: busca en los motores registrados (gratuitos en paralelo; los de pago, de
 /// a uno), une por URL, ordena por relevancia con Blink y léxico, descarta lo ajeno y lee las
 /// `reads` mejores páginas en paralelo.
-fn gather(q: &str, reads: usize, config: &Config) -> Result<Gathered> {
+fn gather(q: &str, reads: usize, config: &Config, apis: &Apis) -> Result<Gathered> {
     let store = store();
     let mut registry = Registry::new();
     register_web(
         &mut registry,
+        &Client::new(Arc::clone(&store)),
         Arc::clone(&store),
         &config.web,
         default_store().as_ref(),
+        apis,
     )?;
     let mut query = Query::new(q);
     query.paths.clear();
@@ -580,16 +583,28 @@ fn by_relevance(q: &str, hits: Vec<Hit>, sims: Option<Vec<Option<f32>>>) -> Vec<
     scored.into_iter().map(|(_, h)| h).collect()
 }
 
-/// `unicorn web "consulta"`: la cadena de API inteligentes (si hay alguna configurada) y el
-/// WSM, en paralelo. Con respuesta: la respuesta y sus citas, y el anexo del WSM en modo API
-/// (sin repetir las citas); sin respuesta, el WSM completo.
+/// `unicorn web "consulta"`: la respuesta (o el WSM) y, si `apis.toml` apagó algo, una línea
+/// que lo dice para que la IA no lo dé por roto.
 fn search(q: &str, cwd: &Path, config: &Config) -> Result<String> {
+    let apis = Apis::load();
+    let mut out = answer_or_wsm(q, cwd, config, &apis)?;
+    if let Some(notice) = apis.notice() {
+        out.push_str(&notice);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// La cadena de API inteligentes (si hay alguna configurada) y el WSM, en paralelo. Con
+/// respuesta: la respuesta y sus citas, y el anexo del WSM en modo API (sin repetir las citas);
+/// sin respuesta, el WSM completo.
+fn answer_or_wsm(q: &str, cwd: &Path, config: &Config, apis: &Apis) -> Result<String> {
     let limits = &config.web.limits;
-    let chain = answers::configured(store(), &config.web, default_store().as_ref());
+    let chain = answers::configured(&Client::new(store()), default_store().as_ref(), apis);
     let reads = limits.top.max(limits.answer_top) + SPARE_READS;
     let (answer, gathered) = std::thread::scope(|scope| {
         let asked = scope.spawn(|| answers::first_answer(&chain, q, limits.answer_tokens));
-        let gathered = gather(q, reads, config);
+        let gathered = gather(q, reads, config, apis);
         (asked.join().ok().flatten(), gathered)
     });
     let Some(answer) = answer else {

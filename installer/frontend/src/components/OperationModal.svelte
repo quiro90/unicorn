@@ -11,7 +11,7 @@
 </script>
 
 {#if op && !op.notice}
-  <Modal title={op.title} wide onclose={close}>
+  <Modal title={op.title} size="wide" closable={!op.running} onclose={close}>
     <OperationLog />
     {#snippet actions()}
       <button type="button" class="btn primary" disabled={op.running} onclick={close}>{op.running ? app.t('Trabajando…', 'Working…') : app.t('Cerrar', 'Close')}</button>

@@ -1,0 +1,7 @@
+5-16 @6 class Canvas | class Canvas | parent
+9-11 @9 constructor Canvas.Canvas | Canvas(double zoom) |
+13-15 @13 method Canvas.setZoom | void setZoom(double v) |
+18-20 @18 interface Drawable | interface Drawable | parent
+19-19 @19 method Drawable.draw | void draw() |
+22-24 @22 function add | def add(a, b) |
+header 1-4

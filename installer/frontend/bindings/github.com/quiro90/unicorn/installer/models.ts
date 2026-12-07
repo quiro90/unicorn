@@ -260,11 +260,13 @@ export interface ProjectStats {
 
 /**
  * ProviderRequest es un proveedor marcado en la ventana. Key vacía conserva la clave guardada o
- * reutiliza la de la otra etapa de la misma cuenta.
+ * reutiliza la de la otra etapa de la misma cuenta. Model y URL vacíos son lo recomendado.
  */
 export interface ProviderRequest {
     "name": string;
     "key": string;
+    "model": string;
+    "url": string;
 }
 
 export interface ProviderState {
@@ -275,11 +277,26 @@ export interface ProviderState {
      * "answer" o "search"
      */
     "stage": string;
-    "url": string;
+
+    /**
+     * dónde se crea la clave
+     */
+    "keyUrl": string;
     "helpEs": string;
     "helpEn": string;
     "account": string;
     "configured": boolean;
+
+    /**
+     * Recommended y Alternative son los modelos que ofrece unicorn (vacíos antes de instalar:
+     * la ventana pide solo la clave); Model y URL, lo guardado en apis.toml; Problem, por qué
+     * esa entrada no sirve (la API queda apagada).
+     */
+    "recommended": string;
+    "alternative": string;
+    "model": string;
+    "url": string;
+    "problem": string;
 }
 
 export interface SessionsLine {
@@ -423,6 +440,11 @@ export interface State {
     "claudeProfiles": ProfileState[] | null;
     "codexProfiles": ProfileState[] | null;
     "providers": ProviderState[] | null;
+
+    /**
+     * ApisError es por qué no se pudo leer apis.toml (vacío si se leyó o no existe).
+     */
+    "apisError": string;
     "freeEngines": string[] | null;
     "onPath": boolean;
     "shortcut": boolean;

@@ -1,0 +1,5 @@
+3-10 @4 struct Canvas | pub const Canvas = struct | parent
+7-9 @7 method Canvas.setZoom | pub fn setZoom(self: *Canvas, v: f64) void |
+12-14 @12 function add | pub fn add(a: i32, b: i32) i32 |
+16-18 @16 function add | test "add" | test
+header 1-1

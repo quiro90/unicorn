@@ -1,0 +1,4 @@
+5-8 @6 struct Canvas | Canvas :: struct |
+10-12 @10 function add | add :: proc(a, b: int) -> int |
+14-17 @14 enum Tool | Tool :: enum |
+header 1-3

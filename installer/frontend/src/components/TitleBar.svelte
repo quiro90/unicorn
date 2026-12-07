@@ -9,7 +9,8 @@
 <header class="topbar" ondblclick={app.toggleMaximise}>
   <div class="crumb">Unicorn<Icon name="chevron" />{label}</div>
   <div class="top-actions">
-    <span class="pill"><Icon name="shield" />{app.t('Solo local', 'Local only')} · {app.state?.managerVersion}</span>
+    <span class="pill"><Icon name="shield" />{app.t('Solo local', 'Local only')}</span>
+    {#if app.state?.managerVersion}<span class="pill" title={app.t('Versión de Unicorn Manager', 'Unicorn Manager version')}>{app.state.managerVersion}</span>{/if}
     <button type="button" class="windowbtn" onclick={() => app.toggleTheme()} aria-label={app.t('Cambiar tema', 'Toggle theme')} title={app.t('Cambiar tema', 'Toggle theme')}><Icon name={app.dark ? 'sun' : 'moon'} /></button>
     <span class="window-divider"></span>
     <button type="button" class="windowbtn" onclick={app.minimise} aria-label={app.t('Minimizar', 'Minimize')}><Icon name="minimize" /></button>

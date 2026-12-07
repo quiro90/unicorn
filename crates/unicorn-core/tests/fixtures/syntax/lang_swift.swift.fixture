@@ -1,0 +1,41 @@
+import Foundation
+
+/// Un lienzo.
+class Canvas: Widget {
+    var zoom: Double = 1
+
+    init(zoom: Double) {
+        self.zoom = zoom
+    }
+
+    func setZoom(_ v: Double) {
+        zoom = v
+    }
+}
+
+struct Point {
+    var x: Double
+    func norm() -> Double { abs(x) }
+}
+
+protocol Drawable {
+    func draw()
+}
+
+extension Canvas: Drawable {
+    func draw() {}
+}
+
+enum Tool {
+    case brush, eraser
+}
+
+func add(_ a: Int, _ b: Int) -> Int {
+    return a + b
+}
+
+final class CanvasTests: XCTestCase {
+    func testZoom() {
+        XCTAssertEqual(1, 1)
+    }
+}

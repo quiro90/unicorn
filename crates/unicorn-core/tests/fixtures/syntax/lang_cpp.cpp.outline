@@ -1,0 +1,16 @@
+4-37 @4 namespace paint | namespace paint | parent
+6-17 @7 class paint::Canvas | class Canvas : public Widget | parent
+9-9 @9 method paint::Canvas::Canvas | Canvas(int w); |
+10-10 @10 method paint::Canvas::~Canvas | ~Canvas(); |
+11-11 @11 method paint::Canvas::setZoom | void setZoom(double v) |
+12-12 @12 method paint::Canvas::zoom | double zoom() const; |
+13-14 @14 method paint::Canvas::get | T get(int i) const |
+19-22 @19 struct paint::Point | struct Point | parent
+21-21 @21 method paint::Point::norm | double norm() const; |
+24-26 @24 function paint::Canvas::zoom | double Canvas::zoom() const |
+28-28 @28 function paint::Canvas::Canvas | Canvas::Canvas(int w) : zoom_(w) |
+30-33 @31 function paint::clamp | T clamp(T v, T lo, T hi) |
+35-35 @35 enum paint::Tool | enum class Tool |
+39-41 @39 function main | int main(int argc, char **argv) |
+43-45 @43 function TEST | TEST(CanvasTest, Zoom) | test
+header 1-2

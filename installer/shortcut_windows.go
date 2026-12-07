@@ -24,7 +24,7 @@ func defaultShortcutDir(userHome string, getenv func(string) string) string {
 // writeShortcut crea el .lnk con el objeto COM WScript.Shell, el mismo que usan los scripts
 // de Windows; go-ole ya viene con Wails. COM se inicializa en un hilo fijo propio porque el
 // hilo de quien llama puede tener otro modelo de apartamento.
-func writeShortcut(file, target, _ string) error {
+func writeShortcut(file, target string, _ environment) error {
 	done := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()

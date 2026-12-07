@@ -19,9 +19,13 @@ Opciones (se pueden combinar):
                     (fmt, clippy, test); sin --core, también las del
                     frontend (svelte-check) y las de Go (gofmt, vet, test).
   --clean           Compilación limpia: borra out/, target/release y lo
-                    intermedio del instalador (payload y frontend/dist)
+                    intermedio del instalador (payload, frontend/dist y .syso)
                     antes de empezar, y lo intermedio otra vez al terminar.
                     No toca target/debug ni node_modules.
+  --purge           Al terminar borra target/ entero (cargo clean): quedan
+                    solo los binarios de out/. La próxima compilación
+                    arranca de cero (~2 min). Sin --purge, el script avisa
+                    si target/ pasa de 10 GB.
   --bench           Al terminar mide la recuperación con el binario nuevo
                     (unicorn admin eval sobre tests/fixtures, sin índice y
                     con UNICORN_STATS=0). Tarda segundos.
@@ -29,18 +33,21 @@ Opciones (se pueden combinar):
                     unicorn-<versión>-<os>-<arch>.tar.gz y su .sha256.
                     No se combina con --core.
   --version vX.Y.Z  Versión que se graba en Unicorn Manager (por defecto
-                    "dev"). Tiene que coincidir con la de Cargo.toml.
+                    la de Cargo.toml). Tiene que coincidir con ella.
   --help            Esta ayuda.
 
-En Linux, Unicorn Manager necesita libgtk-4-dev y libwebkitgtk-6.0-dev.
+Necesita en el PATH: cargo (Rust, rustup.rs); sin --core, además go (1.26+)
+y npm (Node.js 24+). En Linux, Unicorn Manager necesita además
+libgtk-4-dev y libwebkitgtk-6.0-dev. Funciona con el bash 3.2 de macOS.
 
 Ejemplos:
   ./unicorn_build.sh                     núcleo + manager, sin tests
   ./unicorn_build.sh --test              tests; si pasan, núcleo + manager
   ./unicorn_build.sh --core --test       tests de Rust y solo el núcleo
   ./unicorn_build.sh --clean             todo desde cero
+  ./unicorn_build.sh --purge             compila y deja solo out/
   ./unicorn_build.sh --core --bench      núcleo y medición rápida
-  ./unicorn_build.sh --version v0.5.2 --package   paquete de release
+  ./unicorn_build.sh --version v0.5.3 --package   paquete de release
 EOF
 }
 
@@ -48,6 +55,8 @@ repo="$(cd "$(dirname "$0")" && pwd)"
 installer="$repo/installer"
 frontend="$installer/frontend"
 payload="$installer/payload"
+# Única fuente del logo: ícono del ejecutable, del acceso directo y de la interfaz.
+logo="$repo/assets/unicorn.logo.png"
 out="$repo/out"
 target="${CARGO_TARGET_DIR:-$repo/target}"
 # Git Bash y MSYS en Windows también sirven: el binario lleva .exe.
@@ -57,13 +66,14 @@ case "$(uname -s)" in
   *) os=linux; exe= ;;
 esac
 
-core=false test=false clean=false bench=false package=false version=dev
+core=false test=false clean=false purge=false bench=false package=false version=
 
 main() {
   read_options "$@"
   local started=$SECONDS
 
   check_version
+  check_tools
   if $clean; then remove_previous; fi
   mkdir -p "$out"
 
@@ -77,6 +87,7 @@ main() {
   fi
   if $bench; then measure_core; fi
   if $clean; then remove_intermediate; fi
+  if $purge; then remove_target; else check_target_size; fi
   summary $((SECONDS - started))
 }
 
@@ -99,10 +110,11 @@ read_options() {
       --core | -core) core=true ;;
       --test | -test) test=true ;;
       --clean | -clean) clean=true ;;
+      --purge | -purge) purge=true ;;
       --bench | -bench) bench=true ;;
       --package | -package) package=true ;;
       --version | -version)
-        [ $# -ge 2 ] || stop "--version necesita un valor (dev o vX.Y.Z)."
+        [ $# -ge 2 ] || stop "--version necesita un valor (vX.Y.Z)."
         version="$2"
         shift
         ;;
@@ -115,14 +127,29 @@ read_options() {
 
 # El tag vX.Y.Z tiene que coincidir con la versión del workspace de Cargo.
 check_version() {
-  [[ $version =~ ^(dev|v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]] || stop "Versión inválida: $version (dev o vX.Y.Z)."
-  [ "$version" = dev ] && return
   local cargo
   cargo="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$repo/Cargo.toml" | head -n 1)"
+  # Sin --version, el Manager lleva la versión del workspace: así se ve cuál está instalado.
+  if [ -z "$version" ]; then version="v$cargo"; return; fi
+  [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || stop "Versión inválida: $version (vX.Y.Z)."
   case "$version" in
     "v$cargo" | "v$cargo"-*) ;;
     *) stop "La versión $version no coincide con la de Cargo.toml ($cargo)." ;;
   esac
+}
+
+# Antes de compilar nada: qué falta y dónde se consigue.
+check_tools() {
+  local missing=""
+  command -v cargo >/dev/null || missing="$missing"$'
+'"  cargo -> Rust: https://rustup.rs"
+  if ! $core; then
+    command -v go >/dev/null || missing="$missing"$'
+'"  go -> Go 1.26+: https://go.dev/dl"
+    command -v npm >/dev/null || missing="$missing"$'
+'"  npm -> Node.js 24+: https://nodejs.org"
+  fi
+  [ -z "$missing" ] || stop "faltan herramientas en el PATH:$missing"
 }
 
 remove_previous() {
@@ -135,7 +162,24 @@ remove_previous() {
 # Lo que el instalador necesita solo mientras compila. payload/README.md sí se versiona.
 remove_intermediate() {
   find "$payload" -type f ! -name README.md -exec rm -f {} +
+  rm -f "$installer"/rsrc_windows_*.syso
   rm -rf "$frontend/dist"
+}
+
+# cargo nunca poda target/: cada cambio de código, feature o versión de Rust deja otra copia.
+remove_target() {
+  step "purga de target/ (cargo clean)"
+  cargo clean --manifest-path "$repo/Cargo.toml" --target-dir "$target"
+}
+
+check_target_size() {
+  local size_kb
+  [ -d "$target" ] || return 0
+  size_kb="$(du -sk "$target" | cut -f1)"
+  if [ "$size_kb" -gt $((10 * 1024 * 1024)) ]; then
+    printf '\n\033[33mAVISO: target/ ocupa %s GB. Para liberarlo: ./unicorn_build.sh --purge\033[0m\n' \
+      "$(awk -v kb="$size_kb" 'BEGIN { printf "%.1f", kb / 1048576 }')"
+  fi
 }
 
 test_rust() {
@@ -158,6 +202,8 @@ build_frontend() {
   step "payload y frontend"
   cp "$out/unicorn$exe" "$payload/"
   cp "$repo/skills/unicorn/SKILL.md" "$payload/"
+  # El logo es el ícono del acceso directo de Linux; la interfaz lo importa de assets/.
+  cp "$logo" "$payload/unicorn.png"
   (
     cd "$frontend"
     # npm ci solo si faltan las dependencias o cambió el lock: tarda y casi nunca hace falta.
@@ -188,6 +234,8 @@ build_manager() {
   if [ "$os" = windows ]; then ldflags="$ldflags -H windowsgui"; fi
   (
     cd "$installer"
+    # El ícono del .exe sale del logo en cada compilación: cambiar el PNG alcanza.
+    if [ "$os" = windows ]; then go run ./cmd/syso "$logo"; fi
     go build -trimpath -buildvcs=false -ldflags "$ldflags" -o "$out/unicorn-manager$exe" .
   )
 }

@@ -1,0 +1,11 @@
+{ pkgs ? import <nixpkgs> {} }:
+
+let
+  # Suma dos números.
+  add = a: b: a + b;
+  name = "paint";
+in
+pkgs.stdenv.mkDerivation {
+  pname = name;
+  version = "1.0";
+}

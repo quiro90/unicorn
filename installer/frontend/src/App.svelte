@@ -51,8 +51,7 @@
 
 {#if app.uninstalled}
   <div class="app solo">
-    <main class="main"><div class="inner">
-      <TitleBar label={app.t('Desinstalado', 'Uninstalled')} />
+    <main class="main"><TitleBar label={app.t('Desinstalado', 'Uninstalled')} /><div class="inner">
       <section class="glass intro">
         <div class="hero-art"><Logo /></div>
         <h1>{app.t('Unicorn se desinstaló.', 'Unicorn was uninstalled.')}</h1>
@@ -62,19 +61,17 @@
     </div></main>
   </div>
 {:else if !app.state}
-  <div class="app solo"><main class="main"><div class="inner">
-    <TitleBar label="…" />
+  <div class="app solo"><main class="main"><TitleBar label="…" /><div class="inner">
     {#if loadError}<div class="notice error">{loadError}</div>{/if}
   </div></main></div>
 {:else if app.setup}
   <div class="app solo">
-    <main class="main"><div class="inner"><TitleBar label={app.t('Instalación', 'Installation')} /><Wizard /></div></main>
+    <main class="main"><TitleBar label={app.t('Instalación', 'Installation')} /><div class="inner"><Wizard /></div></main>
   </div>
 {:else}
   <div class="app">
     <Sidebar />
-    <main class="main"><div class="inner">
-      <TitleBar label={app.t(...labels[app.page])} />
+    <main class="main"><TitleBar label={app.t(...labels[app.page])} /><div class="inner">
       {#key app.page}<View />{/key}
     </div></main>
   </div>

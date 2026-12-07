@@ -10,7 +10,7 @@ Agents explore a project with familiar tools such as `rg`, `find`, and `cat`. Un
 
 Unicorn keeps two local memories for each project. **File memory** learns which files change together or are used together and suggests other files to check. Optional **session memory** turns Claude Code and Codex conversations into notes by topic. With `unicorn recall "topic"`, an agent can pick up decisions, proposals, and open items when it resumes work.
 
-- **The usual tools, ranked:** Unicorn runs the real tool with your arguments (no shell), then ranks its output with BM25F, symbols (tree-sitter for Rust, C# and Dart), a definition bonus and term proximity. If the tool is not installed, a built-in engine answers the same way.
+- **The usual tools, ranked:** Unicorn runs the real tool with your arguments (no shell), then ranks its output with BM25F, symbols (tree-sitter for 68 languages, from C, Python and TypeScript to Pascal, F#, Visual Basic and Fortran, plus a universal heuristic for any other code), a definition bonus and term proximity. If the tool is not installed, a built-in engine answers the same way.
 - **Stages within a budget:** `-- high relevance` with the best hits and their code (~800 tokens), `-- low relevance` with the rest in the tool's own format (~1 100 tokens in total), `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls. When file memory finds a relevant relationship, `-- often used with:` suggests other files to check.
 - **`--words` and `--weight`:** the only additions. They say what you are looking for, so Unicorn can rank; with `--words` alone Unicorn builds the search itself.
 - **Documents and archives:** `.docx`, `.xlsx` and `.pptx` (and LibreOffice's `.odt`, `.ods`, `.odp`) are read and searched as Markdown; `.zip`, `.7z` and `.tar.gz` work like folders (`unicorn cat backup.zip/src/a.rs`), read in memory with nothing extracted.
@@ -18,7 +18,7 @@ Unicorn keeps two local memories for each project. **File memory** learns which 
 - **Agent integration:** every client (14 in total) gets a short skill, and those that allow it also get a **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… go through Unicorn on their own, the agent's own web search (WebSearch, WebFetch) is sent to `unicorn web`, and each session starts with the short usage guide (plus, with session memory on, the project's open topics).
 - **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, `.env*` files, keys and certificates never appear in results, and session memory masks secrets (API keys, tokens, `Bearer …`, passwords, private keys) before the local model reads a conversation. Unicorn only goes online when the agent runs `unicorn web`, `curl`, `wget` or `Invoke-WebRequest`; local search and both memories never leave your machine.
 
-> **Experimental (v0.5.2).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.5.3).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## How Unicorn uses models
 
@@ -146,8 +146,6 @@ answer_tokens = 1000     # answer of a smart API
 answer_top = 1           # with an answer: pages summarized
 answer_suggestions = 4
 answer_content_tokens = 300
-[web.models]
-openai = "gpt-6.2-astra" # model of each smart API (default: a fast one with web search)
 [memory]
 relations_mb = 300       # file memory cap (300–1024)
 [sessions]               # session memory, user file only (written by the Manager)
@@ -164,7 +162,9 @@ language = "en"          # language of `unicorn stats` (written by the Manager; 
 
 **Local stats:** `unicorn stats` shows all projects (with a path, just that one): queries, searches and tries per search, average and p95 time, files and snippets per query, tokens delivered, tokens avoided (an estimate: the top file of each search, not read in full), cache and indexing. `unicorn admin stats --reset` clears them (with `--all`, every project). Only numbers are kept, in `~/.unicorn/stats.json`: never queries or code, and nothing leaves your machine. `UNICORN_STATS=0` turns them off.
 
-Keys live in the system secure store (Credential Manager, Keychain, Secret Service) under each provider's id (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); an environment variable with the same name takes priority, and `[web.keys] gemini = "MY_ID"` changes the id.
+Keys live in the system secure store (Credential Manager, Keychain, Secret Service) under each provider's id (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); an environment variable with the same name takes priority.
+
+Each smart API uses its lightest recent model by default (OpenAI `gpt-6-luna`, Gemini `gemini-3.5-flash-lite`, Perplexity effort `fast`, Grok `grok-4.7`). In the Manager, the window of each provider lets you pick the recommended one, an alternative, or a custom model and base URL (also for Brave Search and Perplexity Search). The choice goes to `~/.unicorn/apis.toml`, which you can also edit by hand; an entry Unicorn does not recognize turns off only that API, and the Manager offers **Reset**.
 
 **Hook by hand** (without the Manager), Claude Code in `~/.claude/settings.json`:
 
@@ -186,17 +186,17 @@ Keys live in the system secure store (Credential Manager, Keychain, Secret Servi
 | Rust (stable, edition 2024) | 1.85+ | `unicorn` |
 | Go | 1.26+ | `unicorn-manager` |
 | Node.js | 24+ | Manager frontend (Svelte) |
-| PowerShell | 7.3+ | `unicorn_build.ps1` (Windows; Linux and macOS use `unicorn_build.sh`) |
+| PowerShell | 5.1+ (the one Windows ships) | `unicorn_build.ps1` (Windows; Linux and macOS use `unicorn_build.sh`) |
 
 ```
 ./unicorn_build.ps1                 # Windows: unicorn + Unicorn Manager into out/
 ./unicorn_build.sh                  # Linux and macOS: the same
 ./unicorn_build.ps1 --test          # checks first (Rust, frontend, Go); builds only if they pass
 ./unicorn_build.ps1 --core --test   # Rust checks and the unicorn binary only
-./unicorn_build.ps1 --help          # every option: --core --test --clean --bench --package --version
+./unicorn_build.ps1 --help          # every option: --core --test --clean --purge --bench --package --version
 ```
 
-Everything lands in `out/` (not versioned): `unicorn[.exe]` and `unicorn-manager[.exe]`, which embeds unicorn and the skill (Wails 3; on Linux it needs `libgtk-4-dev` and `libwebkitgtk-6.0-dev`). Rust is pure: no C/C++ compiler or CMake. With `--package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`.
+Everything lands in `out/` (not versioned): `unicorn[.exe]` and `unicorn-manager[.exe]`, which embeds unicorn and the skill (Wails 3; on Linux it needs `libgtk-4-dev` and `libwebkitgtk-6.0-dev`). Rust is pure: no C/C++ compiler or CMake. If Windows says running scripts is disabled: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or `powershell -ExecutionPolicy Bypass -File .\unicorn_build.ps1`. With `--package` it also creates `unicorn-<version>-<os>-<arch>.zip|tar.gz` and its `.sha256`.
 
 ## Versions and releases
 

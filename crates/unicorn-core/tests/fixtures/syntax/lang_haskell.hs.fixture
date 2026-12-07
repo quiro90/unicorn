@@ -1,0 +1,22 @@
+module Paint.Canvas (Canvas, add) where
+
+import Data.List (sort)
+
+-- | Un lienzo.
+data Canvas = Canvas { zoom :: Double }
+
+newtype Size = Size Int
+
+type Name = String
+
+class Drawable a where
+  draw :: a -> String
+
+instance Drawable Canvas where
+  draw c = "canvas"
+
+-- | Suma dos enteros.
+add :: Int -> Int -> Int
+add a b = a + b
+
+square x = x * x

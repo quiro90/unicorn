@@ -1,0 +1,15 @@
+module Canvas exposing (Canvas, add)
+
+import Html exposing (div)
+
+{-| Un lienzo. -}
+type alias Canvas =
+    { zoom : Float }
+
+type Tool
+    = Brush
+    | Eraser
+
+add : Int -> Int -> Int
+add a b =
+    a + b

@@ -56,6 +56,13 @@
 - `resolveProviders`: clave nueva → se guarda; vacía con guardada → se conserva; vacía sin guardada → se copia la de la otra etapa de la misma cuenta (Brave, Perplexity); sin ninguna → error "X necesita su clave".
 - Los proveedores no elegidos pierden su clave. Si el almacén falla, avisa que se use la variable de entorno y no guarda la clave en otro lado.
 
+### Modelo y URL (`apis.go`, `components/ProviderRows.svelte`)
+
+- La ventana Añadir/Editar de cada proveedor suma, debajo de la clave, un selector: **Modelo** (API inteligentes: Recomendado con su nombre, la alternativa si la hay, Personalizado) o **Conexión** (motores de pago y Brave Answers: Oficial o Personalizada). Personalizado pide modelo y/o URL base y avisa que la clave viaja a esa URL. **Restablecer**, siempre visible, borra la entrada en el acto (`ResetApis([nombre])`).
+- `State()` corre `unicorn apis` (`readApis`): recomendado, alternativa, modelo y URL guardados y el problema de cada entrada; `apisError` si el archivo no se lee. Antes de instalar no hay binario: el selector no aparece y la ventana pide solo la clave.
+- Una entrada inválida marca la fila con **Revisar** y muestra el motivo de Rust en la ventana. Con el archivo ilegible, un aviso arriba de las tarjetas ofrece **Restablecer** (con confirmación, `ResetApis()` borra `apis.toml`) y los selectores se ocultan.
+- Al aplicar, `writeApis` reescribe la sección de cada proveedor (lo recomendado no se escribe; un proveedor quitado pierde la suya; las secciones ajenas quedan), valida con `unicorn apis --check` sobre `apis.toml.check` y renombra; sin secciones, borra el archivo. Con el archivo ilegible no lo toca y avisa, sin frenar la instalación. `Reapply` conserva el modelo y la URL guardados.
+
 ### Registro y desinstalación (`registry.go`, `uninstall.go`)
 
 - `installations.json`: `client`, `kind` (`skill`, `hook`, `key`, `shortcut`), `file` (el id en las claves) e `installed_at`. Al leer se descarta lo que ya no tiene unicorn.
@@ -67,13 +74,14 @@
 - Subpestañas Relaciones de archivos y Sesiones. Todo pasa por `unicorn memory …` (JSON).
 - **Explorar** lanza `unicorn memory explore` desprendido (`startDetached`: en Windows sin ventana, grupo propio, prioridad baja y fuera del job si se puede; en Unix `setsid` y prioridad 10) y lee el avance cada segundo; cerrar el Manager no la corta. **Cancelar** termina el PID.
 - Tope entre 300 y 1024 MB en `[memory] relations_mb`. Vaciar, Excluir/Incluir, Borrar por proyecto y **Controlar** (por ruta, páginas de 25, borrar un archivo o una relación) se bloquean durante una exploración. Detalle en [memoria.md](memoria.md).
+- En las dos subpestañas, la lista de proyectos tiene un filtro en vivo en el cliente (`lib/filter.ts`): no distingue mayúsculas ni tildes, `\` vale como `/`, y cada palabra se busca en cualquier orden, tal cual o como letras en orden (`uncrn` → `unicorn`). **Controlar** (archivos) y **Ver** (temas de sesiones) abren un popup `Modal size="large"`; un tema o un «¿Borrar…?» se abren encima.
 
 ### Memoria de sesiones (`sessions.go`, `llama.go`, `schedule.go`, `views/Sessions.svelte`)
 
 - **Activar** (`SessionsPlan`, `SessionsEnable`): `findServers` busca `llama-server` en `<home>/llama/*/`, el PATH, los enlaces de winget y Homebrew, y lee su build con `--version` (más viejo que el catálogo: se marca). Si no se elige uno, se baja la build del catálogo embebido `llama.json` (releases de `ggml-org/llama.cpp`, versión fija, tamaño y sha256): Vulkan si existe el cargador del sistema (`vulkan-1.dll`, `libvulkan.so.1`), si no CPU; en macOS con Apple Silicon, Metal. Se extrae a `<home>/llama/<vulkan|cpu|metal>/` sin la carpeta raíz del paquete, rechazando rutas fuera de la carpeta. El modelo (Gemma 4 E4B Q5_K_M, revisión fija de Hugging Face) va a `<home>/models/gemma-4-e4b/` con el mismo `fetchVerified` que los Blink. La ventana muestra los tamaños y pide confirmación antes.
 - **Calibrar:** `unicorn memory sessions-calibrate --server --model` (`calibrate.rs`, hasta una hora): prueba `-ngl 99 -ub 256|128|64 -fa off` y CPU con una entrada del tamaño de un bloque y elige la más rápida que termina. Si después `llama-server` se cae en una corrida, la corrida misma baja un escalón y lo deja en `[sessions] args` ([memoria.md](memoria.md#memoria-de-sesiones)). Los flags elegidos van a `[sessions] args`; la calibración y el intervalo, a `memory/sessions-setup.json` (para «Volver a lo calibrado»).
-- **`[sessions]`** en `unicorn.toml`: `enabled`, `server`, `model` (rutas absolutas), `args`, `budget_mb` (300–3072). **Avanzado** (al final de la subpestaña) edita los flags (texto separado por espacios), vuelve a lo calibrado o calibra de nuevo; el `llama-server` se cambia desde Instalados.
-- **Pantalla:** sin activar, una tarjeta en 3 pasos (Motor, Modelo, Frecuencia) con la opción recomendada marcada y por qué. Activa: franja de estado (`SessionsStatus.engine`: build, aceleración, ruta y origen del `llama-server` en uso; **Cambiar** lleva a Instalados › Programas; **Desactivar**), métricas, Procesar (único selector de intervalo), Espacio, proyectos y temas, Avanzado.
+- **`[sessions]`** en `unicorn.toml`: `enabled`, `server`, `model` (rutas absolutas), `args`, `budget_mb` (300–3072). **Avanzado › llama-server** (`views/LlamaArgs.svelte`) edita los flags (texto separado por espacios), vuelve a lo calibrado o calibra de nuevo; el `llama-server` se cambia desde Instalados.
+- **Pantalla:** sin activar, una tarjeta en 3 pasos (Motor, Modelo, Frecuencia) con la opción recomendada marcada y por qué. Activa: franja de estado (`SessionsStatus.engine`: build, aceleración, ruta y origen del `llama-server` en uso; **Cambiar** lleva a Instalados › Programas; **Desactivar**), métricas, Procesar (único selector de intervalo), Espacio, y proyectos con sus temas en un popup.
 - **Tarea programada** cada 5, 15 (por defecto), 30 o 60 min: Windows `schtasks` que corre `unicorn-manager.exe --sessions` (aplicación de ventana: lanza `unicorn memory sessions` sin consola y termina); Linux `unicorn-sessions.service` y `.timer` de systemd de usuario; macOS `dev.unicorn.sessions.plist` en `~/Library/LaunchAgents` (`RunAtLoad`). Desactivar la quita; lo guardado queda.
 - **Desactivación sola:** si `SessionsStatus` ve `enabled` con `missing` (falta el servidor o el modelo), escribe `enabled = false`, quita la tarea y avisa; los datos quedan y activar de nuevo vuelve a descargar.
 - **Explorar:** proyectos → temas (búsqueda por título o tag, páginas de 25) → tema con sus notas (fecha, agente, sesión, líneas reemplazadas tachadas, fragmentos sin respaldo); borrar nota, tema, proyecto o todo; excluir; procesar ahora y cancelar.
@@ -84,6 +92,11 @@
 - **Programas:** `LlamaList` devuelve los `llama-server` de `findServers` con `accel` (en los propios, el nombre de la carpeta; en los externos, vacío: no se lanza el servidor para saberlo) y `origin` (`unicorn`, `path`, `winget`, `homebrew`; `custom` si `[sessions] server` no está entre los encontrados), cuál está en uso y las builds del catálogo para el sistema (recomendada por `pick`, instalada o no). **Usar este** (solo con la memoria activa) llama a `SessionsSetServer` y calibra de nuevo. **Descargar** (`LlamaDownload(accel)`) usa `installBuild`; una aceleración fuera del catálogo da error. **Borrar** (`LlamaRemove`) solo acepta un archivo dentro de `<home>/llama/<accel>/` y borra esa carpeta entera; si contiene el `llama-server` en uso, primero desactiva la memoria y quita `server` de `[sessions]`. Un `llama-server` externo nunca se borra.
 - La build de cada `llama-server` se recuerda por ruta, fecha y tamaño (`cachedBuild`): el estado se pide cada 3 s durante una corrida.
 
+### Ventana (`App.svelte`, `components/TitleBar.svelte`, `components/Modal.svelte`)
+
+- La barra de título es hija directa de `.main`: sticky en `top: 0`, a todo el ancho de la columna derecha. Su relleno lateral (`--gutter` y `(100% - 1200px) / 2`) alinea el contenido con `.inner` (máx. 1200px). Se arrastra (`--wails-draggable`) y el doble clic maximiza.
+- `Modal`: cruz, `Esc` y clic en el fondo cierran (solo el diálogo de arriba). Tamaños `normal`, `wide` y `large` (`min(80vw, 1100px)` fijo, alto hasta 80vh); encabezado y pie quedan fijos y solo el cuerpo scrollea. `closable={false}` oculta la cruz (operación en curso).
+
 ### Resumen y Estadísticas
 
 - Resumen: métricas, **Uso** (tokens evitados frente a entregados, consultas, tiempo medio y caché; solo si hay `stats.json`), **Estado de instalación** (CLI, Blink, memoria de sesiones con el motor en uso, búsqueda web) y accesos rápidos. No se muestran funciones que no existen.
@@ -91,6 +104,7 @@
 ### Avanzado (`advanced.go`, `views/Advanced.svelte`)
 
 - Pestañas **Búsqueda y lectura** y **Web** (por `tab` del catálogo), con grupos por `group` y la advertencia fija arriba de las dos: modificar solo si se sabe qué hacen. Cada fila: nombre en lenguaje común y una línea de qué afecta (textos es/en por clave en la vista); el nombre técnico, el rango y el valor por defecto en el `title` del nombre, y la clave al pasar el mouse. Pesos con deslizador, bytes en KB, exclusiones una por línea. Los cambios quedan en borrador hasta **Guardar**; restablecer por fila o todo (con confirmación).
+- Tercera pestaña **llama-server** (`LlamaArgs.svelte`): los flags de `[sessions] args` con su propio Guardar, «Volver a lo calibrado» y «Calibrar de nuevo» (`SessionsSetArgs`, `SessionsResetArgs`, `SessionsRecalibrate`). Siempre visible; deshabilitada, con un tooltip que explica cómo activarla, si `SessionsStatus.enabled` es falso.
 
 - `AdvancedSettings` corre `unicorn settings`: el catálogo de Rust (`config::catalog`) con clave, pestaña, grupo, unidad, tipo (`int`, `float`, `globs`), rango, valor por defecto y valor del `unicorn.toml` del usuario. El Manager no repite rangos.
 - `SetAdvanced` (`sección.clave` → valor) y `ResetAdvanced` (claves; vacío = todas) solo tocan claves del catálogo. Escriben el archivo entero en `unicorn.toml.check`, lo validan con `unicorn settings --check` y recién entonces lo renombran: lo que Rust rechaza no llega al archivo y su mensaje vuelve a la ventana. Un entero llega de la ventana como `float64` y se escribe como entero.
@@ -108,11 +122,11 @@
 
 ## Compilación
 
-`unicorn_build.ps1` (Windows) y `unicorn_build.sh` (Linux y macOS), en la raíz, con las mismas flags (`--help`): compilan unicorn release a `out/`, copian `unicorn[.exe]` y `skills/unicorn/SKILL.md` a `installer/payload/`, corren `npm ci` (solo si cambió el lock) y `npm run build` en `frontend/` (el binario embebe `frontend/dist`) y `go build` → `out/unicorn-manager[.exe]` (`-H windowsgui` en Windows). `--core` compila solo unicorn; `--test` corre antes las verificaciones de Rust (y, sin `--core`, `svelte-check`, `gofmt`, `go vet` y `go test`) y no compila si fallan; `--clean` borra `out/`, `target/release` y lo intermedio antes y lo intermedio después; `--bench` corre `unicorn admin eval` sobre `tests/fixtures` con `UNICORN_STATS=0`; `--package` y `--version vX.Y.Z` arman el paquete de release (lo usa CI).
+`unicorn_build.ps1` (Windows PowerShell 5.1 o pwsh 7; CI lo usa en los tres sistemas) y `unicorn_build.sh` (bash 3.2+, Linux y macOS), en la raíz, con las mismas flags (`--help`): avisan qué herramienta falta (cargo; sin `--core`, go y npm) antes de empezar, compilan unicorn release a `out/`, copian `unicorn[.exe]` y `skills/unicorn/SKILL.md` a `installer/payload/`, corren `npm ci` (solo si cambió el lock) y `npm run build` en `frontend/` (el binario embebe `frontend/dist`) y `go build` → `out/unicorn-manager[.exe]` (`-H windowsgui` en Windows). `--core` compila solo unicorn; `--test` corre antes las verificaciones de Rust (y, sin `--core`, `svelte-check`, `gofmt`, `go vet` y `go test`) y no compila si fallan; `--clean` borra `out/`, `target/release` y lo intermedio antes y lo intermedio después; `--purge` corre `cargo clean` al terminar (sin él, avisan si `target/` pasa de 10 GB); `--bench` corre `unicorn admin eval` sobre `tests/fixtures` con `UNICORN_STATS=0`; `--package` arma el paquete de release (lo usa CI). La versión que se graba en el Manager (`-X main.version`) es la de `Cargo.toml` (`vX.Y.Z`) salvo que `--version` diga otra compatible; la barra de título la muestra en su propia burbuja, junto a «Solo local» (sin los scripts, `dev`).
 
 - No hace falta `wails3` para compilar: los bindings TS están versionados en `frontend/bindings/`. Se regeneran con `wails3 generate bindings -clean -ts -i -d frontend/bindings` (desde `installer/`) cuando cambia `ManagerService` o sus tipos.
-- Recursos de Windows: `rsrc_windows_{amd64,arm64}.syso` (`wails3 generate syso`), versionados. En Linux, cgo con `libgtk-4-dev` y `libwebkitgtk-6.0-dev`.
-- No se versionan `out/`, `payload/` (salvo su `README.md`), `frontend/dist/` ni `frontend/node_modules/`. Para la interfaz: `wails3 dev`.
+- Logo: `assets/unicorn.logo.png` (cuadrado, de 256 px o más) es la única fuente. En Windows, los scripts generan en cada compilación `rsrc_windows_{amd64,arm64}.syso` con `go run ./cmd/syso` (ícono del `.exe`, más el manifiesto y la versión de `build/windows/`); sin los scripts, `go build` da un `.exe` sin ícono. Los scripts copian además el logo a `payload/unicorn.png` (ícono del `.desktop` de Linux), y la interfaz lo importa de `assets/` (`Logo.svelte`). En Linux, cgo con `libgtk-4-dev` y `libwebkitgtk-6.0-dev`.
+- No se versionan `out/`, `payload/` (salvo su `README.md`), los `.syso`, `frontend/dist/` ni `frontend/node_modules/`. Para la interfaz: `wails3 dev`.
 
 ## Dónde está el código
 
@@ -126,6 +140,7 @@
 | `installed.go` | inventario y borrado de `llama-server` y Gemma (página Instalados) |
 | `llama.go` (`llama.json`), `schedule.go` | `llama-server` y modelo de la memoria de sesiones, tarea programada |
 | `environment.go`, `fsutil.go`, `path*.go`, `shortcut*.go`, `proc_*.go`, `selfremove_*.go`, `locale_*.go`, `lang.go` | entorno inyectable y diferencias por sistema |
+| `cmd/syso` | genera los `.syso` de Windows desde el logo (lo corren los scripts) |
 
 **Tests:** `environment` inyecta `home`, `userHome`, `getenv`, `payload`, `path`, `models`, `stopEngine`, `self`, `shortcutDir`, `version`, `memory` (con `long` para la calibración), `llama` (sistema, catálogo y hosts de descarga) y `schedule` (los comandos del sistema se anotan), así que no tocan el entorno real ni la red; el almacén es `keyring.MockInit()`. En Windows crean un `.lnk` real en una carpeta temporal. `UNICORN_HOME` es solo para tests.
 
@@ -135,6 +150,6 @@
 - Linux y macOS en una máquina real (incluido el `.app`).
 - `unicorn.exe` bloqueado por un cliente abierto; instalar encima con el daemon vivo en Windows.
 - Los hooks en cada cliente real.
-- La pantalla Avanzado en la ventana real (guardar, restablecer, error de rango), el aviso de la memoria de sesiones con la ventana usable, el cierre bloqueado (botón, Alt+F4 y barra de tareas), la página Instalados (usar, bajar y borrar un `llama-server`, borrar Gemma), la franja de estado de Sesiones y la tarjeta Uso del Resumen: se revisa con el próximo release.
+- La pantalla Avanzado en la ventana real (guardar, restablecer, error de rango), el aviso de la memoria de sesiones con la ventana usable, el cierre bloqueado (botón, Alt+F4 y barra de tareas), la página Instalados (usar, bajar y borrar un `llama-server`, borrar Gemma), la franja de estado de Sesiones y la tarjeta Uso del Resumen: se revisa con el próximo release. También la barra de sistema, los popups de Memorias y la pestaña llama-server (spec `2612062330-manager-barra-memorias`).
 - La memoria de sesiones desde la ventana en Linux y macOS (en Windows, descarga, calibración y tarea programada probadas al reinstalar el 2026-12-05).
 - CUDA y MLX (`mlx-lm`) están descartados por ahora: Vulkan cubre NVIDIA, AMD e Intel, CUDA pesa 230–600 MB más y macOS usa Metal.

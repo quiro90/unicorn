@@ -1,0 +1,6 @@
+1-23 @1 module Paint | module Paint | parent
+6-8 @6 struct Paint.Canvas | struct Canvas |
+10-13 @11 function Paint.add | function add(a, b) |
+15-15 @15 function Paint.square | square(x) = x * x |
+17-19 @17 macro Paint.twice | macro twice(x) |
+21-21 @21 type Paint.Shape | abstract type Shape end |

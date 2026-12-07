@@ -5,15 +5,15 @@
 //! un error, un tiempo agotado o una respuesta vacía pasa a la siguiente. Formatos confirmados
 //! en la documentación oficial (paso 00 de `unicorn-web`). Unicorn no corre ningún LLM: son
 //! servicios de terceros que el usuario eligió.
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
+use super::apis::{Apis, PERPLEXITY_EFFORTS};
 use super::keys::Auth;
-use super::{Client, KeyStore, Policy, SourceClient, Store};
-use crate::config::WebConfig;
+use super::{Client, KeyStore, Policy, SourceClient};
 use crate::tokens::chars_for;
 
 /// Tiempo máximo de una respuesta: buscan y redactan, tardan más que una búsqueda.
@@ -21,15 +21,20 @@ const TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Una API inteligente.
 pub struct Provider {
-    /// Nombre en `[web.keys]` y `[web.models]`.
+    /// Nombre de su sección en `apis.toml`.
     pub name: &'static str,
     base: &'static str,
-    /// Modelo por defecto; `None` = el que elija el servicio.
-    model: Option<&'static str>,
-    /// Cabecera, prefijo e id por defecto de la key.
+    /// Modelo recomendado: el más liviano y reciente que busca bien (en Perplexity, un nivel
+    /// de `effort`).
+    pub model: &'static str,
+    /// La otra opción que ofrece el Manager, si la hay.
+    pub alternative: Option<&'static str>,
+    /// El modelo va dentro de la ruta del pedido (no admite `/`).
+    pub(crate) path_model: bool,
+    /// Cabecera, prefijo e id de la key.
     auth: Auth,
     /// Ruta y cuerpo del pedido.
-    request: fn(&str, Option<&str>, usize) -> (String, Value),
+    request: fn(&str, &str, usize) -> (String, Value),
     /// Texto y citas de la respuesta.
     parse: fn(&str) -> Result<Answer>,
 }
@@ -39,7 +44,9 @@ pub static PROVIDERS: [Provider; 5] = [
     Provider {
         name: "brave-answers",
         base: "https://api.search.brave.com",
-        model: Some("brave"),
+        model: "brave",
+        alternative: None,
+        path_model: false,
         auth: Auth {
             header: "x-subscription-token",
             prefix: "",
@@ -51,7 +58,9 @@ pub static PROVIDERS: [Provider; 5] = [
     Provider {
         name: "gemini",
         base: "https://generativelanguage.googleapis.com",
-        model: Some("gemini-3.5-flash-lite"),
+        model: "gemini-3.5-flash-lite",
+        alternative: Some("gemini-3.8-flash"),
+        path_model: true,
         auth: Auth {
             header: "x-goog-api-key",
             prefix: "",
@@ -63,7 +72,9 @@ pub static PROVIDERS: [Provider; 5] = [
     Provider {
         name: "perplexity",
         base: "https://api.perplexity.ai",
-        model: None,
+        model: "fast",
+        alternative: Some("low"),
+        path_model: false,
         auth: Auth {
             header: "Authorization",
             prefix: "Bearer ",
@@ -75,7 +86,9 @@ pub static PROVIDERS: [Provider; 5] = [
     Provider {
         name: "openai",
         base: "https://api.openai.com",
-        model: Some("gpt-6.2-astra"),
+        model: "gpt-6-luna",
+        alternative: Some("gpt-6.1-terra"),
+        path_model: false,
         auth: Auth {
             header: "Authorization",
             prefix: "Bearer ",
@@ -87,7 +100,9 @@ pub static PROVIDERS: [Provider; 5] = [
     Provider {
         name: "grok",
         base: "https://api.x.ai",
-        model: Some("grok-4.7"),
+        model: "grok-4.7",
+        alternative: None,
+        path_model: false,
         auth: Auth {
             header: "Authorization",
             prefix: "Bearer ",
@@ -125,11 +140,11 @@ fn prompt(question: &str, max_tokens: usize) -> String {
     )
 }
 
-fn brave_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
+fn brave_request(q: &str, model: &str, max: usize) -> (String, Value) {
     // un solo mensaje de usuario (con system o historia responde 422); las citas solo llegan
     // en streaming
     let body = json!({
-        "model": model.unwrap_or_default(),
+        "model": model,
         "messages": [{"role": "user", "content": prompt(q, max)}],
         "stream": true,
         "enable_citations": true,
@@ -190,8 +205,7 @@ fn brave_parse(body: &str) -> Result<Answer> {
     Ok(answer)
 }
 
-fn gemini_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
-    let model = model.unwrap_or_default();
+fn gemini_request(q: &str, model: &str, max: usize) -> (String, Value) {
     let body = json!({
         "contents": [{"parts": [{"text": prompt(q, max)}]}],
         "tools": [{"google_search": {}}],
@@ -227,17 +241,20 @@ fn gemini_parse(body: &str) -> Result<Answer> {
     Ok(answer)
 }
 
-fn perplexity_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
-    let mut body = json!({"input": prompt(q, max), "effort": "low"});
-    if let Some(model) = model {
-        body["model"] = json!(model);
-    }
+/// Un nivel (`fast`, `low`…) va como `effort` y Perplexity elige el modelo; cualquier otro
+/// valor es un modelo propio (`openai/gpt-6-luna`).
+fn perplexity_request(q: &str, model: &str, max: usize) -> (String, Value) {
+    let field = match PERPLEXITY_EFFORTS.contains(&model) {
+        true => "effort",
+        false => "model",
+    };
+    let body = json!({"input": prompt(q, max), field: model});
     ("/v1/responses".into(), body)
 }
 
-fn openai_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
+fn openai_request(q: &str, model: &str, max: usize) -> (String, Value) {
     let body = json!({
-        "model": model.unwrap_or_default(),
+        "model": model,
         "tools": [{"type": "web_search"}],
         "input": prompt(q, max),
         "max_output_tokens": max,
@@ -245,9 +262,9 @@ fn openai_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
     ("/v1/responses".into(), body)
 }
 
-fn grok_request(q: &str, model: Option<&str>, max: usize) -> (String, Value) {
+fn grok_request(q: &str, model: &str, max: usize) -> (String, Value) {
     let body = json!({
-        "model": model.unwrap_or_default(),
+        "model": model,
         "input": [{"role": "user", "content": prompt(q, max)}],
         "tools": [{"type": "web_search"}],
         "include": ["no_inline_citations"],
@@ -303,7 +320,7 @@ fn responses_parse(body: &str) -> Result<Answer> {
 pub struct AnswerClient {
     provider: &'static Provider,
     base: String,
-    model: Option<String>,
+    model: String,
     client: SourceClient,
 }
 
@@ -321,7 +338,7 @@ impl AnswerClient {
         Self {
             provider,
             base: provider.base.to_owned(),
-            model: model.or(provider.model.map(str::to_owned)),
+            model: model.unwrap_or_else(|| provider.model.to_owned()),
             client: provider
                 .auth
                 .apply(client.source(provider.name, policy), key),
@@ -340,7 +357,7 @@ impl AnswerClient {
 
     /// Pregunta y devuelve el texto recortado a `max_tokens`; vacío es un error.
     pub fn ask(&self, question: &str, max_tokens: usize) -> Result<Answer> {
-        let (path, body) = (self.provider.request)(question, self.model.as_deref(), max_tokens);
+        let (path, body) = (self.provider.request)(question, &self.model, max_tokens);
         let page = self
             .client
             .post_json(&format!("{}{path}", self.base), &body.to_string())?;
@@ -383,19 +400,20 @@ fn tidy(text: &str, max_tokens: usize) -> String {
     format!("{}…", cut[..end].trim_end())
 }
 
-/// Las API configuradas (las que tienen key), en orden.
-pub fn configured(store: Arc<Store>, config: &WebConfig, keys: &dyn KeyStore) -> Vec<AnswerClient> {
-    let client = Client::new(store);
+/// Las API configuradas (las que tienen key y no quedaron apagadas en `apis.toml`), en orden,
+/// con el modelo y la URL elegidos.
+pub fn configured(client: &Client, keys: &dyn KeyStore, apis: &Apis) -> Vec<AnswerClient> {
     PROVIDERS
         .iter()
+        .filter(|p| apis.enabled(p.name))
         .filter_map(|p| {
-            let key = p.auth.key(p.name, config, keys)?;
-            Some(AnswerClient::new(
-                p,
-                &client,
-                &key,
-                config.models.get(p.name).cloned(),
-            ))
+            let key = p.auth.key(keys)?;
+            let entry = apis.entry(p.name);
+            let answering = AnswerClient::new(p, client, &key, entry.and_then(|e| e.model.clone()));
+            Some(match entry.and_then(|e| e.url.as_deref()) {
+                Some(url) => answering.with_base(url),
+                None => answering,
+            })
         })
         .collect()
 }
@@ -457,6 +475,32 @@ mod tests {
             responses_parse(grok).unwrap().citations[0].1,
             "https://x.dev/a"
         );
+    }
+
+    #[test]
+    fn perplexity_sends_a_level_as_effort_and_anything_else_as_model() {
+        let (path, body) = perplexity_request("q", "fast", 100);
+        assert_eq!(path, "/v1/responses");
+        assert_eq!(
+            (body["effort"].as_str(), body.get("model")),
+            (Some("fast"), None)
+        );
+        let (_, body) = perplexity_request("q", "openai/gpt-6-luna", 100);
+        assert_eq!(
+            (body["model"].as_str(), body.get("effort")),
+            (Some("openai/gpt-6-luna"), None)
+        );
+    }
+
+    #[test]
+    fn the_defaults_are_the_lightest_models() {
+        let model = |name: &str| PROVIDERS.iter().find(|p| p.name == name).unwrap().model;
+        assert_eq!(model("openai"), "gpt-6-luna");
+        assert_eq!(model("perplexity"), "fast");
+        assert_eq!(model("gemini"), "gemini-3.5-flash-lite");
+        assert_eq!(model("grok"), "grok-4.7");
+        // el Manager ofrece como mucho una alternativa, distinta del recomendado
+        assert!(PROVIDERS.iter().all(|p| p.alternative != Some(p.model)));
     }
 
     #[test]

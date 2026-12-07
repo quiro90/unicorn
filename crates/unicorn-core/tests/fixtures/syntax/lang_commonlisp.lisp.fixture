@@ -1,0 +1,17 @@
+(defpackage :paint (:use :cl))
+(in-package :paint)
+
+;; Suma dos enteros.
+(defun add (a b)
+  (+ a b))
+
+(defmacro twice (x)
+  `(* 2 ,x))
+
+(defclass canvas ()
+  ((zoom :initarg :zoom)))
+
+(defmethod set-zoom ((c canvas) v)
+  (setf (slot-value c 'zoom) v))
+
+(defvar *max-layers* 8)

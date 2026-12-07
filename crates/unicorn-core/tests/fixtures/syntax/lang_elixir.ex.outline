@@ -1,0 +1,7 @@
+1-16 @1 module Paint.Canvas | defmodule Paint.Canvas do | parent
+7-7 @7 function Paint.Canvas.add | def add(a, b), do: a + b |
+9-11 @9 function Paint.Canvas.set_zoom | def set_zoom(canvas, v) do |
+13-13 @13 function Paint.Canvas.helper | defp helper(x), do: x |
+15-15 @15 function Paint.Canvas.twice | defmacro twice(x), do: quote(do: unquote(x) * 2) |
+18-24 @18 module Paint.CanvasTest | defmodule Paint.CanvasTest do | parent
+21-23 @21 function Paint.CanvasTest.adds | test "adds" do | test

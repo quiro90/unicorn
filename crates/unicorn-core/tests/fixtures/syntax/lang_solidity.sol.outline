@@ -1,0 +1,9 @@
+6-21 @7 contract Canvas | contract Canvas is Ownable | parent
+10-10 @10 event Canvas.Zoomed | event Zoomed(uint256 value); |
+12-15 @12 modifier Canvas.onlyPositive | modifier onlyPositive(uint256 v) |
+17-20 @17 method Canvas.setZoom | function setZoom(uint256 v) public onlyPositive(v) |
+23-25 @23 interface IShape | interface IShape | parent
+24-24 @24 method IShape.area | function area() external view returns (uint256); |
+27-31 @27 library MathLib | library MathLib | parent
+28-30 @28 method MathLib.add | function add(uint256 a, uint256 b) internal pure returns (uint256) |
+header 1-4

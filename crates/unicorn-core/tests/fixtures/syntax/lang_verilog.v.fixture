@@ -1,0 +1,13 @@
+// Sumador.
+module adder (
+    input  [7:0] a,
+    input  [7:0] b,
+    output [7:0] sum
+);
+    assign sum = a + b;
+
+    function [7:0] twice;
+        input [7:0] x;
+        twice = x << 1;
+    endfunction
+endmodule

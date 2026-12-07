@@ -12,13 +12,21 @@ export type Page = 'home' | 'agents' | 'api' | 'stats' | 'memory' | 'installed' 
 // pages es el orden de la barra lateral (y de Ctrl+1…8).
 export const pages: Page[] = ['home', 'agents', 'api', 'stats', 'memory', 'installed', 'settings', 'advanced']
 
-// Draft es lo marcado en la ventana. keys guarda solo claves nuevas, en memoria, hasta Apply.
+// Choice es el modelo y la URL elegidos para un proveedor; vacíos, lo recomendado.
+export interface Choice {
+  model: string
+  url: string
+}
+
+// Draft es lo marcado en la ventana. keys guarda solo claves nuevas, en memoria, hasta Apply;
+// choices, el modelo y la URL de cada proveedor (van a apis.toml).
 export interface Draft {
   clients: SvelteSet<string>
   claude: SvelteSet<string>
   codex: SvelteSet<string>
   providers: SvelteSet<string>
   keys: SvelteMap<string, string>
+  choices: SvelteMap<string, Choice>
   addPath: boolean
   shortcut: boolean
 }
@@ -82,6 +90,7 @@ class AppState {
       codex: new SvelteSet((s.codexProfiles ?? []).filter((p) => p.selected).map((p) => p.path)),
       providers: new SvelteSet((s.providers ?? []).filter((p) => p.configured).map((p) => p.name)),
       keys: new SvelteMap(),
+      choices: new SvelteMap((s.providers ?? []).map((p) => [p.name, { model: p.model, url: p.url }])),
       addPath: s.installed ? s.onPath : old.addPath,
       shortcut: s.installed ? s.shortcut : old.shortcut,
     }
@@ -94,7 +103,10 @@ class AppState {
       clients: [...d.clients],
       claudeProfiles: [...d.claude],
       codexProfiles: [...d.codex],
-      providers: [...d.providers].map((name) => ({ name, key: d.keys.get(name) ?? '' })),
+      providers: [...d.providers].map((name) => {
+        const choice = d.choices.get(name) ?? { model: '', url: '' }
+        return { name, key: d.keys.get(name) ?? '', model: choice.model, url: choice.url }
+      }),
       addPath: d.addPath,
       shortcut: d.shortcut,
     }
@@ -157,7 +169,7 @@ class AppState {
 }
 
 function emptyDraft(): Draft {
-  return { clients: new SvelteSet(), claude: new SvelteSet(), codex: new SvelteSet(), providers: new SvelteSet(), keys: new SvelteMap(), addPath: true, shortcut: false }
+  return { clients: new SvelteSet(), claude: new SvelteSet(), codex: new SvelteSet(), providers: new SvelteSet(), keys: new SvelteMap(), choices: new SvelteMap(), addPath: true, shortcut: false }
 }
 
 export function errorText(err: unknown): string {
