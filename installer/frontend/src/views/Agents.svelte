@@ -2,7 +2,6 @@
   import { app } from '../lib/app.svelte'
   import { applyDraft } from '../lib/actions'
   import Heading from './Heading.svelte'
-  import ApplyBar from './ApplyBar.svelte'
   import AgentCards from '../components/AgentCards.svelte'
   import Note from '../components/Note.svelte'
   import Icon from '../components/Icon.svelte'
@@ -14,4 +13,3 @@
 </Heading>
 <Note>{app.t('Los hooks dependen del agente: Codex pide aprobarlos con /hooks y Qoder necesita reiniciar el IDE. Sin carpeta de skills documentada, se omite la skill.', 'Hooks depend on the agent: Codex asks to approve them with /hooks and Qoder needs an IDE restart. Without a documented skills folder, the skill is skipped.')}</Note>
 <AgentCards />
-<ApplyBar />

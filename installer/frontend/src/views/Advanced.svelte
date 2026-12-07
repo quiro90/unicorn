@@ -145,19 +145,29 @@
     return `${s.key} · ${app.t('rango', 'range')} ${range} · ${app.t('por defecto', 'default')} ${number(s.default, s)}`
   }
 
-  async function save() {
-    if (pending.length === 0 || saving) return
+  // save devuelve si quedó guardado: el aviso de cambios sin guardar sigue solo en ese caso
+  async function save(): Promise<boolean> {
+    if (pending.length === 0) return true
+    if (saving) return false
     saving = true
     try {
       await ManagerService.SetAdvanced(Object.fromEntries(pending))
       app.say(app.t('Guardado en unicorn.toml', 'Saved to unicorn.toml'))
       await load()
+      return true
     } catch (err) {
       app.say(errorText(err), true)
+      return false
     } finally {
       saving = false
     }
   }
+
+  // el borrador vive en esta página: al salir o cerrar con algo pendiente, la app pregunta
+  $effect(() => {
+    app.guard = { dirty: () => pending.length > 0, save, discard: () => draft.clear() }
+    return () => (app.guard = null)
+  })
 
   // vuelve una clave a su valor por defecto: descarta el borrador y, si estaba guardada, la saca
   // del archivo
@@ -179,7 +189,17 @@
 </script>
 
 <Heading eyebrow={app.t('Ajustes finos', 'Fine tuning')} title={app.t('Avanzado', 'Advanced')}
-  text={app.t('Cuánto devuelve Unicorn y cuánto ruido entra en cada búsqueda. Pasá el mouse sobre un nombre para ver la clave, el rango y el valor por defecto.', 'How much Unicorn returns and how much noise gets into each search. Hover a name to see the key, the range and the default.')} />
+  text={app.t('Cuánto devuelve Unicorn y cuánto ruido entra en cada búsqueda. Pasá el mouse sobre un nombre para ver la clave, el rango y el valor por defecto.', 'How much Unicorn returns and how much noise gets into each search. Hover a name to see the key, the range and the default.')}>
+  {#snippet action()}
+    {#if tab !== 'llama' && items}
+      <div class="actions">
+        {#if pending.length}<small>{pending.length} {app.t(pending.length === 1 ? 'cambio sin guardar' : 'cambios sin guardar', pending.length === 1 ? 'unsaved change' : 'unsaved changes')}</small>{/if}
+        <button type="button" class="btn" disabled={!pending.length} onclick={() => draft.clear()}>{app.t('Descartar cambios', 'Discard changes')}</button>
+        <button type="button" class="btn primary" disabled={!pending.length || saving} onclick={save}><Icon name="check" />{app.t('Guardar', 'Save')}</button>
+      </div>
+    {/if}
+  {/snippet}
+</Heading>
 
 {#if tab !== 'llama'}
 <div class="notice warn" role="note">
@@ -255,13 +275,8 @@
     {/each}
   </div>
 
-  <div class="foot">
+  <div class="foot right">
     <button type="button" class="btn danger" onclick={() => (confirmReset = true)}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button>
-    <div class="actions">
-      {#if pending.length}<small>{pending.length} {app.t(pending.length === 1 ? 'cambio sin guardar' : 'cambios sin guardar', pending.length === 1 ? 'unsaved change' : 'unsaved changes')}</small>{/if}
-      <button type="button" class="btn" disabled={!pending.length} onclick={() => draft.clear()}>{app.t('Descartar cambios', 'Discard changes')}</button>
-      <button type="button" class="btn primary" disabled={!pending.length || saving} onclick={save}><Icon name="check" />{app.t('Guardar', 'Save')}</button>
-    </div>
   </div>
 {/if}
 
@@ -303,7 +318,7 @@
   .control.bad input, .control.bad textarea { border-color: var(--red); outline-color: var(--red) }
   .unit { width: 70px; font-size: 12px; color: var(--muted) }
   :global(.dark) .control input[type='number'], :global(.dark) .control textarea { background: #242a2c; border-color: #3d4946 }
-  .foot .actions { display: flex; align-items: center; gap: 10px }
-  .foot small { color: var(--muted) }
+  .actions { display: flex; align-items: center; gap: 10px; flex: none }
+  .actions small { color: var(--muted) }
   .muted { color: var(--muted) }
 </style>

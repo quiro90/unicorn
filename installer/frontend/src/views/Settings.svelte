@@ -2,10 +2,9 @@
   import { app, type Lang } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { Diagnostics } from '../../bindings/github.com/quiro90/unicorn/installer'
-  import { reapply, setPath, setShortcut } from '../lib/actions'
+  import { reapply } from '../lib/actions'
   import Heading from './Heading.svelte'
   import Icon from '../components/Icon.svelte'
-  import Toggle from '../components/Toggle.svelte'
   import Modal from '../components/Modal.svelte'
 
   let diag = $state<Diagnostics | null>(null)
@@ -40,16 +39,6 @@
         <select id="lang" class="inline" value={app.lang} onchange={(e) => app.setLang(e.currentTarget.value as Lang)}>
           <option value="es">Español</option><option value="en">English</option>
         </select>
-      </div>
-      <div class="listrow">
-        <span class="tile-icon"><Icon name="terminal" /></span>
-        <div class="body"><h3>{app.t('PATH del usuario', 'User PATH')}</h3><p>{app.t('Desactivado: unicorn no se encuentra desde la terminal.', 'Off: unicorn is not found from the terminal.')}</p></div>
-        <Toggle on={s?.onPath ?? false} label={app.t('PATH del usuario', 'User PATH')} onchange={setPath} />
-      </div>
-      <div class="listrow">
-        <span class="tile-icon"><Icon name="link" /></span>
-        <div class="body"><h3>{app.t('Acceso directo al Manager', 'Manager shortcut')}</h3><p>{app.t('En el menú del sistema.', 'In the system menu.')}</p></div>
-        <Toggle on={s?.shortcut ?? false} label={app.t('Acceso directo', 'Shortcut')} onchange={setShortcut} />
       </div>
     </div>
   </div>
@@ -87,7 +76,7 @@
   <Modal title={app.t('Diagnóstico', 'Diagnostics')} size="wide" onclose={() => (diag = null)}>
     <div class="log mono">
       <div>unicorn --version: {d.version || app.t('sin respuesta', 'no answer')}</div>
-      {#each [[app.t('binario', 'binary'), d.binary], ['manager', d.manager], ['unicorn.toml', d.config], ['stats.json', d.stats], [app.t('acceso directo', 'shortcut'), d.shortcut]] as [name, st]}
+      {#each [[app.t('binario', 'binary'), d.binary], ['manager', d.manager], ['unicorn.toml', d.config], ['stats.json', d.stats], [app.t('acceso directo', 'shortcut'), d.shortcut], [app.t('acceso en el Escritorio', 'desktop shortcut'), d.desktop]] as [name, st]}
         {@const p = st as { path: string; exists: boolean }}
         <div class={p.exists ? '' : 'warn'}>{p.exists ? '✓' : '✗'} {name}: {p.path}</div>
       {/each}

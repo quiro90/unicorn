@@ -11,7 +11,7 @@ Agents explore a project with familiar tools such as `rg`, `find`, and `cat`. Un
 Unicorn keeps two local memories for each project. **File memory** learns which files change together or are used together and suggests other files to check. Optional **session memory** turns Claude Code and Codex conversations into notes by topic. With `unicorn recall "topic"`, an agent can pick up decisions, proposals, and open items when it resumes work.
 
 - **The usual tools, ranked:** Unicorn runs the real tool with your arguments (no shell), then ranks its output with BM25F, symbols (tree-sitter for 68 languages, from C, Python and TypeScript to Pascal, F#, Visual Basic and Fortran, plus a universal heuristic for any other code), a definition bonus and term proximity. If the tool is not installed, a built-in engine answers the same way.
-- **Stages within a budget:** `-- high relevance` with the best hits and their code (~800 tokens), `-- low relevance` with the rest in the tool's own format (~1 100 tokens in total), `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls. When file memory finds a relevant relationship, `-- often used with:` suggests other files to check.
+- **Stages within a budget:** `-- high relevance` with the best hits and their code (~700 tokens), `-- low relevance` with the rest in the tool's own format (~1 000 tokens in total), `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls. When file memory finds a relevant relationship, `-- often used with:` suggests other files to check.
 - **`--words` and `--weight`:** the only additions. They say what you are looking for, so Unicorn can rank; with `--words` alone Unicorn builds the search itself.
 - **Documents and archives:** `.docx`, `.xlsx` and `.pptx` (and LibreOffice's `.odt`, `.ods`, `.odp`) are read and searched as Markdown; `.zip`, `.7z` and `.tar.gz` work like folders (`unicorn cat backup.zip/src/a.rs`), read in memory with nothing extracted.
 - **Web:** `unicorn web "question"` runs its own search engine (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, plus Brave Search or Perplexity Search with a key) and, if you set one up, asks a smart API (Brave Answers, Gemini, Perplexity, OpenAI or Grok) at the same time: you get a short answer with sources and the best pages. `unicorn web URL`, `unicorn curl` and `Invoke-WebRequest` return only the parts of a page that answer; downloads and sends run the real tool as-is.
@@ -39,7 +39,7 @@ The web reader selects passages from each source and preserves their wording and
    1. language;
    2. agents, and which Claude Code and Codex profiles if you have more than one (`~/.claude*`, `~/.codex*`);
    3. web services (optional): smart APIs (Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, tried one at a time in that order) and paid search engines (Brave Search, Perplexity Search). Each shows where to get the key; for the same account, an empty key reuses the other one;
-   4. PATH and a shortcut to the Manager in the system menu.
+   4. a summary to confirm. The user PATH and a shortcut to the Manager (desktop and system menu) are always added.
 3. Open a new terminal and check the install with `unicorn admin status`.
 
 The Manager writes:
@@ -50,7 +50,9 @@ The Manager writes:
 - with session memory on, `llama-server` in `~/.unicorn/llama/` (or one you already have), the Gemma model in `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` in `unicorn.toml` and a scheduled task (Task Scheduler, systemd user timer or LaunchAgent) that processes conversations every 15 minutes by default;
 - each API key in the system secure store (Credential Manager, Keychain, Secret Service), never in a file;
 - for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries and keeps a `.bak-unicorn` backup. Codex asks once to approve the hook with `/hooks`;
-- optionally, a shortcut: Start menu (Windows), `~/.local/share/applications` (Linux) or `~/Applications` (macOS).
+- a shortcut on the desktop and in the system menu: Start menu (Windows), `~/.local/share/applications` (Linux) or `~/Applications` (macOS).
+
+Only the Manager in `~/.unicorn/bin` is used. Opening a newer `unicorn-manager` (a new release) while Unicorn is installed only offers **Update**: it replaces the installed `unicorn` and Manager, applies your choices again and opens the installed Manager.
 
 Use the Manager to configure agents, API services, and settings, view statistics, run diagnostics, or uninstall Unicorn. **Installed** shows the models and programs on disk (the Blink models, Gemma and each `llama-server`), which one session memory uses, and lets you download or delete what Unicorn installed. Under **Memories → File relations**, you can explore relationships or exclude projects. Under **Memories → Sessions**, you can enable session memory, calibrate the local model, schedule processing, and browse notes by project and topic. [Manager guide (Spanish)](.litespec/docs/instalador.md)
 
@@ -124,8 +126,8 @@ Sample output:
 
 ```toml
 [output]
-content_tokens = 800     # level 1: hits with code
-total_tokens = 1100      # both stages
+content_tokens = 700     # level 1: hits with code
+total_tokens = 1000      # both stages
 max_candidates = 10
 related_tokens = 120     # code: `-- related:` definitions the shown code calls, and callers (0 = off)
 [run]
@@ -142,7 +144,7 @@ content_tokens = 600     # page text, or the excerpts of a search without API
 footer_tokens = 50       # what was omitted and related links
 top = 3                  # search without API: pages summarized
 suggestions = 5          # search without API: one-line links
-answer_tokens = 1000     # answer of a smart API
+answer_tokens = 800      # answer of a smart API
 answer_top = 1           # with an answer: pages summarized
 answer_suggestions = 4
 answer_content_tokens = 300

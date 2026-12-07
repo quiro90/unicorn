@@ -7,6 +7,7 @@
   import type { SessionsStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
+  import OperationInline from '../components/OperationInline.svelte'
 
   let status = $state<SessionsStatus | null>(null)
   let argsText = $state('')
@@ -38,7 +39,7 @@
 
   async function recalibrate() {
     confirmCalibrate = false
-    await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate(), true)
+    await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate(), 'advanced')
     await refresh()
   }
 </script>
@@ -57,8 +58,9 @@
   {/each}
   <div class="foot">
     <button type="button" class="btn" disabled={!status?.calibrated?.length} onclick={() => call(() => ManagerService.SessionsResetArgs(), app.t('Flags calibrados', 'Calibrated flags'))}>{app.t('Volver a lo calibrado', 'Back to calibrated')}</button>
-    <button type="button" class="btn" disabled={running} onclick={() => (confirmCalibrate = true)}><Icon name="refresh" />{app.t('Calibrar de nuevo', 'Calibrate again')}</button>
+    <button type="button" class="btn" disabled={running || !!app.op?.running} onclick={() => (confirmCalibrate = true)}><Icon name="refresh" />{app.t('Calibrar de nuevo', 'Calibrate again')}</button>
   </div>
+  <OperationInline place="advanced" />
 </section>
 
 {#if confirmCalibrate}

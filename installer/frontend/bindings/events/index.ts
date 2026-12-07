@@ -9,6 +9,11 @@ import type {} from "../github.com/wailsapp/wails/v3/internal/eventdata.js";
 import "../github.com/wailsapp/wails/v3/internal/eventcreate.js";
 
 /**
+ * Name of the custom event "manager:close-requested".
+ */
+export const ManagerCloseRequested = "manager:close-requested";
+
+/**
  * Name of the custom event "manager:log".
  */
 export const ManagerLog = "manager:log";

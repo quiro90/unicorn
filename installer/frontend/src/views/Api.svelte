@@ -2,7 +2,6 @@
   import { app } from '../lib/app.svelte'
   import { applyDraft } from '../lib/actions'
   import Heading from './Heading.svelte'
-  import ApplyBar from './ApplyBar.svelte'
   import ProviderRows from '../components/ProviderRows.svelte'
   import Note from '../components/Note.svelte'
   import Icon from '../components/Icon.svelte'
@@ -14,4 +13,3 @@
 </Heading>
 <Note>{app.t('Los precios y cupos dependen de cada proveedor. El motor local no necesita estas claves.', 'Prices and quotas depend on each provider. The local engine does not need these keys.')}</Note>
 <ProviderRows />
-<ApplyBar />

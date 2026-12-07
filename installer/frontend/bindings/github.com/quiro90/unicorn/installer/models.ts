@@ -3,7 +3,7 @@
 
 /**
  * ApplyRequest es lo elegido en la ventana. Una clave vacía conserva la guardada o reutiliza
- * la de la otra etapa de la misma cuenta. AddPath y Shortcut en falso no quitan nada.
+ * la de la otra etapa de la misma cuenta.
  */
 export interface ApplyRequest {
     "language": string;
@@ -11,8 +11,6 @@ export interface ApplyRequest {
     "claudeProfiles": string[] | null;
     "codexProfiles": string[] | null;
     "providers": ProviderRequest[] | null;
-    "addPath": boolean;
-    "shortcut": boolean;
 }
 
 /**
@@ -54,6 +52,7 @@ export interface Diagnostics {
     "stats": PathStatus;
     "onPath": boolean;
     "shortcut": PathStatus;
+    "desktop": PathStatus;
     "models": ModelInfo[] | null;
 }
 
@@ -435,6 +434,14 @@ export interface Setting {
 export interface State {
     "installed": boolean;
     "managerVersion": string;
+
+    /**
+     * Foreign: hay instalación y este ejecutable no es el Manager instalado; solo puede
+     * actualizarla. InstalledVersion es la del unicorn instalado y Upgrade, si este es más nuevo.
+     */
+    "foreign": boolean;
+    "installedVersion": string;
+    "upgrade": boolean;
     "language": string;
     "clients": ClientState[] | null;
     "claudeProfiles": ProfileState[] | null;
@@ -446,8 +453,6 @@ export interface State {
      */
     "apisError": string;
     "freeEngines": string[] | null;
-    "onPath": boolean;
-    "shortcut": boolean;
     "home": string;
     "config": string;
     "bin": string;

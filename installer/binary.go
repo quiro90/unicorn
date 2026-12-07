@@ -12,6 +12,16 @@ import (
 	"time"
 )
 
+// launchDetached abre un ejecutable sin esperarlo ni atarlo a este proceso.
+func launchDetached(path string) error {
+	cmd := exec.Command(path)
+	cmd.Dir = filepath.Dir(path)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
 // installBinary copia el binario de unicorn a <home>/bin y devuelve su ruta.
 func installBinary(home string, payload fs.FS, lang language) (string, error) {
 	source, err := openPayloadBinary(payload, lang)
@@ -78,7 +88,8 @@ func copySelf(home, self string, lang language) (string, error) {
 		return err
 	})
 	if err != nil {
-		return "", fmt.Errorf(lang.text("no se pudo copiar el manager a %s: %w", "could not copy the manager to %s: %w"), target, err)
+		return "", fmt.Errorf(lang.text("no se pudo copiar el manager a %s (si el Unicorn Manager instalado está abierto, cerralo y probá de nuevo): %w",
+			"could not copy the manager to %s (if the installed Unicorn Manager is open, close it and try again): %w"), target, err)
 	}
 	return target, nil
 }

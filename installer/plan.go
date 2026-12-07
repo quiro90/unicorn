@@ -18,10 +18,6 @@ type Plan struct {
 	CodexProfiles  []string
 	// Providers son las API elegidas, con su clave (que solo va al almacén seguro).
 	Providers []choice
-	// AddPath agrega <home>/bin al PATH del usuario; en falso no se toca (quitarlo es aparte).
-	AddPath bool
-	// Shortcut crea el acceso directo al manager; en falso no se toca.
-	Shortcut bool
 	// Modify indica que ya había una instalación (solo cambia lo que se informa).
 	Modify bool
 }
@@ -39,7 +35,7 @@ func (plan Plan) profiles() profiles { return profiles{plan.ClaudeProfiles, plan
 
 // newPlan valida lo pedido en la ventana contra lo que hay en el equipo y arma el Plan.
 func newPlan(req ApplyRequest, env environment, lang language) (Plan, error) {
-	plan := Plan{Lang: lang, AddPath: req.AddPath, Shortcut: req.Shortcut, Modify: installedBefore(env)}
+	plan := Plan{Lang: lang, Modify: installedBefore(env)}
 	for _, name := range req.Clients {
 		i := indexOfClient(name)
 		if i < 0 {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 )
 
 // ManagerService es lo que la ventana puede pedirle a Go (Wails genera sus bindings TS en
@@ -14,6 +15,8 @@ type ManagerService struct {
 	env  environment
 	emit func(name string, data any)
 	busy sync.Mutex
+	// unsaved lo marca la ventana: hay cambios sin aplicar o sin guardar
+	unsaved atomic.Bool
 }
 
 func newManagerService(env environment, emit func(name string, data any)) *ManagerService {
@@ -21,15 +24,13 @@ func newManagerService(env environment, emit func(name string, data any)) *Manag
 }
 
 // ApplyRequest es lo elegido en la ventana. Una clave vacía conserva la guardada o reutiliza
-// la de la otra etapa de la misma cuenta. AddPath y Shortcut en falso no quitan nada.
+// la de la otra etapa de la misma cuenta.
 type ApplyRequest struct {
 	Language       string            `json:"language"`
 	Clients        []string          `json:"clients"`
 	ClaudeProfiles []string          `json:"claudeProfiles"`
 	CodexProfiles  []string          `json:"codexProfiles"`
 	Providers      []ProviderRequest `json:"providers"`
-	AddPath        bool              `json:"addPath"`
-	Shortcut       bool              `json:"shortcut"`
 }
 
 func (s *ManagerService) State() State { return currentState(s.env) }
@@ -43,6 +44,20 @@ func (s *ManagerService) Apply(req ApplyRequest) error {
 		}
 		return install(plan, s.env, ui)
 	})
+}
+
+// Update la llama un Manager que no es el instalado: pisa el binario y la copia del Manager con
+// los suyos (Reapply, con lo ya elegido) y abre el Manager instalado; la ventana se cierra sola.
+func (s *ManagerService) Update() error {
+	if err := s.Reapply(); err != nil {
+		return err
+	}
+	installed := filepath.Join(binDir(s.env.home), managerName())
+	if err := s.env.launch(installed); err != nil {
+		lang := initialLanguage(s.env)
+		return fmt.Errorf(lang.text("se actualizó, pero no se pudo abrir %s: %w", "it was updated, but %s could not be opened: %w"), installed, err)
+	}
+	return nil
 }
 
 // Reapply vuelve a instalar con lo que ya está configurado (binario, skill, hooks, modelos).
@@ -84,29 +99,6 @@ func (s *ManagerService) VerifyModels() error {
 	})
 }
 
-// SetPath agrega o quita <home>/bin del PATH del usuario.
-func (s *ManagerService) SetPath(on bool) error {
-	return s.run(initialLanguage(s.env), func(ui UI) error {
-		if on {
-			return addToUserPath(s.env, ui)
-		}
-		if _, _, err := s.env.path.Remove(binDir(s.env.home)); err != nil {
-			return fmt.Errorf(ui.Lang().text("no se pudo quitar %s del PATH: %w", "could not remove %s from the PATH: %w"), binDir(s.env.home), err)
-		}
-		return nil
-	})
-}
-
-// SetShortcut crea o quita el acceso directo a la copia del manager.
-func (s *ManagerService) SetShortcut(on bool) error {
-	return s.run(initialLanguage(s.env), func(ui UI) error {
-		if on {
-			return createShortcut(s.env, filepath.Join(binDir(s.env.home), managerName()), ui)
-		}
-		return removeShortcutFile(shortcutFile(s.env), ui.Lang())
-	})
-}
-
 // SetLanguage guarda el idioma en unicorn.toml (si ya hay instalación; si no, va con Apply).
 func (s *ManagerService) SetLanguage(lang string) error {
 	if !installedBefore(s.env) {
@@ -127,6 +119,21 @@ func (s *ManagerService) working() bool {
 		return false
 	}
 	return true
+}
+
+// SetUnsaved lo llama la ventana cada vez que cambia si hay algo sin aplicar o sin guardar.
+func (s *ManagerService) SetUnsaved(on bool) { s.unsaved.Store(on) }
+
+// closing decide qué hacer cuando el sistema pide cerrar (Alt+F4, barra de tareas): con una
+// operación en curso no se cierra; con cambios sin aplicar tampoco, y la ventana pregunta.
+func (s *ManagerService) closing() (cancel, ask bool) {
+	if s.working() {
+		return true, false
+	}
+	if s.unsaved.Load() {
+		return true, true
+	}
+	return false, false
 }
 
 // run hace una operación a la vez, con su registro y su progreso como eventos.

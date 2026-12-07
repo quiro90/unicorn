@@ -10,7 +10,7 @@
   }
 </script>
 
-{#if op && !op.notice}
+{#if op && !op.place}
   <Modal title={op.title} size="wide" closable={!op.running} onclose={close}>
     <OperationLog />
     {#snippet actions()}

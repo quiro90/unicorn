@@ -6,7 +6,6 @@
   import type { IconName } from '../lib/icons'
   import Icon from '../components/Icon.svelte'
   import Logo from '../components/Logo.svelte'
-  import Toggle from '../components/Toggle.svelte'
   import Note from '../components/Note.svelte'
   import AgentCards from '../components/AgentCards.svelte'
   import ProviderRows from '../components/ProviderRows.svelte'
@@ -124,13 +123,11 @@
         {/each}
         <div class="listrow">
           <span class="tile-icon"><Icon name="terminal" /></span>
-          <div class="body"><h3>{app.t('Añadir al PATH del usuario', 'Add to the user PATH')}</h3><p>{app.t('Para usar unicorn desde una terminal nueva; los hooks lo necesitan si la ruta tiene espacios.', 'To use unicorn from a new terminal; hooks need it if the path has spaces.')}</p></div>
-          <Toggle on={app.draft.addPath} label={app.t('Añadir al PATH', 'Add to PATH')} onchange={(on) => (app.draft.addPath = on)} />
+          <div class="body"><h3>{app.t('PATH del usuario', 'User PATH')}</h3><p>{app.t('unicorn y unicorn-manager quedan disponibles desde una terminal nueva; los hooks lo necesitan.', 'unicorn and unicorn-manager are available from a new terminal; hooks need it.')}</p></div>
         </div>
         <div class="listrow">
           <span class="tile-icon"><Icon name="link" /></span>
-          <div class="body"><h3>{app.t('Crear acceso directo', 'Create shortcut')}</h3><p>{app.t('Al Manager que queda en', 'To the Manager kept in')} <span class="mono">{app.state?.bin}</span></p></div>
-          <Toggle on={app.draft.shortcut} label={app.t('Crear acceso directo', 'Create shortcut')} onchange={(on) => (app.draft.shortcut = on)} />
+          <div class="body"><h3>{app.t('Acceso directo en el Escritorio y en el menú', 'Shortcut on the Desktop and in the menu')}</h3><p>{app.t('Al Manager que queda en', 'To the Manager kept in')} <span class="mono">{app.state?.bin}</span>: {app.t('es el único que se usa.', 'it is the only one used.')}</p></div>
         </div>
       </div>
     </section>

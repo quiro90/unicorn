@@ -12,6 +12,7 @@ import type * as main$0 from "../../../../quiro90/unicorn/installer/models.js";
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
+            "manager:close-requested": boolean;
             "manager:log": main$0.LogEvent;
             "manager:progress": main$0.ProgressEvent;
         }

@@ -12,6 +12,7 @@
   import Note from '../components/Note.svelte'
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
+  import OperationInline from '../components/OperationInline.svelte'
 
   const TABS = ['models', 'programs'] as const
   let tab = $state(app.takeTab(TABS, 'models'))
@@ -71,7 +72,7 @@
       `${s.path}. ` + app.t('Conviene calibrar de nuevo: los flags dependen del servidor y de la aceleración (unos minutos).', 'Calibrating again is advised: the flags depend on the server and the acceleration (a few minutes).'),
       app.t('Usar y calibrar', 'Use and calibrate'), async () => {
         await call(() => ManagerService.SessionsSetServer(s.path))
-        await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate(), true)
+        await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate(), 'installed')
       }, false)
   }
 
@@ -107,6 +108,7 @@
     <Icon name="terminal" />{app.t('Programas', 'Programs')}
   </button>
 </div>
+<OperationInline place="installed" />
 
 {#if tab === 'models'}
   <Note>{app.t('Revisar comprueba el SHA-256 de los Blink contra la revisión fija del catálogo y descarga lo que falte o no coincida.', 'Check verifies the Blink SHA-256 against the pinned catalog revision and downloads what is missing or wrong.')}</Note>

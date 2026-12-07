@@ -1,6 +1,6 @@
 # Manager · Barra de sistema, popups en Memorias y llama-server en Avanzado
 
-Estado del cambio: **implementing**: los pasos 01–03 están hechos y falta la revisión del usuario en la ventana. Iniciado el 2026-12-06. Explore confirmado el 2026-12-06. Implementación autorizada el 2026-12-06 («Sí, aplicalo»: pasos 01–03). Archivo: **no autorizado**.
+Estado del cambio: **done** (2026-12-07). Iniciado el 2026-12-06. Explore confirmado el 2026-12-06. Implementación autorizada el 2026-12-06 («Sí, aplicalo»: pasos 01–03). Archivo autorizado el 2026-12-07 («corresponde cerrar el spec actual como OK, todo»).
 
 ## Objetivo
 
@@ -58,4 +58,10 @@ Nota: hay otro spec activo, `2612061748-unicorn-modelos-api` (implemented, sin a
 ## Verificación global (2026-12-06)
 
 - `installer/frontend`: `npm run check` (0 errores, 0 avisos) y `npm run build` ok. No se tocaron Rust ni Go, así que no hacen falta sus checks.
-- Pendiente (usuario, ventana real): los casos de aceptación de cada paso. Closure: `pending-verification`.
+- Ventana real: el usuario la revisó y la dio por buena («los cambios … están bien», 2026-12-07; lo informó el usuario, no lo verificó el agente). Los ajustes que pidió después (botones de ventana contra el borde, crumb y scroll debajo de la barra) van en un spec nuevo.
+
+## Cierre
+
+- Docs: `.litespec/docs/instalador.md` (sección Ventana, Memorias, Memoria de sesiones y Avanzado). `index.md` no cambia.
+- Límites: el frontend no tiene test runner; el filtro tiene solo una prueba de humo con Node.
+- Closure: done.

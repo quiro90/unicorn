@@ -27,9 +27,9 @@ func testService(t *testing.T) (*ManagerService, *recordedEvents, *fakePath) {
 }
 
 func TestStateWithoutInstallation(t *testing.T) {
-	service, _, _ := testService(t)
+	service, _, paths := testService(t)
 	state := service.State()
-	if state.Installed || state.OnPath || state.Shortcut {
+	if state.Installed || state.Foreign || hasShortcut(service.env) || len(paths.dirs) != 0 {
 		t.Fatalf("sin instalación: %+v", state)
 	}
 	if len(state.Clients) != len(clients) || len(state.Providers) != len(providers) {
@@ -63,7 +63,6 @@ func TestApplyKeepsKeysInTheStoreOnly(t *testing.T) {
 		Language: "es", Clients: []string{claudeCodeName},
 		ClaudeProfiles: []string{filepath.Join(service.env.userHome, ".claude")},
 		Providers:      []ProviderRequest{{Name: "brave-answers", Key: secret}, {Name: "brave"}},
-		AddPath:        true, Shortcut: true,
 	})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, recorded.joined())
@@ -72,7 +71,7 @@ func TestApplyKeepsKeysInTheStoreOnly(t *testing.T) {
 		t.Error("la clave no llegó a las dos entradas")
 	}
 	state := service.State()
-	if !state.Installed || !state.OnPath || !state.Shortcut || len(paths.dirs) != 1 {
+	if !state.Installed || !hasShortcut(service.env) || len(paths.dirs) != 1 {
 		t.Errorf("estado tras instalar: %+v", state)
 	}
 	configured := 0
@@ -165,36 +164,20 @@ func TestReapplyKeepsTheConfiguration(t *testing.T) {
 	}
 }
 
-func TestUninstallRemovesTheShortcut(t *testing.T) {
+func TestUninstallRemovesBothShortcuts(t *testing.T) {
 	service, _, _ := testService(t)
-	if err := service.Apply(ApplyRequest{Language: "es", Shortcut: true}); err != nil {
+	if err := service.Apply(ApplyRequest{Language: "es"}); err != nil {
 		t.Fatal(err)
 	}
 	if !hasShortcut(service.env) {
-		t.Fatal("falta el acceso directo")
+		t.Fatal("instalar siempre crea el acceso directo en el menú y en el Escritorio")
 	}
 	if err := service.Uninstall(); err != nil {
 		t.Fatal(err)
 	}
-	if hasShortcut(service.env) {
-		t.Error("la desinstalación dejó el acceso directo")
-	}
-}
-
-func TestSetShortcutAndPathToggle(t *testing.T) {
-	service, _, paths := testService(t)
-	if err := service.Apply(ApplyRequest{Language: "es"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, on := range []bool{true, false} {
-		if err := service.SetShortcut(on); err != nil {
-			t.Fatal(err)
-		}
-		if err := service.SetPath(on); err != nil {
-			t.Fatal(err)
-		}
-		if hasShortcut(service.env) != on || (len(paths.dirs) == 1) != on {
-			t.Errorf("con %v: acceso %v, PATH %v", on, hasShortcut(service.env), paths.dirs)
+	for _, file := range []string{shortcutFile(service.env), desktopShortcutFile(service.env)} {
+		if _, err := os.Stat(file); err == nil {
+			t.Errorf("la desinstalación dejó %s", file)
 		}
 	}
 }
@@ -205,6 +188,22 @@ func TestOneOperationAtATime(t *testing.T) {
 	defer service.busy.Unlock()
 	if err := service.VerifyModels(); err == nil {
 		t.Fatal("se esperaba que rechazara una segunda operación")
+	}
+}
+
+func TestClosingWaitsForOperationsAndAsksForUnsavedChanges(t *testing.T) {
+	service, _, _ := testService(t)
+	if cancel, ask := service.closing(); cancel || ask {
+		t.Fatalf("sin nada pendiente cierra: cancel=%v ask=%v", cancel, ask)
+	}
+	service.SetUnsaved(true)
+	if cancel, ask := service.closing(); !cancel || !ask {
+		t.Fatalf("con cambios sin aplicar pregunta: cancel=%v ask=%v", cancel, ask)
+	}
+	service.busy.Lock()
+	defer service.busy.Unlock()
+	if cancel, ask := service.closing(); !cancel || ask {
+		t.Fatalf("con una operación no cierra ni pregunta: cancel=%v ask=%v", cancel, ask)
 	}
 }
 
@@ -266,7 +265,7 @@ func TestDiagnoseReportsInstallation(t *testing.T) {
 	if d := service.Diagnostics(); d.Binary.Exists || d.Version != "" || len(d.Models) != 2 {
 		t.Fatalf("sin instalación: %+v", d)
 	}
-	if err := service.Apply(ApplyRequest{Language: "es", AddPath: true}); err != nil {
+	if err := service.Apply(ApplyRequest{Language: "es"}); err != nil {
 		t.Fatal(err)
 	}
 	d := service.Diagnostics()
@@ -353,5 +352,77 @@ func TestErrorsFollowTheLanguage(t *testing.T) {
 		if err := writeMemoryBudget(t.TempDir(), 1, lang); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", lang, err)
 		}
+	}
+}
+
+func TestForeignManagerOnlyUpdatesAndCopiesBothBinaries(t *testing.T) {
+	service, _, _ := testService(t)
+	if err := service.Apply(ApplyRequest{Language: "es"}); err != nil {
+		t.Fatal(err)
+	}
+	if service.State().Foreign {
+		t.Fatal("el Manager instalado no es ajeno")
+	}
+	downloaded := filepath.Join(t.TempDir(), managerName())
+	if err := os.WriteFile(downloaded, []byte("manager nuevo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var launched string
+	service.env.self = downloaded
+	service.env.launch = func(path string) error { launched = path; return nil }
+	state := service.State()
+	if !state.Foreign || state.InstalledVersion != "0.0.0-test" {
+		t.Fatalf("otro ejecutable con instalación solo puede actualizar: %+v", state)
+	}
+	if err := service.Update(); err != nil {
+		t.Fatal(err)
+	}
+	installed := filepath.Join(binDir(service.env.home), managerName())
+	if got := readText(t, installed); got != "manager nuevo" {
+		t.Errorf("no se pisó la copia del Manager: %q", got)
+	}
+	if got := readText(t, unicornBin(service.env.home)); got != "binario falso" {
+		t.Errorf("no se copió el binario: %q", got)
+	}
+	if !samePath(launched, installed, true) {
+		t.Errorf("se abrió %q y no el Manager instalado", launched)
+	}
+	service.env.self = installed
+	if service.State().Foreign {
+		t.Error("desde la copia instalada se usa normalmente")
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{
+		{"v0.5.3", "0.5.2", 1}, {"v0.5.2", "unicorn 0.5.2", 0}, {"0.4.9", "0.5.0", -1},
+		{"v0.10.0", "0.9.9", 1}, {"dev", "0.5.2", 1}, {"0.5.2", "", 1},
+	} {
+		if got := compareVersions(c.a, c.b); got != c.want {
+			t.Errorf("compareVersions(%q, %q) = %d, quiero %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+func TestXdgDesktopDir(t *testing.T) {
+	home, config := t.TempDir(), t.TempDir()
+	getenv := func(name string) string {
+		if name == "XDG_CONFIG_HOME" {
+			return config
+		}
+		return ""
+	}
+	if got := xdgDesktopDir(home, getenv); got != filepath.Join(home, "Desktop") {
+		t.Errorf("sin user-dirs.dirs: %s", got)
+	}
+	dirs := "# comentario\nXDG_DOCUMENTS_DIR=\"$HOME/Documentos\"\nXDG_DESKTOP_DIR=\"$HOME/Escritorio\"\n"
+	if err := os.WriteFile(filepath.Join(config, "user-dirs.dirs"), []byte(dirs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := xdgDesktopDir(home, getenv); got != filepath.Join(home, "Escritorio") {
+		t.Errorf("con XDG_DESKTOP_DIR: %s", got)
 	}
 }

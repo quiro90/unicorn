@@ -21,6 +21,7 @@ func init() {
 	// eventos con tipo: el generador de bindings los expone tipados al frontend
 	application.RegisterEvent[LogEvent](eventLog)
 	application.RegisterEvent[ProgressEvent](eventProgress)
+	application.RegisterEvent[bool](eventCloseRequested)
 }
 
 func main() {
@@ -52,11 +53,15 @@ func main() {
 		BackgroundColour: application.NewRGB(212, 243, 235),
 		URL:              "/",
 	})
-	// cerrar a mitad de una descarga o una calibración deja archivos a medias: mientras hay una
-	// operación, Alt+F4 o la barra de tareas no cierran (la ventana avisa con su propio botón)
+	// cerrar a mitad de una descarga o una calibración deja archivos a medias, y con cambios sin
+	// aplicar se perderían: Alt+F4 o la barra de tareas no cierran; con cambios, la ventana pregunta
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if service.working() {
+		cancel, ask := service.closing()
+		if cancel {
 			e.Cancel()
+		}
+		if ask {
+			app.Event.Emit(eventCloseRequested, true)
 		}
 	})
 	if err := app.Run(); err != nil {

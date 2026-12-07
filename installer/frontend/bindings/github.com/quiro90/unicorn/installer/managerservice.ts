@@ -278,17 +278,10 @@ export function SetMemoryBudget(mb: number): $CancellablePromise<void> {
 }
 
 /**
- * SetPath agrega o quita <home>/bin del PATH del usuario.
+ * SetUnsaved lo llama la ventana cada vez que cambia si hay algo sin aplicar o sin guardar.
  */
-export function SetPath(on: boolean): $CancellablePromise<void> {
-    return $Call.ByID(3722621809, on);
-}
-
-/**
- * SetShortcut crea o quita el acceso directo a la copia del manager.
- */
-export function SetShortcut(on: boolean): $CancellablePromise<void> {
-    return $Call.ByID(2431957148, on);
+export function SetUnsaved(on: boolean): $CancellablePromise<void> {
+    return $Call.ByID(442902336, on);
 }
 
 export function State(): $CancellablePromise<$models.State> {
@@ -305,6 +298,14 @@ export function Stats(): $CancellablePromise<$models.Stats> {
  */
 export function Uninstall(): $CancellablePromise<void> {
     return $Call.ByID(2685153108);
+}
+
+/**
+ * Update la llama un Manager que no es el instalado: pisa el binario y la copia del Manager con
+ * los suyos (Reapply, con lo ya elegido) y abre el Manager instalado; la ventana se cierra sola.
+ */
+export function Update(): $CancellablePromise<void> {
+    return $Call.ByID(2288183259);
 }
 
 /**

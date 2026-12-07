@@ -6,11 +6,22 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
 )
 
 func shortcutFileName() string { return shortcutTitle + ".lnk" }
+
+// defaultDesktopDir es el Escritorio real del usuario: puede estar redirigido (OneDrive), por
+// eso se pregunta al sistema y no se arma con el home.
+func defaultDesktopDir(userHome string, _ func(string) string) string {
+	if dir, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, 0); err == nil && dir != "" {
+		return dir
+	}
+	return filepath.Join(userHome, "Desktop")
+}
 
 // defaultShortcutDir es la carpeta de programas del Menú Inicio del usuario.
 func defaultShortcutDir(userHome string, getenv func(string) string) string {

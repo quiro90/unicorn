@@ -6,8 +6,8 @@
 //!
 //! ```toml
 //! [output]
-//! content_tokens = 800    # nivel 1: los mejores con contenido
-//! total_tokens = 1100     # nivel 1 + nivel 2
+//! content_tokens = 700    # nivel 1: los mejores con contenido
+//! total_tokens = 1000     # nivel 1 + nivel 2
 //! max_candidates = 10     # resultados con contenido
 //! related_tokens = 120    # anexo de definiciones que usa el código mostrado (0 = sin anexo)
 //! related_max = 3         # definiciones del anexo `-- related:` (0 = sin anexo)
@@ -59,7 +59,7 @@
 //! footer_tokens = 50     # pie: lo omitido y los enlaces relacionados
 //! top = 3                # búsqueda sin API: resultados con extracto
 //! suggestions = 5        # búsqueda sin API: resultados en una línea
-//! answer_tokens = 1000   # respuesta de una API inteligente
+//! answer_tokens = 800    # respuesta de una API inteligente
 //! answer_top = 1         # con respuesta de API: resultados con extracto
 //! answer_suggestions = 4
 //! answer_content_tokens = 300
@@ -98,8 +98,8 @@ pub struct Output {
 impl Default for Output {
     fn default() -> Self {
         Self {
-            content_tokens: 800,
-            total_tokens: 1100,
+            content_tokens: 700,
+            total_tokens: 1000,
             max_candidates: 10,
             related_tokens: 120,
             related_max: 3,
@@ -221,7 +221,7 @@ impl Default for WebLimits {
             footer_tokens: 50,
             top: 3,
             suggestions: 5,
-            answer_tokens: 1000,
+            answer_tokens: 800,
             answer_top: 1,
             answer_suggestions: 4,
             answer_content_tokens: 300,
@@ -1145,8 +1145,8 @@ mod tests {
     #[test]
     fn defaults_without_files() {
         let cfg = Config::parse(None, None, Some("es-AR".into())).unwrap();
-        assert_eq!(cfg.output.content_tokens, 800);
-        assert_eq!(cfg.output.total_tokens, 1100);
+        assert_eq!(cfg.output.content_tokens, 700);
+        assert_eq!(cfg.output.total_tokens, 1000);
         assert_eq!(cfg.output.max_candidates, 10);
         assert_eq!(cfg.run.max_lines, 5000);
         assert_eq!(cfg.run.timeout, Duration::from_secs(20));

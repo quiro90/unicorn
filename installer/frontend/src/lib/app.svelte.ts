@@ -4,7 +4,7 @@ import { Events, Window } from '@wailsio/runtime'
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
 import type { ApplyRequest, LogEvent, ProgressEvent, State } from '../../bindings/github.com/quiro90/unicorn/installer'
-import { ManagerLog, ManagerProgress } from '../../bindings/events'
+import { ManagerCloseRequested, ManagerLog, ManagerProgress } from '../../bindings/events'
 
 export type Lang = 'es' | 'en'
 export type Page = 'home' | 'agents' | 'api' | 'stats' | 'memory' | 'installed' | 'settings' | 'advanced'
@@ -27,14 +27,22 @@ export interface Draft {
   providers: SvelteSet<string>
   keys: SvelteMap<string, string>
   choices: SvelteMap<string, Choice>
-  addPath: boolean
-  shortcut: boolean
 }
+
+// Guard es el borrador propio de una vista (Avanzado): se pierde al salir, así que la app pregunta.
+export interface Guard {
+  dirty: () => boolean
+  save: () => Promise<boolean>
+  discard: () => void
+}
+
+// Leaving es una salida en espera de respuesta: cerrar la app o ir a otra página.
+export type Leaving = { close: true } | { close: false; page: Page; tab: string }
 
 export interface Operation {
   title: string
-  // notice: se muestra como aviso en una esquina (OperationToast) y no como diálogo
-  notice: boolean
+  // place: la página que la muestra en su tarjeta (OperationInline); vacía, en un diálogo
+  place: Page | ''
   running: boolean
   error: string
   log: LogEvent[]
@@ -55,6 +63,12 @@ class AppState {
   uninstalled = $state(false)
   // setup muestra el asistente: sin instalación al abrir, hasta que la persona lo cierra
   setup = $state(false)
+  guard = $state<Guard | null>(null)
+  leaving = $state<Leaving | null>(null)
+  // draftDirty: lo marcado en Agentes o Servicios API difiere de lo aplicado
+  draftDirty = $derived.by(() => this.#draftDiffers())
+  // unsaved: hay algo que se perdería al cerrar (Go lo sabe para Alt+F4 y la barra de tareas)
+  unsaved = $derived(this.draftDirty || (this.guard?.dirty() ?? false))
   #toastTimer: ReturnType<typeof setTimeout> | undefined
 
   t = (es: string, en: string) => (this.lang === 'en' ? en : es)
@@ -62,6 +76,27 @@ class AppState {
   go(page: Page, tab = '') {
     this.tab = tab
     this.page = page
+  }
+
+  // requestPage cambia de página, salvo que la actual tenga un borrador propio sin guardar.
+  requestPage(page: Page, tab = '') {
+    if (page !== this.page && this.guard?.dirty()) this.leaving = { close: false, page, tab }
+    else this.go(page, tab)
+  }
+
+  #draftDiffers(): boolean {
+    const s = this.state, d = this.draft
+    if (!s?.installed || this.setup) return false
+    const differs = (marked: Set<string>, applied: string[]) => marked.size !== applied.length || applied.some((x) => !marked.has(x))
+    if (differs(d.clients, (s.clients ?? []).filter((c) => c.selected).map((c) => c.name))) return true
+    if (differs(d.claude, (s.claudeProfiles ?? []).filter((p) => p.selected).map((p) => p.path))) return true
+    if (differs(d.codex, (s.codexProfiles ?? []).filter((p) => p.selected).map((p) => p.path))) return true
+    if (differs(d.providers, (s.providers ?? []).filter((p) => p.configured).map((p) => p.name))) return true
+    if ([...d.keys.values()].some((k) => k.trim() !== '')) return true
+    return (s.providers ?? []).some((p) => {
+      const c = d.choices.get(p.name)
+      return c != null && (c.model !== p.model || c.url !== p.url)
+    })
   }
 
   // takeTab devuelve la pestaña pedida si es una de las de la página, y la limpia.
@@ -83,7 +118,6 @@ class AppState {
   resetDraft() {
     const s = this.state
     if (!s) return
-    const old = this.draft
     this.draft = {
       clients: new SvelteSet((s.clients ?? []).filter((c) => c.selected).map((c) => c.name)),
       claude: new SvelteSet((s.claudeProfiles ?? []).filter((p) => p.selected).map((p) => p.path)),
@@ -91,8 +125,6 @@ class AppState {
       providers: new SvelteSet((s.providers ?? []).filter((p) => p.configured).map((p) => p.name)),
       keys: new SvelteMap(),
       choices: new SvelteMap((s.providers ?? []).map((p) => [p.name, { model: p.model, url: p.url }])),
-      addPath: s.installed ? s.onPath : old.addPath,
-      shortcut: s.installed ? s.shortcut : old.shortcut,
     }
   }
 
@@ -107,19 +139,17 @@ class AppState {
         const choice = d.choices.get(name) ?? { model: '', url: '' }
         return { name, key: d.keys.get(name) ?? '', model: choice.model, url: choice.url }
       }),
-      addPath: d.addPath,
-      shortcut: d.shortcut,
     }
   }
 
   // run ejecuta una operación del servicio mostrando su registro; devuelve si terminó bien.
-  // notice la muestra como aviso discreto: la ventana se sigue usando mientras corre.
-  async run(title: string, call: () => Promise<unknown>, notice = false): Promise<boolean> {
+  // place la muestra en la tarjeta de esa página: la ventana se sigue usando mientras corre.
+  async run(title: string, call: () => Promise<unknown>, place: Page | '' = ''): Promise<boolean> {
     if (this.op?.running) {
       this.say(this.t('Hay una operación en curso: esperá a que termine.', 'An operation is running: wait for it to finish.'), true)
       return false
     }
-    this.op = { title, notice, running: true, error: '', log: [], progress: null }
+    this.op = { title, place, running: true, error: '', log: [], progress: null }
     try {
       await call()
       this.op.running = false
@@ -153,23 +183,34 @@ class AppState {
     Events.On(ManagerProgress, (ev) => {
       if (this.op) this.op.progress = ev.data
     })
+    // Alt+F4 o la barra de tareas con cambios sin aplicar: Go frenó el cierre y pide preguntar
+    Events.On(ManagerCloseRequested, () => this.close())
   }
 
   minimise = () => Window.Minimise()
   toggleMaximise = () => Window.ToggleMaximise()
   // con una operación en curso no se cierra: dejaría una descarga o una calibración a medias
-  // (Go también cancela el cierre desde el sistema)
+  // (Go también cancela el cierre desde el sistema); con cambios sin aplicar, se pregunta
   close = () => {
     if (this.op?.running) {
       this.say(this.t('Esperá a que termine la operación en curso.', 'Wait for the running operation to finish.'), true)
       return
     }
+    if (this.unsaved) this.leaving = { close: true }
+    else this.closeNow()
+  }
+
+  // closeNow cierra sin preguntar: primero le avisa a Go que ya no hay nada que perder
+  closeNow = async () => {
+    this.leaving = null
+    await ManagerService.SetUnsaved(false)
     Window.Close()
   }
+
 }
 
 function emptyDraft(): Draft {
-  return { clients: new SvelteSet(), claude: new SvelteSet(), codex: new SvelteSet(), providers: new SvelteSet(), keys: new SvelteMap(), choices: new SvelteMap(), addPath: true, shortcut: false }
+  return { clients: new SvelteSet(), claude: new SvelteSet(), codex: new SvelteSet(), providers: new SvelteSet(), keys: new SvelteMap(), choices: new SvelteMap() }
 }
 
 export function errorText(err: unknown): string {

@@ -9,6 +9,7 @@
   import Metric from '../components/Metric.svelte'
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
+  import OperationInline from '../components/OperationInline.svelte'
   import { accelName, engineLabel, originName } from '../lib/llama'
   import { matches } from '../lib/filter'
 
@@ -91,8 +92,9 @@
       ? app.t(`Se descarga, con versión fija y verificación sha256: ${parts.join(' · ')}. `, `This downloads, pinned and sha256-verified: ${parts.join(' · ')}. `)
       : '') + app.t('Después se calibra llama-server en tu equipo (unos minutos) y se programa la tarea.', 'Then llama-server is calibrated on your machine (a few minutes) and the task is scheduled.')
     ask(app.t('¿Activar la memoria de sesiones?', 'Turn session memory on?'), text, app.t('Activar', 'Turn on'), async () => {
-      if (await app.run(app.t('Activando la memoria de sesiones', 'Turning session memory on'), () => ManagerService.SessionsEnable(choice, interval), true)) {
+      if (await app.run(app.t('Activando la memoria de sesiones', 'Turning session memory on'), () => ManagerService.SessionsEnable(choice, interval), 'memory')) {
         plan = null
+        app.op = null // ya activa: la tarjeta pasa a mostrar su estado
       }
       await refresh()
     }, false)
@@ -193,10 +195,14 @@
         <div class="body"><label for="interval-off"><h3>{app.t('Cada cuánto corre', 'How often it runs')}</h3></label><p>{app.t('Procesa las sesiones que quedaron quietas.', 'It processes sessions that went quiet.')}</p></div>
         <select id="interval-off" class="inline" bind:value={interval}>{#each INTERVALS as m}<option value={m}>{m} min</option>{/each}</select>
       </div>
-      <div class="foot">
-        {#if download}<small>{app.t('Descarga', 'Download')}: {fmt.mb(download)}</small>{/if}
-        <button type="button" class="btn primary" disabled={choice === '' && !plan.build} onclick={enable}><Icon name="download" />{app.t('Activar', 'Turn on')}</button>
-      </div>
+      {#if app.op?.place === 'memory'}
+        <OperationInline place="memory" />
+      {:else}
+        <div class="foot">
+          {#if download}<small>{app.t('Descarga', 'Download')}: {fmt.mb(download)}</small>{/if}
+          <button type="button" class="btn primary" disabled={choice === '' && !plan.build} onclick={enable}><Icon name="download" />{app.t('Activar', 'Turn on')}</button>
+        </div>
+      {/if}
     {/if}
   </div>
 {:else}

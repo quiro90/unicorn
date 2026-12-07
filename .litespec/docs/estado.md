@@ -12,7 +12,7 @@ Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario
 | Ruta | Qué es | Escribe | Lee |
 |---|---|---|---|
 | `bin/unicorn[.exe]` | el CLI | Manager (`installBinary`) | el agente (hook), el Manager |
-| `bin/unicorn-manager[.exe]` | copia del Manager, para modificar o desinstalar | Manager (`copySelf`) | acceso directo |
+| `bin/unicorn-manager[.exe]` | el Manager instalado, el único que se usa (otro ejecutable solo lo actualiza) | Manager (`copySelf`) | accesos directos |
 | `bin/unicorn-manager.png` | ícono del `.desktop` (solo Linux) | Manager | escritorio |
 | `models/<modelo>/` + `manifest.json` | los dos Blink, con revisión, tamaños y sha256 | Manager (`models.go`) | `neural.rs` |
 | `unicorn.toml` | configuración de usuario (`[output]`, `[run]`, `[strikes]`, `[web]`, `[memory]`, `[sessions]`, `[ui]`) | la persona; el Manager `[ui] language`, `[memory] relations_mb` y `[sessions]` | `config.rs`, Manager |
@@ -48,6 +48,6 @@ Sin `~/.unicorn`, lo de `tmp/` va a la temporal del sistema (`<tmp>/unicorn`).
 
 - Claves de API: almacén seguro del sistema, servicio `unicorn`, cuenta = id (`UNICORN_KEY_*`). Una variable de entorno con el mismo id la reemplaza.
 - PATH de usuario: `HKCU\Environment\Path` en Windows; una línea marcada `# unicorn` en el rc del shell en Unix.
-- Acceso directo: `Unicorn Manager.lnk` (Menú Inicio), `unicorn-manager.desktop` (XDG) o `~/Applications/Unicorn Manager.app`.
+- Acceso directo, en el menú del sistema y en el Escritorio: `Unicorn Manager.lnk` (Menú Inicio y Escritorio), `unicorn-manager.desktop` (XDG `applications` y `XDG_DESKTOP_DIR`) o `Unicorn Manager.app` (`~/Applications` y `~/Desktop`).
 
 Desinstalar quita todo esto (ver [instalador.md](instalador.md)); los respaldos `.bak-unicorn` quedan.

@@ -6,12 +6,13 @@
 
 1. `main.go` abre la ventana sin marco y registra `ManagerService`. La ventana pide `State()`:
    - sin `~/.unicorn/bin/unicorn[.exe]`: el **asistente** (Bienvenida → Agentes → Servicios API → Confirmar → Instalación; `views/Wizard.svelte`);
+   - con instalación, desde otro ejecutable (`State.Foreign`: `env.self` no es `bin/unicorn-manager[.exe]`): solo **Actualizar** (`views/Update.svelte`), con la versión instalada (`unicorn --version`) y la de este Manager. `compareVersions` decide «Actualizar» o «Reinstalar» (misma versión o anterior; `dev` cuenta como la más nueva). `Update()` = `Reapply()` (pisa `bin/unicorn` y `bin/unicorn-manager` y vuelve a aplicar lo elegido) + `env.launch` del Manager instalado; la ventana se cierra sola. Si la copia falla porque el Manager instalado está abierto, el error pide cerrarlo;
    - con instalación: el **administrador** (Resumen, Agentes, Servicios API, Estadísticas, Memorias, Instalados, Configuración, Avanzado; Ctrl+1…8). `app.go(página, pestaña)` abre otra página en una pestaña (Memorias › Sesiones, Instalados › Programas).
 2. **Instalar o modificar:** `Apply(ApplyRequest)` → `newPlan` valida clientes, perfiles (solo detectados) y proveedores → `install()` (`install.go`), en orden:
    1. carpetas `~/.unicorn/{bin,models,tmp}`;
    2. `unicorn engine --stop` (en Windows un binario en uso no se puede pisar), copia del binario y de la **copia del Manager** (`bin/unicorn-manager[.exe]`; no se copia sobre sí misma);
    3. `[ui] language` en `unicorn.toml`, conservando el resto;
-   4. PATH de usuario si `AddPath`; acceso directo si `Shortcut`;
+   4. PATH de usuario (`<home>/bin`: `unicorn` y `unicorn-manager`) y acceso directo en el menú del sistema y en el Escritorio, siempre (los hooks necesitan el PATH y el acceso directo es la forma de abrir el Manager instalado, el único que se usa);
    5. **los dos modelos Blink siempre**, avisando cuánto se descarga;
    6. claves; skill en cada cliente; hooks en los que lo soportan (cada uno queda en `installations.json` al escribirse);
    7. `pruneDeselected`: quita skill y hooks registrados que no se volvieron a escribir (lo desmarcado).
@@ -24,9 +25,9 @@
 
 - Una operación a la vez (`run` con `TryLock`; la segunda devuelve "hay otra operación en curso"). `Info`/`Warn`/`Progress` llegan como eventos `manager:log` y `manager:progress` (`eventui.go`, un evento por punto porcentual).
 - Los errores salen en el idioma de la operación (`lang.text`), salvo los internos de `readTOML` y el detalle de `json_edit.go`.
-- `AddPath` y `Shortcut` en falso no quitan nada: quitar es `SetPath(false)` y `SetShortcut(false)`.
 - Los métodos `Memory*`, `SetLanguage`, `SetMemoryBudget`, `*Advanced*` y los `Sessions*` cortos, `LlamaList` y `LlamaRemove` no pasan por `run`; `SessionsEnable`, `SessionsRecalibrate` y `LlamaDownload` sí (descargan y calibran, con registro).
-- **En la ventana:** `app.run` muestra la operación en un diálogo (`OperationModal`) o, en `SessionsEnable` y `SessionsRecalibrate`, como aviso en una esquina (`OperationToast`: progreso, «Ver detalle» con el registro, «Listo» o el error), con la ventana usable. Una segunda operación avisa y no arranca. Mientras corre una, la ventana no se cierra: el botón propio avisa y Go cancela `WindowClosing` (Alt+F4, barra de tareas) con `ManagerService.working`.
+- **En la ventana:** `app.run` muestra la operación en un diálogo (`OperationModal`) o, en `SessionsEnable` y `SessionsRecalibrate`, dentro de la tarjeta que la lanzó (`app.run(…, place)` con la página; `OperationInline`: progreso, «Ver detalle» con el registro, «Listo» o el error), con la ventana usable y un punto de actividad en el menú lateral. Una segunda operación avisa y no arranca. Mientras corre una, la ventana no se cierra: el botón propio avisa y Go cancela `WindowClosing` (Alt+F4, barra de tareas) con `ManagerService.working`.
+- **Cambios sin aplicar:** `app.unsaved` es lo marcado en Agentes o Servicios API distinto de lo aplicado (`draftDirty`) o el borrador de Avanzado (`app.guard`). La ventana se lo pasa a Go con `SetUnsaved`; en `WindowClosing`, `closing()` cancela y emite `manager:close-requested`. Cerrar (cruz, Alt+F4, barra de tareas) con cambios abre `UnsavedDialog`: Cancelar, Descartar o Aplicar (cierra solo si salió bien). Salir de Avanzado con cambios sin guardar pregunta lo mismo (`app.requestPage`); en Agentes y API lo marcado se conserva entre páginas. Cada pantalla tiene un solo Aplicar o Guardar, arriba.
 
 | Método | Qué hace |
 |---|---|
@@ -34,7 +35,8 @@
 | `Apply`, `Reapply()` | Instalar o modificar; `Reapply` repite lo que ya está (clientes y perfiles del registro, proveedores configurados). |
 | `Uninstall()` | `uninstall()` (la ventana ya confirmó, con "Cancelar" por defecto). |
 | `VerifyModels()` | Comprueba el sha256 y descarga lo que falte. |
-| `SetPath`, `SetShortcut`, `SetLanguage` | Cambios directos de Configuración; el idioma solo se escribe con instalación. |
+| `SetLanguage` | El idioma, desde Configuración; solo se escribe con instalación. |
+| `SetUnsaved`, `Update` | Cambios sin aplicar para el cierre del sistema; actualizar desde otro ejecutable (arriba). |
 | `Stats()`, `Diagnostics()` | Lectura de `stats.json` y estado de la instalación. |
 | `Memory*`, `SetMemoryBudget` | Pestaña Memorias, relaciones de archivos (abajo). |
 | `Sessions*` | Pestaña Memorias, sesiones (abajo). |
@@ -94,7 +96,7 @@
 
 ### Ventana (`App.svelte`, `components/TitleBar.svelte`, `components/Modal.svelte`)
 
-- La barra de título es hija directa de `.main`: sticky en `top: 0`, a todo el ancho de la columna derecha. Su relleno lateral (`--gutter` y `(100% - 1200px) / 2`) alinea el contenido con `.inner` (máx. 1200px). Se arrastra (`--wails-draggable`) y el doble clic maximiza.
+- `.main` es una grilla de dos filas: la barra de título (panel fijo, a todo el ancho) y `.scroll`, lo único que se desplaza; la barra de scroll empieza debajo de la barra. Los botones de ventana van contra el borde derecho y «Unicorn › sección» a 14px del izquierdo. El contenido (`.inner`, máx. 1200px más `--gutter`) va centrado. Se arrastra (`--wails-draggable`) y el doble clic maximiza.
 - `Modal`: cruz, `Esc` y clic en el fondo cierran (solo el diálogo de arriba). Tamaños `normal`, `wide` y `large` (`min(80vw, 1100px)` fijo, alto hasta 80vh); encabezado y pie quedan fijos y solo el cuerpo scrollea. `closable={false}` oculta la cruz (operación en curso).
 
 ### Resumen y Estadísticas
@@ -103,7 +105,7 @@
 
 ### Avanzado (`advanced.go`, `views/Advanced.svelte`)
 
-- Pestañas **Búsqueda y lectura** y **Web** (por `tab` del catálogo), con grupos por `group` y la advertencia fija arriba de las dos: modificar solo si se sabe qué hacen. Cada fila: nombre en lenguaje común y una línea de qué afecta (textos es/en por clave en la vista); el nombre técnico, el rango y el valor por defecto en el `title` del nombre, y la clave al pasar el mouse. Pesos con deslizador, bytes en KB, exclusiones una por línea. Los cambios quedan en borrador hasta **Guardar**; restablecer por fila o todo (con confirmación).
+- Pestañas **Búsqueda y lectura** y **Web** (por `tab` del catálogo), con grupos por `group` y la advertencia fija arriba de las dos: modificar solo si se sabe qué hacen. Cada fila: nombre en lenguaje común y una línea de qué afecta (textos es/en por clave en la vista); el nombre técnico, el rango y el valor por defecto en el `title` del nombre, y la clave al pasar el mouse. Pesos con deslizador, bytes en KB, exclusiones una por línea. Los cambios quedan en borrador hasta **Guardar** (arriba, junto al título, con «Descartar cambios»); restablecer por fila o todo (con confirmación).
 - Tercera pestaña **llama-server** (`LlamaArgs.svelte`): los flags de `[sessions] args` con su propio Guardar, «Volver a lo calibrado» y «Calibrar de nuevo» (`SessionsSetArgs`, `SessionsResetArgs`, `SessionsRecalibrate`). Siempre visible; deshabilitada, con un tooltip que explica cómo activarla, si `SessionsStatus.enabled` es falso.
 
 - `AdvancedSettings` corre `unicorn settings`: el catálogo de Rust (`config::catalog`) con clave, pestaña, grupo, unidad, tipo (`int`, `float`, `globs`), rango, valor por defecto y valor del `unicorn.toml` del usuario. El Manager no repite rangos.
@@ -112,13 +114,13 @@
 ### Estadísticas, diagnóstico y modelos
 
 - `stats.go` lee `stats.json` **sin escribirlo** (`v: 1`): totales y por proyecto (consultas, búsquedas, tiempo medio, histograma de 16 rangos, tokens entregados y evitados, % de caché, indexaciones). Sin archivo → `reason: missing`; otra versión o JSON inválido → `reason: format`. No hay datos por día ni por agente.
-- `diagnostics.go`: `unicorn --version` (tope de 5 s), si existen binario, Manager, `unicorn.toml`, `stats.json` y acceso directo, PATH, y por modelo si están sus archivos con el tamaño del catálogo (el sha256 lo comprueba `VerifyModels`). Si el GGUF de `[sessions] model` está en disco, suma esa entrada con `sessions: true`; «Revisar modelos» no la toca (su descarga y su sha256 son de `sessions.go`) e Instalados muestra Gemma desde `SessionsPlan`. El estado del daemon no se informa.
+- `diagnostics.go`: `unicorn --version` (tope de 5 s), si existen binario, Manager, `unicorn.toml`, `stats.json` y los dos accesos directos, PATH, y por modelo si están sus archivos con el tamaño del catálogo (el sha256 lo comprueba `VerifyModels`). Si el GGUF de `[sessions] model` está en disco, suma esa entrada con `sessions: true`; «Revisar modelos» no la toca (su descarga y su sha256 son de `sessions.go`) e Instalados muestra Gemma desde `SessionsPlan`. El estado del daemon no se informa.
 - Catálogo embebido `models.json`: `blink-code-16M` (~63 MB) y `blink-multilingual-64M` (~255 MB; MB de 1.048.576 bytes, como en la pantalla), revisión fija de Hugging Face, tamaño y sha256 por archivo. Se descarga a `<archivo>.part` y se renombra solo si el sha256 coincide; lo correcto se reutiliza.
 
 ### PATH y acceso directo (`path*.go`, `shortcut*.go`)
 
 - PATH: `HKCU\Environment\Path` en Windows (conserva `REG_EXPAND_SZ` y avisa a las ventanas abiertas); una línea con `# unicorn` en el rc del shell en Unix (zsh, bash, fish o `.profile`).
-- Acceso directo: Windows `Unicorn Manager.lnk` en el Menú Inicio (COM `WScript.Shell` vía `go-ole`, en un hilo propio); Linux `unicorn-manager.desktop` en `$XDG_DATA_HOME/applications`; macOS un `.app` mínimo en `~/Applications`. Queda en el registro.
+- Acceso directo, siempre en dos lugares (los dos quedan en el registro y la desinstalación los borra): el menú del sistema y el Escritorio. Windows: `Unicorn Manager.lnk` en el Menú Inicio y en el Escritorio real (`KnownFolderPath(FOLDERID_Desktop)`, respeta la redirección a OneDrive), con COM `WScript.Shell` vía `go-ole` en un hilo propio. Linux: `unicorn-manager.desktop` (ejecutable) en `$XDG_DATA_HOME/applications` y en `XDG_DESKTOP_DIR` (`user-dirs.dirs`, si no `~/Desktop`; `xdgDesktopDir`). macOS: un `.app` mínimo en `~/Applications` y otro en `~/Desktop`.
 
 ## Compilación
 
@@ -142,7 +144,7 @@
 | `environment.go`, `fsutil.go`, `path*.go`, `shortcut*.go`, `proc_*.go`, `selfremove_*.go`, `locale_*.go`, `lang.go` | entorno inyectable y diferencias por sistema |
 | `cmd/syso` | genera los `.syso` de Windows desde el logo (lo corren los scripts) |
 
-**Tests:** `environment` inyecta `home`, `userHome`, `getenv`, `payload`, `path`, `models`, `stopEngine`, `self`, `shortcutDir`, `version`, `memory` (con `long` para la calibración), `llama` (sistema, catálogo y hosts de descarga) y `schedule` (los comandos del sistema se anotan), así que no tocan el entorno real ni la red; el almacén es `keyring.MockInit()`. En Windows crean un `.lnk` real en una carpeta temporal. `UNICORN_HOME` es solo para tests.
+**Tests:** `environment` inyecta `home`, `userHome`, `getenv`, `payload`, `path`, `models`, `stopEngine`, `self`, `shortcutDir`, `desktopDir`, `launch`, `version`, `memory` (con `long` para la calibración), `llama` (sistema, catálogo y hosts de descarga) y `schedule` (los comandos del sistema se anotan), así que no tocan el entorno real ni la red; el almacén es `keyring.MockInit()`. En Windows crean un `.lnk` real en una carpeta temporal. `UNICORN_HOME` es solo para tests.
 
 ## Sin verificar
 
@@ -150,6 +152,5 @@
 - Linux y macOS en una máquina real (incluido el `.app`).
 - `unicorn.exe` bloqueado por un cliente abierto; instalar encima con el daemon vivo en Windows.
 - Los hooks en cada cliente real.
-- La pantalla Avanzado en la ventana real (guardar, restablecer, error de rango), el aviso de la memoria de sesiones con la ventana usable, el cierre bloqueado (botón, Alt+F4 y barra de tareas), la página Instalados (usar, bajar y borrar un `llama-server`, borrar Gemma), la franja de estado de Sesiones y la tarjeta Uso del Resumen: se revisa con el próximo release. También la barra de sistema, los popups de Memorias y la pestaña llama-server (spec `2612062330-manager-barra-memorias`).
-- La memoria de sesiones desde la ventana en Linux y macOS (en Windows, descarga, calibración y tarea programada probadas al reinstalar el 2026-12-05).
+- La pantalla Avanzado en la ventana real (guardar, restablecer, error de rango), el aviso de la memoria de sesiones con la ventana usable, el cierre bloqueado (botón, Alt+F4 y barra de tareas), la página Instalados (usar, bajar y borrar un `llama-server`, borrar Gemma), la franja de estado de Sesiones y la tarjeta Uso del Resumen: se revisa con el próximo release.- La memoria de sesiones desde la ventana en Linux y macOS (en Windows, descarga, calibración y tarea programada probadas al reinstalar el 2026-12-05).
 - CUDA y MLX (`mlx-lm`) están descartados por ahora: Vulkan cubre NVIDIA, AMD e Intel, CUDA pesa 230–600 MB más y macOS usa Metal.

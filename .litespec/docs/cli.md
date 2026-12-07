@@ -62,7 +62,7 @@
 
 ## Salida por etapas (`run/page.rs`)
 
-Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de `[output]`: `content_tokens` 800, `total_tokens` 1100, `max_candidates` 10, `related_tokens` 120.
+Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de `[output]`: `content_tokens` 700, `total_tokens` 1000, `max_candidates` 10, `related_tokens` 120.
 
 - `-- high relevance (K of N matches in F files):` y bloques `[n] ruta:a-b símbolo` con sus líneas (`N:` coincidencia, `N-` contexto). Un fragmento de más de 12 líneas sale como la primera línea y ±2 alrededor de cada coincidencia.
 - **Abreviación** (`page::abbreviated`): un bloque que no entra conserva su cabecera con el rango original y las filas que caben, en orden y con `…` en los huecos. En una búsqueda, solo coincidencias reales (primero una definición exacta del patrón, después las de mayor cobertura); en una lectura con `--words`, las líneas con las palabras y la firma. Si no cabe ni una fila, el bloque pasa a la etapa baja. `K` y `-- related:` cuentan solo lo impreso.

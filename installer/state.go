@@ -3,24 +3,29 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 // State es la foto de la instalación para la ventana.
 type State struct {
-	Installed      bool            `json:"installed"`
-	ManagerVersion string          `json:"managerVersion"`
-	Language       string          `json:"language"`
-	Clients        []ClientState   `json:"clients"`
-	ClaudeProfiles []ProfileState  `json:"claudeProfiles"`
-	CodexProfiles  []ProfileState  `json:"codexProfiles"`
-	Providers      []ProviderState `json:"providers"`
+	Installed      bool   `json:"installed"`
+	ManagerVersion string `json:"managerVersion"`
+	// Foreign: hay instalación y este ejecutable no es el Manager instalado; solo puede
+	// actualizarla. InstalledVersion es la del unicorn instalado y Upgrade, si este es más nuevo.
+	Foreign          bool            `json:"foreign"`
+	InstalledVersion string          `json:"installedVersion"`
+	Upgrade          bool            `json:"upgrade"`
+	Language         string          `json:"language"`
+	Clients          []ClientState   `json:"clients"`
+	ClaudeProfiles   []ProfileState  `json:"claudeProfiles"`
+	CodexProfiles    []ProfileState  `json:"codexProfiles"`
+	Providers        []ProviderState `json:"providers"`
 	// ApisError es por qué no se pudo leer apis.toml (vacío si se leyó o no existe).
 	ApisError   string   `json:"apisError"`
 	FreeEngines []string `json:"freeEngines"`
-	OnPath      bool     `json:"onPath"`
-	Shortcut    bool     `json:"shortcut"`
 	Home        string   `json:"home"`
 	Config      string   `json:"config"`
 	Bin         string   `json:"bin"`
@@ -73,9 +78,14 @@ func currentState(env environment) State {
 	}
 	out := State{
 		Installed: installed, ManagerVersion: version, Language: string(initialLanguage(env)),
-		FreeEngines: freeEngines, OnPath: onPath(env), Shortcut: hasShortcut(env),
-		Home: env.home, Config: unicornConfigPath(env.home), Bin: binDir(env.home),
+		FreeEngines: freeEngines,
+		Home:        env.home, Config: unicornConfigPath(env.home), Bin: binDir(env.home),
 		Models: filepath.Join(env.home, "models"),
+	}
+	if installed && isForeign(env) {
+		out.Foreign = true
+		out.InstalledVersion = versionNumber(env.version(unicornBin(env.home)))
+		out.Upgrade = compareVersions(version, out.InstalledVersion) > 0
 	}
 	for _, client := range clients {
 		out.Clients = append(out.Clients, ClientState{
@@ -149,4 +159,58 @@ func selectedPaths(list []ProfileState) []string {
 		}
 	}
 	return out
+}
+
+// isForeign dice si este ejecutable no es la copia instalada del Manager (por ejemplo, uno
+// recién descargado). Sin ruta propia (los tests) se toma como el instalado.
+func isForeign(env environment) bool {
+	installed := filepath.Join(binDir(env.home), managerName())
+	return env.self != "" && !samePath(env.self, installed, runtime.GOOS == "windows")
+}
+
+// versionNumber saca "0.5.2" de "unicorn 0.5.2" o de "v0.5.2".
+func versionNumber(text string) string {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.TrimPrefix(fields[len(fields)-1], "v")
+}
+
+// compareVersions compara versiones X.Y.Z (con o sin "v"): -1, 0 o 1. "dev" (sin los scripts
+// de compilación) cuenta como la más nueva; una versión ilegible, como la más vieja.
+func compareVersions(a, b string) int {
+	parse := func(v string) []int {
+		v = versionNumber(v)
+		if v == "dev" {
+			return []int{1 << 30}
+		}
+		v, _, _ = strings.Cut(v, "-")
+		var out []int
+		for _, part := range strings.Split(v, ".") {
+			n, err := strconv.Atoi(part)
+			if err != nil {
+				return nil
+			}
+			out = append(out, n)
+		}
+		return out
+	}
+	x, y := parse(a), parse(b)
+	for i := 0; i < max(len(x), len(y)); i++ {
+		var p, q int
+		if i < len(x) {
+			p = x[i]
+		}
+		if i < len(y) {
+			q = y[i]
+		}
+		if p != q {
+			if p < q {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }

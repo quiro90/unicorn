@@ -20,6 +20,7 @@ type Diagnostics struct {
 	Stats    PathStatus  `json:"stats"`
 	OnPath   bool        `json:"onPath"`
 	Shortcut PathStatus  `json:"shortcut"`
+	Desktop  PathStatus  `json:"desktop"`
 	Models   []ModelInfo `json:"models"`
 }
 
@@ -55,6 +56,7 @@ func diagnose(env environment) Diagnostics {
 		Stats:    status(statsPath(env.home)),
 		OnPath:   onPath(env),
 		Shortcut: status(shortcutFile(env)),
+		Desktop:  status(desktopShortcutFile(env)),
 		Models:   []ModelInfo{},
 	}
 	if out.Binary.Exists {

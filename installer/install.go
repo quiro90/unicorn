@@ -34,15 +34,13 @@ func install(plan Plan, env environment, ui UI) error {
 	}
 	ui.Info(fmt.Sprintf(text("Configuración escrita en %s", "Configuration written to %s"), configFile))
 
-	if plan.AddPath {
-		if err := addToUserPath(env, ui); err != nil {
-			return err
-		}
+	// el PATH y el acceso directo no son opcionales: los usan los hooks (unicorn por nombre) y
+	// es la única forma de abrir el Manager instalado, el único que se usa
+	if err := addToUserPath(env, ui); err != nil {
+		return err
 	}
-	if plan.Shortcut {
-		if err := createShortcut(env, manager, ui); err != nil {
-			return err
-		}
+	if err := createShortcut(env, manager, ui); err != nil {
+		return err
 	}
 	if err := env.models(env.home, ui); err != nil {
 		return err

@@ -10,6 +10,11 @@ import (
 
 func shortcutFileName() string { return shortcutTitle + ".app" }
 
+// defaultDesktopDir es el Escritorio; ahí va el mismo .app mínimo (un enlace al manager).
+func defaultDesktopDir(userHome string, _ func(string) string) string {
+	return filepath.Join(userHome, "Desktop")
+}
+
 // defaultShortcutDir es la carpeta de aplicaciones del usuario.
 func defaultShortcutDir(userHome string, _ func(string) string) string {
 	return filepath.Join(userHome, "Applications")

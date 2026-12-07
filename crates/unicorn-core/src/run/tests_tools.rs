@@ -134,9 +134,9 @@ fn a_large_output_stays_within_the_budget_in_two_levels() {
         s(&["rg", "-n", "decode", "--words", "decode"]),
     ] {
         let out = execute_in(&argv, &dir).unwrap();
-        // tope total de 1100 tokens, con margen para la línea de estado y el pie
+        // tope total de 1000 tokens, con margen para la línea de estado y el pie
         assert!(
-            estimate_tokens(&out) <= 1100 + 60,
+            estimate_tokens(&out) <= 1000 + 60,
             "{} tokens\n{out}",
             estimate_tokens(&out)
         );

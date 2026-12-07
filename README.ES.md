@@ -11,7 +11,7 @@ El agente explora el proyecto con sus herramientas habituales, como `rg`, `find`
 Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** aprende qué archivos cambian o se usan juntos y sugiere cuáles conviene consultar. La **memoria de sesiones**, opcional, convierte conversaciones de Claude Code y Codex en notas por tema. Con `unicorn recall "tema"`, el agente recupera decisiones, propuestas y pendientes para retomar el trabajo.
 
 - **Las herramientas de siempre, ordenadas:** Unicorn ejecuta la herramienta real con tus argumentos (sin shell) y ordena su salida con BM25F, símbolos (tree-sitter para 68 lenguajes, de C, Python y TypeScript a Pascal, F#, Visual Basic y Fortran, más una heurística universal para cualquier otro código), un bono a las definiciones y la proximidad de los términos. Si la herramienta no está instalada, responde un motor interno de la misma forma.
-- **Etapas con tope:** `-- high relevance` con los mejores resultados y su código (~800 tokens), `-- low relevance` con el resto en el formato de la herramienta (~1 100 tokens en total), `-- omitted N files` con lo que no comparte nada con `--words` y, en código, `-- related:` con las definiciones que llama el código mostrado. Si la memoria de archivos encuentra una relación pertinente, `-- often used with:` sugiere otros archivos para consultar.
+- **Etapas con tope:** `-- high relevance` con los mejores resultados y su código (~700 tokens), `-- low relevance` con el resto en el formato de la herramienta (~1 000 tokens en total), `-- omitted N files` con lo que no comparte nada con `--words` y, en código, `-- related:` con las definiciones que llama el código mostrado. Si la memoria de archivos encuentra una relación pertinente, `-- often used with:` sugiere otros archivos para consultar.
 - **`--words` y `--weight`:** lo único que se agrega. Dicen qué se busca, para que Unicorn pueda ordenar; con `--words` solo, Unicorn arma la búsqueda.
 - **Documentos y comprimidos:** `.docx`, `.xlsx` y `.pptx` (y los `.odt`, `.ods`, `.odp` de LibreOffice) se leen y se buscan como Markdown; `.zip`, `.7z` y `.tar.gz` funcionan como carpetas (`unicorn cat backup.zip/src/a.rs`), leídos en memoria y sin extraer nada.
 - **Web:** `unicorn web "pregunta"` usa su propio buscador (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, y Brave Search o Perplexity Search con clave) y, si configuraste una, consulta a la vez una API inteligente (Brave Answers, Gemini, Perplexity, OpenAI o Grok): recibís una respuesta corta con fuentes y las mejores páginas. `unicorn web URL`, `unicorn curl` e `Invoke-WebRequest` devuelven solo las partes de una página que responden; las descargas y los envíos ejecutan la herramienta real tal cual.
@@ -39,7 +39,7 @@ El lector web selecciona pasajes del texto original y conserva su redacción y s
    1. idioma;
    2. agentes y, si tenés más de uno, qué perfiles de Claude Code y Codex (`~/.claude*`, `~/.codex*`);
    3. servicios web (opcional): API inteligentes (Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, una por vez y en ese orden) y motores de búsqueda de pago (Brave Search, Perplexity Search). Cada uno indica dónde sacar la clave; en la misma cuenta, una clave vacía reutiliza la otra;
-   4. PATH y un acceso directo al Manager en el menú del sistema.
+   4. un resumen para confirmar. El PATH del usuario y un acceso directo al Manager (Escritorio y menú del sistema) se agregan siempre.
 3. Abrí una terminal nueva y comprobá la instalación con `unicorn admin status`.
 
 El Manager escribe:
@@ -50,7 +50,9 @@ El Manager escribe:
 - con la memoria de sesiones activada, `llama-server` en `~/.unicorn/llama/` (o uno que ya tengas), el modelo Gemma en `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` en `unicorn.toml` y una tarea programada (Programador de tareas, timer de systemd de usuario o LaunchAgent) que procesa las conversaciones cada 15 minutos por defecto;
 - cada clave de API en el almacén seguro del sistema (Administrador de credenciales, Llavero, Secret Service), nunca en un archivo;
 - para cada cliente, la skill y, si lo soporta, el hook. En el archivo de configuración de cada cliente escribe solo las entradas de `unicorn hook` y deja una copia `.bak-unicorn`. Codex pide aprobar el hook una vez con `/hooks`;
-- opcionalmente, un acceso directo: Menú Inicio (Windows), `~/.local/share/applications` (Linux) o `~/Applications` (macOS).
+- un acceso directo en el Escritorio y en el menú del sistema: Menú Inicio (Windows), `~/.local/share/applications` (Linux) o `~/Applications` (macOS).
+
+Solo se usa el Manager de `~/.unicorn/bin`. Si Unicorn está instalado y abrís otro `unicorn-manager` (una versión nueva), solo ofrece **Actualizar**: reemplaza el `unicorn` y el Manager instalados, vuelve a aplicar lo elegido y abre el Manager instalado.
 
 Desde el Manager podés administrar agentes, servicios API y configuración, consultar estadísticas, ejecutar diagnósticos y desinstalar Unicorn. **Instalados** muestra los modelos y programas en disco (los Blink, Gemma y cada `llama-server`), cuál usa la memoria de sesiones, y permite bajar o borrar lo que instaló Unicorn. En **Memorias → Relaciones de archivos** podés explorar relaciones o excluir proyectos. En **Memorias → Sesiones** podés activar la memoria de sesiones, calibrar el modelo local, programar el procesamiento y consultar las notas por proyecto y tema. [Guía del Manager](.litespec/docs/instalador.md)
 
@@ -124,8 +126,8 @@ Ejemplo de salida:
 
 ```toml
 [output]
-content_tokens = 800     # nivel 1: resultados con código
-total_tokens = 1100      # las dos etapas
+content_tokens = 700     # nivel 1: resultados con código
+total_tokens = 1000      # las dos etapas
 max_candidates = 10
 related_tokens = 120     # código: `-- related:` definiciones que llama el código mostrado, y quién lo llama (0 = sin anexo)
 [run]
@@ -142,7 +144,7 @@ content_tokens = 600     # texto de la página, o los extractos de una búsqueda
 footer_tokens = 50       # lo omitido y los enlaces relacionados
 top = 3                  # búsqueda sin API: páginas resumidas
 suggestions = 5          # búsqueda sin API: enlaces en una línea
-answer_tokens = 1000     # respuesta de una API inteligente
+answer_tokens = 800      # respuesta de una API inteligente
 answer_top = 1           # con respuesta: páginas resumidas
 answer_suggestions = 4
 answer_content_tokens = 300

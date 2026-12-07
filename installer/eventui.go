@@ -30,6 +30,8 @@ type ProgressEvent struct {
 const (
 	eventLog      = "manager:log"
 	eventProgress = "manager:progress"
+	// eventCloseRequested pide a la ventana el aviso de cambios sin aplicar antes de cerrar
+	eventCloseRequested = "manager:close-requested"
 )
 
 // eventUI manda el registro y el progreso a la ventana como eventos.

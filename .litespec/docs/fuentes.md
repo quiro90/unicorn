@@ -8,7 +8,7 @@ El hook dirige a `unicorn web` las búsquedas y lecturas web nativas de los clie
 
 - **Por el primer argumento:** una URL → la página (`web URL ["pregunta"]`); cualquier otra cosa → búsqueda (`web "pregunta"`). Unicorn decide; la IA no elige fuentes ni API.
 - **Búsqueda** (`online.rs::search`): la cadena de API inteligentes (si hay alguna configurada) y el WSM corren **en paralelo**.
-  - **Con respuesta de API:** `-- answer (proveedor):`, el texto (hasta `answer_tokens`, 1.000) y sus citas numeradas; después `-- more from the web (N of M results read, motores):` con `answer_top` (1) resultado con extracto (`answer_content_tokens`, 300) y `answer_suggestions` (4) en una línea, sin repetir las URLs citadas.
+  - **Con respuesta de API:** `-- answer (proveedor):`, el texto (hasta `answer_tokens`, 800) y sus citas numeradas; después `-- more from the web (N of M results read, motores):` con `answer_top` (1) resultado con extracto (`answer_content_tokens`, 300) y `answer_suggestions` (4) en una línea, sin repetir las URLs citadas.
   - **Sin API, o si todas fallan:** `-- high relevance (N of M results read, motores):` con `top` (3) resultados con extracto (`content_tokens`, 600 entre todos) y `-- low relevance:` con `suggestions` (5) en una línea; sin lectura, `-- M results (motores):`; vacío, `-- no results (motores)`.
   - Pie (`footer_tokens`, 50): `-- other sections: …`, `-- omitted: …` y `-- related:` (hasta 3 enlaces del mismo sitio que nombran la pregunta). Strikes como en local; al tope, `STOP:` al final.
 - **Página** (`web URL ["pregunta"]`): la [reducción](reduccion.md). `web URL#ancla` lee solo esa sección (entera sin pregunta; con pregunta, lo que responde dentro de ella).

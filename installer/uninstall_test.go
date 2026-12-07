@@ -117,7 +117,7 @@ func TestInstallWritesEveryProfileAndRegistry(t *testing.T) {
 		t.Errorf("se perdió el hook ajeno:\n%s", got)
 	}
 	entries, err := readRegistry(env.home)
-	if err != nil || len(entries) != 7 {
+	if err != nil || len(entries) != 9 { // 7 de los clientes y los 2 accesos directos
 		t.Fatalf("registro: %d entradas (%v)", len(entries), err)
 	}
 }
@@ -183,7 +183,7 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(found.items) != 8 { // 4 skills, 3 hooks y la clave
+	if len(found.items) != 10 { // 2 accesos directos, 4 skills, 3 hooks y la clave
 		t.Fatalf("detección inesperada: %+v", found.items)
 	}
 

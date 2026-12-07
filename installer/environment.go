@@ -22,8 +22,12 @@ type environment struct {
 	stopEngine func(home string)
 	// self es el ejecutable del manager, que se copia a <home>/bin ("" en los tests).
 	self string
-	// shortcutDir es la carpeta del menú del sistema donde va el acceso directo.
+	// shortcutDir es la carpeta del menú del sistema y desktopDir el Escritorio: el acceso
+	// directo va a las dos.
 	shortcutDir string
+	desktopDir  string
+	// launch abre otro ejecutable desprendido (el Manager instalado, después de actualizar).
+	launch func(path string) error
 	// version es lo que responde `unicorn --version` del binario dado; en los tests se reemplaza.
 	version func(bin string) string
 	// memory habla con `unicorn memory …`; en los tests se reemplaza.
@@ -46,7 +50,8 @@ func defaultEnvironment() (environment, error) {
 	self, _ := os.Executable()
 	return environment{home: home, userHome: userHome, payload: payloadRoot(), path: newPathManager(userHome),
 		getenv: os.Getenv, models: installModels, stopEngine: stopEngine, self: self,
-		shortcutDir: defaultShortcutDir(userHome, os.Getenv), version: unicornVersion,
+		shortcutDir: defaultShortcutDir(userHome, os.Getenv), desktopDir: defaultDesktopDir(userHome, os.Getenv),
+		launch: launchDetached, version: unicornVersion,
 		memory: defaultMemoryRunner(), llama: defaultLlamaSystem(os.Getenv),
 		schedule: scheduler{goos: runtime.GOOS, home: home, userHome: userHome, uid: os.Getuid(),
 			system: defaultSystem}}, nil

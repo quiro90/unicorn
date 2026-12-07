@@ -70,6 +70,8 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 		models:      func(string, UI) error { return nil },
 		stopEngine:  func(string) {},
 		shortcutDir: t.TempDir(),
+		desktopDir:  t.TempDir(),
+		launch:      func(string) error { return nil },
 		version:     func(string) string { return "unicorn 0.0.0-test" },
 		// sin binario real: `unicorn apis` no responde y la ventana ofrece solo la clave
 		memory: memoryRunner{run: func(string, ...string) ([]byte, error) { return nil, errors.New("sin binario") }},
