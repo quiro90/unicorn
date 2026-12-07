@@ -246,6 +246,7 @@ fn run_sessions(dir: &Path) -> Result<sessions_run::Summary> {
     };
     let deps = sessions_run::Deps {
         home: &home,
+        env: &sessions_run::real_env,
         embed: &embed,
         start: &sessions_run::start_llama,
         save_args: &unicorn_core::config::save_sessions_args,

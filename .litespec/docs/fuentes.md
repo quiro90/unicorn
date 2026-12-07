@@ -8,10 +8,10 @@ El hook dirige a `unicorn web` las búsquedas y lecturas web nativas de los clie
 
 - **Por el primer argumento:** una URL → la página (`web URL ["pregunta"]`); cualquier otra cosa → búsqueda (`web "pregunta"`). Unicorn decide; la IA no elige fuentes ni API.
 - **Búsqueda** (`online.rs::search`): la cadena de API inteligentes (si hay alguna configurada) y el WSM corren **en paralelo**.
-  - **Con respuesta de API:** `-- answer (proveedor):`, el texto (hasta `answer_tokens`, 800) y sus citas numeradas; después `-- more from the web (N of M results read, motores):` con `answer_top` (1) resultado con extracto (`answer_content_tokens`, 300) y `answer_suggestions` (4) en una línea, sin repetir las URLs citadas.
-  - **Sin API, o si todas fallan:** `-- high relevance (N of M results read, motores):` con `top` (3) resultados con extracto (`content_tokens`, 600 entre todos) y `-- low relevance:` con `suggestions` (5) en una línea; sin lectura, `-- M results (motores):`; vacío, `-- no results (motores)`.
+  - **Con respuesta de API:** `-- answer (proveedor):`, el texto (hasta `answer_tokens`, 900; si la API respondió mucho más de lo pedido, hasta el techo masivo de `[output]`, cortado en una oración: `answers::cut`) y sus citas numeradas; después `-- more from the web (N of M results read, motores):` con `answer_top` (1) resultado con extracto (`answer_content_tokens`, 300) y `answer_suggestions` (4) en una línea, sin repetir las URLs citadas.
+  - **Sin API, o si todas fallan:** `-- high relevance (N of M results read, motores):` con `top` (3) resultados con extracto (`content_tokens`, 700 entre todos) y `-- low relevance:` con `suggestions` (5) en una línea; sin lectura, `-- M results (motores):`; vacío, `-- no results (motores)`.
   - Pie (`footer_tokens`, 50): `-- other sections: …`, `-- omitted: …` y `-- related:` (hasta 3 enlaces del mismo sitio que nombran la pregunta). Strikes como en local; al tope, `STOP:` al final.
-- **Página** (`web URL ["pregunta"]`): la [reducción](reduccion.md). `web URL#ancla` lee solo esa sección (entera sin pregunta; con pregunta, lo que responde dentro de ella).
+- **Página** (`web URL ["pregunta"]`): la [reducción](reduccion.md), dentro de `content_tokens` o, si el texto de la página es masivo, del techo de `[output]` (`online.rs::page_budget`; 1750 por defecto). Es un techo: la reducción entrega lo que responde. La cantidad de resultados de la búsqueda no cambia. `web URL#ancla` lee solo esa sección (entera sin pregunta; con pregunta, lo que responde dentro de ella).
 - **Búsqueda:** un párrafo que ya salió en un resultado no se repite en los siguientes (`compose`).
 - **JSON** (`sources/web/json.rs`): una línea `clave: valor` por campo, sin URLs de API ni ids internos; si la pregunta nombra claves, solo esas.
 
@@ -21,7 +21,7 @@ En [reduccion.md](reduccion.md): limpieza, puntaje, selección, contexto y presu
 
 ## WSM: el motor de búsqueda propio (`run/web/online.rs::gather`)
 
-1. Busca en los motores registrados: los **gratuitos** en paralelo y los **de pago** de a uno (`sources/web/mod.rs::PaidChain`: el primero que trae resultados corta; si falla o viene vacío, el siguiente).
+1. Busca en los motores registrados: los **gratuitos** en paralelo y los **de pago** de a uno (`sources/web/mod.rs::PaidChain`: el primero que trae resultados corta; si falla o viene vacío, el siguiente). Orden: Brave Search → Tavily → Exa → Perplexity Search; primero los que tienen cupo gratis mensual y al final Perplexity, que solo funciona con saldo.
 2. Une por URL y ordena por relevancia (`by_relevance`): el orden de los motores, las palabras de la pregunta que aparecen y la similitud con **Blink multilingüe** (ver [semantica.md](semantica.md)). Un resultado sin ninguna palabra en común y con similitud baja (`UNRELATED_SIMILARITY`, 0,2) se descarta como ajeno; una coincidencia exacta nunca.
 3. Lee en paralelo las mejores páginas (las del top más 2 de repuesto, por si alguna no tiene texto) y arma los extractos.
 
@@ -32,6 +32,8 @@ En [reduccion.md](reduccion.md): limpieza, puntaje, selección, contexto y presu
 | Stack Overflow | no | API de Stack Exchange (300/día); la lectura de una pregunta va por la API (`reader.rs::stack_exchange`: pregunta y 3 respuestas), porque la página da 403 |
 | Hacker News | no | Algolia |
 | Brave Search (`brave`) | sí | de pago; `X-Subscription-Token` |
+| Tavily (`tavily`) | sí | cupo gratis mensual; `POST /search` con `Bearer`, `search_depth: basic` fijo (1 crédito; sin fijarlo puede pasar a `advanced`, 2) (`web/tavily.rs`) |
+| Exa (`exa`) | sí | cupo gratis mensual; índice propio, búsqueda por significado; `POST /search` con `x-api-key`, `type: lite` y hasta 10 resultados (lo que cubre el precio base); la descripción son los `highlights` unidos (`web/exa.rs`) |
 | Perplexity Search (`perplexity-search`) | sí | de pago; `POST /search` con `Bearer` (`web/perplexity.rs`) |
 
 Las fuentes con API no consultan `robots.txt` (`Spec.api`); las páginas sí. Sin SearXNG: la persona no instala nada aparte.
@@ -64,7 +66,7 @@ url = "https://mi-proxy.dev"     # base de la API; ausente = la oficial
 url = "https://mi-proxy.dev/brave"
 ```
 
-- Secciones: las 5 API (`model` y `url`) y los motores con clave, `brave` y `perplexity-search` (solo `url`).
+- Secciones: las 5 API (`model` y `url`) y los motores con clave, `brave`, `tavily`, `exa` y `perplexity-search` (solo `url`).
 - `model`: 1 a 100 caracteres `A-Z a-z 0-9 . _ - : /`; en Gemini sin `/` (va dentro de la ruta).
 - `url`: la base, no el endpoint (la ruta la arma Unicorn según el formato de cada API). `https://`, o `http://` solo para `localhost`, `127.0.0.1` o `[::1]`; sin query, fragmento ni usuario. Tiene que hablar el formato de la API oficial, y la clave de esa API viaja ahí.
 - Cada sección se valida por separado: una inválida (campo desconocido, valor fuera de regla, `model` en un motor) apaga solo esa API o motor. Un archivo que no se puede leer apaga todas las API y los motores de pago; la búsqueda integrada sigue. Una sección desconocida se ignora.

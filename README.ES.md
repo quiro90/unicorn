@@ -8,17 +8,17 @@
 
 El agente explora el proyecto con sus herramientas habituales, como `rg`, `find` y `cat`. Unicorn ordena los resultados por relevancia y entrega el código y las definiciones que ayudan a entenderlos, dentro de un presupuesto de tokens. En la web, busca fuentes y selecciona los pasajes que responden a la consulta.
 
-Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** aprende qué archivos cambian o se usan juntos y sugiere cuáles conviene consultar. La **memoria de sesiones**, opcional, convierte conversaciones de Claude Code y Codex en notas por tema. Con `unicorn recall "tema"`, el agente recupera decisiones, propuestas y pendientes para retomar el trabajo.
+Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** aprende qué archivos cambian o se usan juntos y sugiere cuáles conviene consultar. La **memoria de sesiones**, opcional, convierte las conversaciones de tus agentes (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, GitHub Copilot CLI, Cursor, Antigravity, OpenCode y MiniMax Code) en notas por tema. Con `unicorn recall "tema"`, el agente recupera decisiones, propuestas y pendientes para retomar el trabajo.
 
 - **Las herramientas de siempre, ordenadas:** Unicorn ejecuta la herramienta real con tus argumentos (sin shell) y ordena su salida con BM25F, símbolos (tree-sitter para 68 lenguajes, de C, Python y TypeScript a Pascal, F#, Visual Basic y Fortran, más una heurística universal para cualquier otro código), un bono a las definiciones y la proximidad de los términos. Si la herramienta no está instalada, responde un motor interno de la misma forma.
 - **Etapas con tope:** `-- high relevance` con los mejores resultados y su código (~700 tokens), `-- low relevance` con el resto en el formato de la herramienta (~1 000 tokens en total), `-- omitted N files` con lo que no comparte nada con `--words` y, en código, `-- related:` con las definiciones que llama el código mostrado. Si la memoria de archivos encuentra una relación pertinente, `-- often used with:` sugiere otros archivos para consultar.
 - **`--words` y `--weight`:** lo único que se agrega. Dicen qué se busca, para que Unicorn pueda ordenar; con `--words` solo, Unicorn arma la búsqueda.
 - **Documentos y comprimidos:** `.docx`, `.xlsx` y `.pptx` (y los `.odt`, `.ods`, `.odp` de LibreOffice) se leen y se buscan como Markdown; `.zip`, `.7z` y `.tar.gz` funcionan como carpetas (`unicorn cat backup.zip/src/a.rs`), leídos en memoria y sin extraer nada.
-- **Web:** `unicorn web "pregunta"` usa su propio buscador (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, y Brave Search o Perplexity Search con clave) y, si configuraste una, consulta a la vez una API inteligente (Brave Answers, Gemini, Perplexity, OpenAI o Grok): recibís una respuesta corta con fuentes y las mejores páginas. `unicorn web URL`, `unicorn curl` e `Invoke-WebRequest` devuelven solo las partes de una página que responden; las descargas y los envíos ejecutan la herramienta real tal cual.
+- **Web:** `unicorn web "pregunta"` usa su propio buscador (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, y Brave Search, Tavily, Exa o Perplexity Search con clave) y, si configuraste una, consulta a la vez una API inteligente (Brave Answers, Gemini, Perplexity, OpenAI o Grok): recibís una respuesta corta con fuentes y las mejores páginas. `unicorn web URL`, `unicorn curl` e `Invoke-WebRequest` devuelven solo las partes de una página que responden; las descargas y los envíos ejecutan la herramienta real tal cual.
 - **Integración con agentes:** todos los clientes (14 en total) reciben una skill breve, y los que lo permiten también un **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… pasan por Unicorn solos, la búsqueda web propia del agente (WebSearch, WebFetch) va a `unicorn web` y cada sesión empieza con la guía corta de uso (y, con la memoria de sesiones activada, los temas abiertos del proyecto).
 - **Seguro por defecto:** los argumentos nunca pasan por un shell, lo que no es lectura (`find -delete`, `sed -i`, `rg --pre`…) ejecuta la herramienta real tal cual para que valgan los permisos del propio agente, las claves de API viven solo en el almacén seguro del sistema, los archivos `.env*`, las claves y los certificados nunca aparecen en los resultados, y la memoria de sesiones tapa los secretos (claves de API, tokens, `Bearer …`, contraseñas, claves privadas) antes de que el modelo local lea una conversación. Unicorn solo sale a la red cuando el agente corre `unicorn web`, `curl`, `wget` o `Invoke-WebRequest`; la búsqueda local y las dos memorias nunca salen del equipo.
 
-> **Experimental (v0.5.3).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
+> **Experimental (v0.5.5).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
 
 ## Cómo usa los modelos
 
@@ -37,8 +37,8 @@ El lector web selecciona pasajes del texto original y conserva su redacción y s
 1. Descargá el paquete de tu sistema desde [GitHub Releases](https://github.com/quiro90/unicorn/releases): `unicorn-<versión>-<os>-<arch>.zip` (Windows) o `.tar.gz` (Linux, macOS). `darwin` es macOS, `amd64` es x64 y `arm64` es ARM64, incluido Apple Silicon. Verificá la descarga con `SHA256SUMS.txt`.
 2. Cerrá los agentes que quieras configurar y abrí `unicorn-manager`. Todo se instala solo para tu usuario, sin permisos de administrador. El asistente (con mouse o teclado: Enter avanza, Alt+←/→ cambia de paso, Espacio marca, Esc cierra los diálogos) pregunta:
    1. idioma;
-   2. agentes y, si tenés más de uno, qué perfiles de Claude Code y Codex (`~/.claude*`, `~/.codex*`);
-   3. servicios web (opcional): API inteligentes (Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, una por vez y en ese orden) y motores de búsqueda de pago (Brave Search, Perplexity Search). Cada uno indica dónde sacar la clave; en la misma cuenta, una clave vacía reutiliza la otra;
+   2. agentes y, si tenés más de uno, qué perfiles de Claude Code, Codex y MiniMax Code (`~/.claude*`, `~/.codex*`, `~/.minimax-*`);
+   3. servicios web (opcional): API inteligentes (Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, una por vez y en ese orden) y motores de búsqueda con clave (Brave Search, Tavily, Exa, Perplexity Search; Tavily y Exa tienen cupo gratis mensual). Cada uno indica dónde sacar la clave; en la misma cuenta, una clave vacía reutiliza la otra;
    4. un resumen para confirmar. El PATH del usuario y un acceso directo al Manager (Escritorio y menú del sistema) se agregan siempre.
 3. Abrí una terminal nueva y comprobá la instalación con `unicorn admin status`.
 
@@ -114,7 +114,7 @@ Ejemplo de salida:
 - `unicorn web "pregunta"` corre en paralelo el buscador propio de Unicorn y, si pusiste una clave, la cadena de API inteligentes (Brave Answers → Gemini → Perplexity → OpenAI → Grok, de a una: si una falla o viene vacía, la siguiente).
   - **Con respuesta:** `-- answer (proveedor):` con ~1 000 tokens y las fuentes numeradas, y después `-- more from the web` con la mejor página resumida y 4 enlaces más.
   - **Sin API:** `-- high relevance` con las 3 mejores páginas resumidas y `-- low relevance` con 5 enlaces más.
-- **Buscador propio:** DuckDuckGo, Wikipedia, Stack Overflow y Hacker News siempre, más Brave Search o Perplexity Search si tenés su clave (de a uno). Une los resultados, los ordena por la pregunta con el modelo multilingüe y descarta los ajenos. No hay que instalar ningún servicio aparte.
+- **Buscador propio:** DuckDuckGo, Wikipedia, Stack Overflow y Hacker News siempre, más Brave Search, Tavily, Exa o Perplexity Search si tenés su clave (de a uno y en ese orden: si uno se queda sin crédito o falla, responde el siguiente). Une los resultados, los ordena por la pregunta con el modelo multilingüe y descarta los ajenos. No hay que instalar ningún servicio aparte.
 - **Resúmenes fieles sin LLM:** se quitan menús, avisos de cookies, secciones de referencias y listas de enlaces; los bloques que responden se eligen por palabras, por significado y por lo centrales que son, van en su orden y con su texto original, y traen el contexto que necesitan (la oración anterior a un "Esto…", la definición de una sigla, la oración que presenta un bloque de código). Cada sección muestra su ruta y su ancla (`## Variants › Eager execution (#Eager_execution)`): `unicorn web URL#ancla` lee solo esa sección. Sin pregunta, un índice de las secciones de la página.
 - `unicorn web URL "pregunta"`, `unicorn curl URL` y `unicorn Invoke-WebRequest URL` devuelven solo las partes de la página que responden (~600 tokens), con un pie: `-- omitted: N images, tables, code blocks` y `-- related:` hasta 3 enlaces del mismo sitio. El JSON vuelve con un campo por línea, solo los que nombra la pregunta.
 - **Descargas:** si la URL o los flags piden guardar un archivo (`-o`, `-O`, `-OutFile`, una extensión como `.zip` o un `Content-Type` binario), Unicorn ejecuta la herramienta real, comprueba el archivo y responde `downloaded: ruta (tamaño, tipo)`. Los documentos de Office y LibreOffice, en cambio, se leen como una página.
@@ -131,7 +131,7 @@ total_tokens = 1000      # las dos etapas
 max_candidates = 10
 related_tokens = 120     # código: `-- related:` definiciones que llama el código mostrado, y quién lo llama (0 = sin anexo)
 [run]
-max_lines = 5000         # líneas que se leen de la herramienta
+max_lines = 15000        # líneas de la herramienta que se analizan antes de ordenar
 timeout_secs = 20
 [strikes]
 empty = 2
@@ -140,11 +140,11 @@ weak = 3
 language = "es"          # por defecto: el idioma del sistema
 candidates = 10          # por motor de búsqueda
 timeout_secs = 5
-content_tokens = 600     # texto de la página, o los extractos de una búsqueda sin API
+content_tokens = 700     # texto de la página, o los extractos de una búsqueda sin API
 footer_tokens = 50       # lo omitido y los enlaces relacionados
 top = 3                  # búsqueda sin API: páginas resumidas
 suggestions = 5          # búsqueda sin API: enlaces en una línea
-answer_tokens = 800      # respuesta de una API inteligente
+answer_tokens = 900      # respuesta de una API inteligente
 answer_top = 1           # con respuesta: páginas resumidas
 answer_suggestions = 4
 answer_content_tokens = 300
@@ -166,18 +166,19 @@ language = "es"          # idioma de `unicorn stats` (lo escribe el Manager; por
 
 Las claves viven en el almacén seguro del sistema (Administrador de credenciales, Keychain, Secret Service) con el id de cada proveedor (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); una variable de entorno con el mismo nombre tiene prioridad.
 
-Cada API inteligente usa por defecto su modelo más liviano y reciente (OpenAI `gpt-6-luna`, Gemini `gemini-3.5-flash-lite`, Perplexity effort `fast`, Grok `grok-4.7`). En el Manager, la ventana de cada proveedor deja elegir el recomendado, una alternativa o un modelo y una URL base personalizados (también para Brave Search y Perplexity Search). Lo elegido va a `~/.unicorn/apis.toml`, que también se puede editar a mano; una entrada que Unicorn no reconoce apaga solo esa API y el Manager ofrece **Restablecer**.
+Cada API inteligente usa por defecto su modelo más liviano y reciente (OpenAI `gpt-6-luna`, Gemini `gemini-3.5-flash-lite`, Perplexity effort `fast`, Grok `grok-4.7`). En el Manager, la ventana de cada proveedor deja elegir el recomendado, una alternativa o un modelo y una URL base personalizados (en los motores de búsqueda, solo la URL). Lo elegido va a `~/.unicorn/apis.toml`, que también se puede editar a mano; una entrada que Unicorn no reconoce apaga solo esa API y el Manager ofrece **Restablecer**.
 
 **Hook a mano** (sin el Manager), Claude Code en `~/.claude/settings.json`:
 
 ```json
 {"hooks": {
   "PreToolUse": [{"matcher": "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": "unicorn hook pre-tool --agent claude"}]}],
+  "PostToolUse": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": "unicorn hook post-tool --agent claude"}]}],
   "SessionStart": [{"hooks": [{"type": "command", "command": "unicorn hook session-start --agent claude"}]}]
 }}
 ```
 
-`--agent` es `claude`, `codex`, `qwen`, `qoder`, `devin` o `gemini`. Solo se reescribe una lectura simple (sin escrituras; fuera de `cd DIR &&`, un `2>/dev/null` final y un `| head`, sin pipes, `&&` ni redirecciones); el hook nunca bloquea un comando y en Claude Code tus reglas de permisos siguen valiendo. En Claude Code, `Grep` y `Glob` se rechazan con el comando `unicorn rg` que los reemplaza, y `WebSearch`/`WebFetch` con el comando `unicorn web` equivalente (en Gemini CLI, `google_web_search` y `web_fetch`). El `Read` de un documento o un comprimido, que no sabe abrirlos, se rechaza con `unicorn cat ARCHIVO` o `unicorn ls ARCHIVO`; cualquier otro `Read` ni siquiera lanza el hook. `Edit`, `Write`, `MultiEdit` y `NotebookEdit` pasan sin cambios: el hook solo anota los archivos editados para la memoria de archivos.
+`--agent` es `claude`, `codex`, `qwen`, `qoder`, `devin`, `gemini` o `copilot` (`copilot` solo para `post-tool`). `post-tool` corre después de un comando de terminal que el agente ejecutó por su cuenta (un script, un bucle, un pipe): si la salida es grande y está hecha de rutas o de líneas `archivo:línea:texto`, Unicorn oculta las carpetas de dependencias, ordena o agrupa el resto y guarda la salida completa para `unicorn cat`; si no, el agente recibe la salida original. Solo Claude Code y Copilot CLI permiten que un hook reemplace la salida de un comando. Solo se reescribe una lectura simple (sin escrituras; fuera de `cd DIR &&`, un `2>/dev/null` final y un `| head`, sin pipes, `&&` ni redirecciones); el hook nunca bloquea un comando y en Claude Code tus reglas de permisos siguen valiendo. En Claude Code, `Grep` y `Glob` se rechazan con el comando `unicorn rg` que los reemplaza, y `WebSearch`/`WebFetch` con el comando `unicorn web` equivalente (en Gemini CLI, `google_web_search` y `web_fetch`). El `Read` de un documento o un comprimido, que no sabe abrirlos, se rechaza con `unicorn cat ARCHIVO` o `unicorn ls ARCHIVO`; cualquier otro `Read` ni siquiera lanza el hook. `Edit`, `Write`, `MultiEdit` y `NotebookEdit` pasan sin cambios: el hook solo anota los archivos editados para la memoria de archivos.
 
 **Skill a mano:** copiá `skills/unicorn/SKILL.md` a `.claude/skills/unicorn/` o a la carpeta de skills de tu cliente.
 

@@ -5,8 +5,8 @@
 ## Flujo
 
 1. `main.go` abre la ventana sin marco y registra `ManagerService`. La ventana pide `State()`:
-   - sin `~/.unicorn/bin/unicorn[.exe]`: el **asistente** (Bienvenida → Agentes → Servicios API → Confirmar → Instalación; `views/Wizard.svelte`);
-   - con instalación, desde otro ejecutable (`State.Foreign`: `env.self` no es `bin/unicorn-manager[.exe]`): solo **Actualizar** (`views/Update.svelte`), con la versión instalada (`unicorn --version`) y la de este Manager. `compareVersions` decide «Actualizar» o «Reinstalar» (misma versión o anterior; `dev` cuenta como la más nueva). `Update()` = `Reapply()` (pisa `bin/unicorn` y `bin/unicorn-manager` y vuelve a aplicar lo elegido) + `env.launch` del Manager instalado; la ventana se cierra sola. Si la copia falla porque el Manager instalado está abierto, el error pide cerrarlo;
+   - sin instalación: **asistente** (Bienvenida → Agentes → Servicios API → Confirmar → Instalación). **Abrir administrador** abre la copia instalada. Si solo falla la apertura, el botón permite reintentarla sin volver a copiar archivos;
+   - con instalación y desde otro ejecutable: **Actualizar** si el archivo local trae una versión superior, **Reinstalar** si es igual o si el CLI instalado no responde su versión (así se repara una instalación rota). Una versión inferior queda bloqueada en la ventana y en Go antes de tocar archivos. Se comparan las versiones del CLI instalado y del Manager entrante (`dev` cuenta como la más nueva). `Update()` reemplaza los binarios y reaplica las integraciones. `OpenInstalled()` abre la copia instalada y la ventana de origen se cierra después del lanzamiento;
    - con instalación: el **administrador** (Resumen, Agentes, Servicios API, Estadísticas, Memorias, Instalados, Configuración, Avanzado; Ctrl+1…8). `app.go(página, pestaña)` abre otra página en una pestaña (Memorias › Sesiones, Instalados › Programas).
 2. **Instalar o modificar:** `Apply(ApplyRequest)` → `newPlan` valida clientes, perfiles (solo detectados) y proveedores → `install()` (`install.go`), en orden:
    1. carpetas `~/.unicorn/{bin,models,tmp}`;
@@ -16,6 +16,10 @@
    5. **los dos modelos Blink siempre**, avisando cuánto se descarga;
    6. claves; skill en cada cliente; hooks en los que lo soportan (cada uno queda en `installations.json` al escribirse);
    7. `pruneDeselected`: quita skill y hooks registrados que no se volvieron a escribir (lo desmarcado).
+Al reemplazar desde otro ejecutable, el CLI recién copiado valida `unicorn.toml` y `apis.toml` con `settings --check ARCHIVO --compatible` o `apis --check ARCHIVO --compatible`. Un archivo válido conserva sus preferencias. Si su contenido resulta incompatible, se recrea ese archivo con los predeterminados vigentes. Un error de acceso o ejecución interrumpe la operación. El reemplazo conserva el almacén de claves. Si se restableció algún archivo, la ventana muestra su nombre antes de **Abrir administrador**.
+
+Una instalación interrumpida muestra la causa y **Volver al resumen** conserva las elecciones del asistente. En un reemplazo, **Reintentar la instalación** vuelve a ejecutarlo. La barra completa corresponde a un final exitoso. **Recargar datos** (Estadísticas y Memorias) y **Recargar lista** (Instalados › Programas) vuelven a consultar la sección.
+
 3. **Usar:** el agente llama al hook ([hook.md](hook.md)) y corre `unicorn <comando>` ([cli.md](cli.md)).
 4. **Desinstalar** (Configuración, con confirmación): ver abajo.
 
@@ -31,14 +35,14 @@
 
 | Método | Qué hace |
 |---|---|
-| `State()` | `currentState` (`state.go`): instalado o no, versión, idioma, los 14 clientes (`hook`, `skill`, detectado, elegido), perfiles de Claude Code y Codex, proveedores con `configured` (nunca la clave), PATH, acceso directo, rutas y tamaño de los modelos. Con instalación, lo elegido sale del registro; sin ella, de las carpetas del home (o Claude Code). |
+| `State()` | `currentState` (`state.go`): instalado o no, versión, idioma, los 14 clientes (`hook`, `skill`, detectado, elegido), perfiles de Claude Code, Codex y MiniMax Code, proveedores con `configured` (nunca la clave), PATH, acceso directo, rutas y tamaño de los modelos. Con instalación, lo elegido sale del registro; sin ella, de las carpetas del home (o Claude Code). |
 | `Apply`, `Reapply()` | Instalar o modificar; `Reapply` repite lo que ya está (clientes y perfiles del registro, proveedores configurados). |
 | `Uninstall()` | `uninstall()` (la ventana ya confirmó, con "Cancelar" por defecto). |
 | `VerifyModels()` | Comprueba el sha256 y descarga lo que falte. |
 | `SetLanguage` | El idioma, desde Configuración; solo se escribe con instalación. |
-| `SetUnsaved`, `Update` | Cambios sin aplicar para el cierre del sistema; actualizar desde otro ejecutable (arriba). |
+| `SetUnsaved`, `Update`, `OpenInstalled` | Cambios sin aplicar para el cierre del sistema; actualizar desde otro ejecutable (arriba). |
 | `Stats()`, `Diagnostics()` | Lectura de `stats.json` y estado de la instalación. |
-| `Memory*`, `SetMemoryBudget` | Pestaña Memorias, relaciones de archivos (abajo). |
+| `Memory*` | Pestaña Memorias, relaciones de archivos (abajo). |
 | `Sessions*` | Pestaña Memorias, sesiones (abajo). |
 | `LlamaList`, `LlamaDownload`, `LlamaRemove`, `SessionsRemoveModel` | Página Instalados (abajo). |
 | `AdvancedSettings`, `SetAdvanced`, `ResetAdvanced` | Pestaña Avanzado (abajo). |
@@ -46,17 +50,20 @@
 ### Clientes, skill y hooks (`clients.go`, `skill.go`, `hooks.go`)
 
 - **Tabla única:** cada fila de `clients` tiene la carpeta de skills, la variable que mueve su configuración (`COPILOT_HOME`, `GEMINI_CLI_HOME`, `QWEN_HOME`), sus perfiles, su hook (`hookSpec`) y el aviso para la persona. Agregar un cliente es agregar una fila; `TestClientTargets` fija los destinos de los 14.
-- **Skill:** `skills/unicorn/SKILL.md` tal cual, en **todos** los clientes con carpeta de skills (también los que tienen hook): su cuerpo es la guía de `session-start`. Una carpeta compartida (`~/.agents/skills`) se escribe una vez. Devin Local, ADE, Zed y MiniMax Code no tienen carpeta documentada: Devin recibe solo el hook y los otros se muestran deshabilitados.
+- **Skill:** `skills/unicorn/SKILL.md` tal cual, en **todos** los clientes con carpeta de skills (también los que tienen hook): su cuerpo es la guía de `session-start`. Una carpeta compartida (`~/.agents/skills`) se escribe una vez. Devin Local, ADE y Zed no tienen carpeta documentada: Devin recibe solo el hook y los otros se muestran deshabilitados.
 - **Perfiles:** Claude Code: `$CLAUDE_CONFIG_DIR` (o `~/.claude`) más todo `~/.claude*` con `.claude.json` (el de `~/.claude` es `~/.claude.json`); hooks en `<perfil>/settings.json` y skill en `<perfil>/skills`. Codex: `$CODEX_HOME` (o `~/.codex`) más todo `~/.codex*` con `config.toml`; hooks en `<perfil>/hooks.json`, skill en `~/.agents/skills`.
+- **MiniMax Code:** la skill va en `<perfil>/skills`. La raíz principal sigue `MINIMAX_DATA_DIR`, luego `MAVIS_DATA_DIR` y finalmente `~/.minimax`. El Manager reconoce perfiles adicionales `~/.minimax-*` con `config.yaml`.
+- **Detección:** OpenCode requiere `~/.config/opencode`. Copilot, Gemini y Qwen comprueban la raíz efectiva que usarán al instalar.
 - **Hooks:** qué evento y matcher escribe en cada cliente, y el formato del grupo: [hook.md](hook.md).
 - **Fusión mínima** (`json_edit.go`): edita por posición sin reformatear lo demás, con `.bak-unicorn` antes. JSONC o estructura inesperada: no se toca y se muestra la entrada para agregar a mano.
 
 ### Claves (`keys.go`, `providers.go`)
 
-- Solo en el almacén seguro (`go-keyring`, servicio `unicorn`) bajo el id por defecto de cada proveedor (`UNICORN_KEY_BRAVE_ANSWERS`, `_GEMINI`, `_PERPLEXITY`, `_OPENAI`, `_GROK`, `_BRAVE`, `_PERPLEXITY_SEARCH`). El registro guarda solo el id.
+- Solo en el almacén seguro (`go-keyring`, servicio `unicorn`) bajo el id por defecto de cada proveedor (`UNICORN_KEY_BRAVE_ANSWERS`, `_GEMINI`, `_PERPLEXITY`, `_OPENAI`, `_GROK`, `_BRAVE`, `_TAVILY`, `_EXA`, `_PERPLEXITY_SEARCH`). El registro guarda solo el id.
 - La clave viaja una vez en `ApplyRequest` y en Go es `sensitive`; `State()` y los eventos nunca la tienen (`TestApplyKeepsKeysInTheStoreOnly`).
-- `resolveProviders`: clave nueva → se guarda; vacía con guardada → se conserva; vacía sin guardada → se copia la de la otra etapa de la misma cuenta (Brave, Perplexity); sin ninguna → error "X necesita su clave".
-- Los proveedores no elegidos pierden su clave. Si el almacén falla, avisa que se use la variable de entorno y no guarda la clave en otro lado.
+- Una clave vacía o compuesta por espacios conserva la existente al cambiar el modelo o la URL. Para agregar o reemplazar una credencial, se ingresa un valor o se elige explícitamente reutilizar la de un servicio de la misma cuenta. Cancelar conserva el borrador previo.
+- Guardar en el diálogo deja el cambio pendiente hasta **Aplicar cambios** o **Instalar**. Revisar modelos, cambiar de sección o reaplicar la instalación conserva el borrador. Si falla la escritura en el almacén, la ventana conserva la clave pendiente e informa cómo reintentar. Quitar un proveedor y aplicar elimina su clave.
+
 
 ### Modelo y URL (`apis.go`, `components/ProviderRows.svelte`)
 
@@ -75,15 +82,16 @@
 
 - Subpestañas Relaciones de archivos y Sesiones. Todo pasa por `unicorn memory …` (JSON).
 - **Explorar** lanza `unicorn memory explore` desprendido (`startDetached`: en Windows sin ventana, grupo propio, prioridad baja y fuera del job si se puede; en Unix `setsid` y prioridad 10) y lee el avance cada segundo; cerrar el Manager no la corta. **Cancelar** termina el PID.
-- Tope entre 300 y 1024 MB en `[memory] relations_mb`. Vaciar, Excluir/Incluir, Borrar por proyecto y **Controlar** (por ruta, páginas de 25, borrar un archivo o una relación) se bloquean durante una exploración. Detalle en [memoria.md](memoria.md).
+- Memorias es para ver y actuar: métricas, explorar o procesar, vaciar y la lista de proyectos con sus temas. Los topes y el intervalo se muestran en texto con un enlace «Ajustar en Avanzado» (`app.requestPage('advanced', 'memory')`).
+- Tope entre 300 y 1024 MB en `[memory] relations_mb` (clave del catálogo, se ajusta en Avanzado › Memoria). Vaciar, Excluir/Incluir, Borrar por proyecto y **Controlar** (por ruta, páginas de 25, borrar un archivo o una relación) se bloquean durante una exploración. Detalle en [memoria.md](memoria.md).
 - En las dos subpestañas, la lista de proyectos tiene un filtro en vivo en el cliente (`lib/filter.ts`): no distingue mayúsculas ni tildes, `\` vale como `/`, y cada palabra se busca en cualquier orden, tal cual o como letras en orden (`uncrn` → `unicorn`). **Controlar** (archivos) y **Ver** (temas de sesiones) abren un popup `Modal size="large"`; un tema o un «¿Borrar…?» se abren encima.
 
 ### Memoria de sesiones (`sessions.go`, `llama.go`, `schedule.go`, `views/Sessions.svelte`)
 
 - **Activar** (`SessionsPlan`, `SessionsEnable`): `findServers` busca `llama-server` en `<home>/llama/*/`, el PATH, los enlaces de winget y Homebrew, y lee su build con `--version` (más viejo que el catálogo: se marca). Si no se elige uno, se baja la build del catálogo embebido `llama.json` (releases de `ggml-org/llama.cpp`, versión fija, tamaño y sha256): Vulkan si existe el cargador del sistema (`vulkan-1.dll`, `libvulkan.so.1`), si no CPU; en macOS con Apple Silicon, Metal. Se extrae a `<home>/llama/<vulkan|cpu|metal>/` sin la carpeta raíz del paquete, rechazando rutas fuera de la carpeta. El modelo (Gemma 4 E4B Q5_K_M, revisión fija de Hugging Face) va a `<home>/models/gemma-4-e4b/` con el mismo `fetchVerified` que los Blink. La ventana muestra los tamaños y pide confirmación antes.
 - **Calibrar:** `unicorn memory sessions-calibrate --server --model` (`calibrate.rs`, hasta una hora): prueba `-ngl 99 -ub 256|128|64 -fa off` y CPU con una entrada del tamaño de un bloque y elige la más rápida que termina. Si después `llama-server` se cae en una corrida, la corrida misma baja un escalón y lo deja en `[sessions] args` ([memoria.md](memoria.md#memoria-de-sesiones)). Los flags elegidos van a `[sessions] args`; la calibración y el intervalo, a `memory/sessions-setup.json` (para «Volver a lo calibrado»).
-- **`[sessions]`** en `unicorn.toml`: `enabled`, `server`, `model` (rutas absolutas), `args`, `budget_mb` (300–3072). **Avanzado › llama-server** (`views/LlamaArgs.svelte`) edita los flags (texto separado por espacios), vuelve a lo calibrado o calibra de nuevo; el `llama-server` se cambia desde Instalados.
-- **Pantalla:** sin activar, una tarjeta en 3 pasos (Motor, Modelo, Frecuencia) con la opción recomendada marcada y por qué. Activa: franja de estado (`SessionsStatus.engine`: build, aceleración, ruta y origen del `llama-server` en uso; **Cambiar** lleva a Instalados › Programas; **Desactivar**), métricas, Procesar (único selector de intervalo), Espacio, y proyectos con sus temas en un popup.
+- **`[sessions]`** en `unicorn.toml`: `enabled`, `server`, `model` (rutas absolutas), `args`, `budget_mb` (300–3072). El intervalo y `budget_mb` se cambian en Avanzado › Memoria (`SessionsSetInterval`, `SessionsSetBudget`). **Avanzado › Memoria › llama-server** (`views/LlamaArgs.svelte`) edita los flags (texto separado por espacios), vuelve a lo calibrado o calibra de nuevo; el `llama-server` se cambia desde Instalados.
+- **Pantalla:** sin activar, una tarjeta en 3 pasos (Motor, Modelo, Frecuencia) con la opción recomendada marcada y por qué. Activa: franja de estado (`SessionsStatus.engine`: build, aceleración, ruta y origen del `llama-server` en uso; **Cambiar** lleva a Instalados › Programas; **Desactivar**), métricas, Procesar, Espacio, y proyectos con sus temas en un popup.
 - **Tarea programada** cada 5, 15 (por defecto), 30 o 60 min: Windows `schtasks` que corre `unicorn-manager.exe --sessions` (aplicación de ventana: lanza `unicorn memory sessions` sin consola y termina); Linux `unicorn-sessions.service` y `.timer` de systemd de usuario; macOS `dev.unicorn.sessions.plist` en `~/Library/LaunchAgents` (`RunAtLoad`). Desactivar la quita; lo guardado queda.
 - **Desactivación sola:** si `SessionsStatus` ve `enabled` con `missing` (falta el servidor o el modelo), escribe `enabled = false`, quita la tarea y avisa; los datos quedan y activar de nuevo vuelve a descargar.
 - **Explorar:** proyectos → temas (búsqueda por título o tag, páginas de 25) → tema con sus notas (fecha, agente, sesión, líneas reemplazadas tachadas, fragmentos sin respaldo); borrar nota, tema, proyecto o todo; excluir; procesar ahora y cancelar.
@@ -97,7 +105,7 @@
 ### Ventana (`App.svelte`, `components/TitleBar.svelte`, `components/Modal.svelte`)
 
 - `.main` es una grilla de dos filas: la barra de título (panel fijo, a todo el ancho) y `.scroll`, lo único que se desplaza; la barra de scroll empieza debajo de la barra. Los botones de ventana van contra el borde derecho y «Unicorn › sección» a 14px del izquierdo. El contenido (`.inner`, máx. 1200px más `--gutter`) va centrado. Se arrastra (`--wails-draggable`) y el doble clic maximiza.
-- `Modal`: cruz, `Esc` y clic en el fondo cierran (solo el diálogo de arriba). Tamaños `normal`, `wide` y `large` (`min(80vw, 1100px)` fijo, alto hasta 80vh); encabezado y pie quedan fijos y solo el cuerpo scrollea. `closable={false}` oculta la cruz (operación en curso).
+- `Modal`: cruz, `Esc` y clic en el fondo cierran (solo el diálogo de arriba). Tamaños `normal`, `wide` y `large` (`min(80vw, 1100px)` fijo, alto hasta 80vh); encabezado y pie quedan fijos y solo el cuerpo scrollea. `closable={false}` oculta la cruz (operación en curso). El snippet `tools` va en el encabezado, entre el título y la cruz: ahí van los buscadores compactos de Controlar y Temas, que no scrollean con la lista. El subtítulo (la ruta del proyecto) ocupa una línea con «…» y la ruta completa en el `title`.
 
 ### Resumen y Estadísticas
 
@@ -105,8 +113,13 @@
 
 ### Avanzado (`advanced.go`, `views/Advanced.svelte`)
 
-- Pestañas **Búsqueda y lectura** y **Web** (por `tab` del catálogo), con grupos por `group` y la advertencia fija arriba de las dos: modificar solo si se sabe qué hacen. Cada fila: nombre en lenguaje común y una línea de qué afecta (textos es/en por clave en la vista); el nombre técnico, el rango y el valor por defecto en el `title` del nombre, y la clave al pasar el mouse. Pesos con deslizador, bytes en KB, exclusiones una por línea. Los cambios quedan en borrador hasta **Guardar** (arriba, junto al título, con «Descartar cambios»); restablecer por fila o todo (con confirmación).
-- Tercera pestaña **llama-server** (`LlamaArgs.svelte`): los flags de `[sessions] args` con su propio Guardar, «Volver a lo calibrado» y «Calibrar de nuevo» (`SessionsSetArgs`, `SessionsResetArgs`, `SessionsRecalibrate`). Siempre visible; deshabilitada, con un tooltip que explica cómo activarla, si `SessionsStatus.enabled` es falso.
+- Pestañas **Búsqueda y lectura**, **Web** y **Memoria** (por `tab` del catálogo), con grupos por `group` y la advertencia fija arriba: modificar solo si se sabe qué hacen. La vista junta en un grupo las claves seguidas, así que el orden de `config::BOUNDS` es el de la pantalla y cada grupo va en un solo bloque (lo controla un test). Búsqueda y lectura: Salida, Anexos, Prioridad por tipo de archivo, Exclusiones, Búsquedas sin resultado, Motor semántico y Ejecución. Cada fila: nombre en lenguaje común y una línea de qué afecta (textos es/en por clave en la vista); el nombre técnico, el rango y el valor por defecto en el `title` del nombre, y la clave al pasar el mouse. Pesos con deslizador, bytes en KB, exclusiones una por línea. Los cambios quedan en borrador hasta **Guardar** (arriba, junto al título, con «Descartar cambios»); restablecer por fila o todo (con confirmación).
+- **Memoria** tiene tres secciones separadas:
+  - **Memoria de archivos:** archivos sugeridos (`output.often_used_max`), tope (`memory.relations_mb`) y memoria corta (`memory.recent_secs`, cuánto se recuerda lo entregado a cada agente).
+  - **Memoria de sesiones:** intervalo y tope (fuera del catálogo: el intervalo reprograma la tarea; entran al mismo borrador y Guardar llama a `SessionsSetInterval` y `SessionsSetBudget`), más `recall.topics` y `recall.tokens`.
+  - **llama-server** (`LlamaArgs.svelte`): los flags de `[sessions] args` con su propio Guardar, «Volver a lo calibrado» y «Calibrar de nuevo» (`SessionsSetArgs`, `SessionsResetArgs`, `SessionsRecalibrate`).
+  
+  Con `SessionsStatus.enabled` falso, las dos de sesiones se ven atenuadas y no se editan, con un enlace a Memorias › Sesiones. Guardar guarda cada parte por su lado: si una falla, lo demás queda y se avisa el error. «Restablecer todo» solo toca las claves del catálogo.
 
 - `AdvancedSettings` corre `unicorn settings`: el catálogo de Rust (`config::catalog`) con clave, pestaña, grupo, unidad, tipo (`int`, `float`, `globs`), rango, valor por defecto y valor del `unicorn.toml` del usuario. El Manager no repite rangos.
 - `SetAdvanced` (`sección.clave` → valor) y `ResetAdvanced` (claves; vacío = todas) solo tocan claves del catálogo. Escriben el archivo entero en `unicorn.toml.check`, lo validan con `unicorn settings --check` y recién entonces lo renombran: lo que Rust rechaza no llega al archivo y su mensaje vuelve a la ventana. Un entero llega de la ventana como `float64` y se escribe como entero.
@@ -152,5 +165,5 @@
 - Linux y macOS en una máquina real (incluido el `.app`).
 - `unicorn.exe` bloqueado por un cliente abierto; instalar encima con el daemon vivo en Windows.
 - Los hooks en cada cliente real.
-- La pantalla Avanzado en la ventana real (guardar, restablecer, error de rango), el aviso de la memoria de sesiones con la ventana usable, el cierre bloqueado (botón, Alt+F4 y barra de tareas), la página Instalados (usar, bajar y borrar un `llama-server`, borrar Gemma), la franja de estado de Sesiones y la tarjeta Uso del Resumen: se revisa con el próximo release.- La memoria de sesiones desde la ventana en Linux y macOS (en Windows, descarga, calibración y tarea programada probadas al reinstalar el 2026-12-05).
+- La pantalla Avanzado en la ventana real (guardar, restablecer, error de rango, pestaña Memoria con la memoria de sesiones activa y apagada), el aviso de la memoria de sesiones con la ventana usable, el cierre bloqueado (botón, Alt+F4 y barra de tareas), la página Instalados (usar, bajar y borrar un `llama-server`, borrar Gemma), la franja de estado de Sesiones y la tarjeta Uso del Resumen: se revisa con el próximo release.- La memoria de sesiones desde la ventana en Linux y macOS (en Windows, descarga, calibración y tarea programada probadas al reinstalar el 2026-12-05).
 - CUDA y MLX (`mlx-lm`) están descartados por ahora: Vulkan cubre NVIDIA, AMD e Intel, CUDA pesa 230–600 MB más y macOS usa Metal.

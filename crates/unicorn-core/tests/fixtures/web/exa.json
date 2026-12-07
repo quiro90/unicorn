@@ -1,0 +1,4 @@
+{"requestId": "r1", "results": [
+  {"id": "https://tokio.rs/tokio/tutorial/async", "title": "Async in depth", "url": "https://tokio.rs/tokio/tutorial/async", "highlights": ["How async works in Rust.", "Tokio runs futures."], "highlightScores": [0.9, 0.7]},
+  {"id": "https://example.com/no-highlights", "title": "No highlights", "url": "https://example.com/no-highlights"}
+], "costDollars": {"total": 0.004}}

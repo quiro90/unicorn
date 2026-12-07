@@ -14,7 +14,7 @@ use super::archive;
 mod docx;
 mod odf;
 mod pptx;
-mod xlsx;
+pub(crate) mod xlsx;
 mod xml;
 
 /// Tope de una parte descomprimida (un `document.xml`, una hoja): corta un zip bomb sin limitar

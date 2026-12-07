@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -119,26 +118,5 @@ func TestMemoryErrorsFromTheBinaryReachTheWindow(t *testing.T) {
 	s := newManagerService(env, func(string, any) {})
 	if err := s.MemoryForgetAll(); err == nil || !strings.Contains(err.Error(), "exploration") {
 		t.Fatalf("error %v", err)
-	}
-}
-
-func TestMemoryBudgetIsWrittenInRangeAndKeepsTheRest(t *testing.T) {
-	env, _ := testEnvironment(t)
-	s := newManagerService(env, func(string, any) {})
-	if err := os.WriteFile(unicornConfigPath(env.home), []byte("[ui]\nlanguage = \"es\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetMemoryBudget(512); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(unicornConfigPath(env.home))
-	text := string(data)
-	if !strings.Contains(text, "relations_mb = 512") || !strings.Contains(text, "language = 'es'") && !strings.Contains(text, `language = "es"`) {
-		t.Fatalf("unicorn.toml:\n%s", text)
-	}
-	for _, bad := range []int{299, 1025} {
-		if s.SetMemoryBudget(bad) == nil {
-			t.Fatalf("aceptó %d", bad)
-		}
 	}
 }

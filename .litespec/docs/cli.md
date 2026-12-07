@@ -29,7 +29,7 @@
 
 ## Ejecución (`run/exec.rs`, `run/real.rs`)
 
-- Proceso directo sin shell, `stdin` nulo, tope de líneas (`[run] max_lines`, 5000) y de tiempo (`timeout_secs`, 20).
+- Proceso directo sin shell, `stdin` nulo, tope de líneas (`[run] max_lines`, 15.000: lo que se analiza antes de ordenar, no lo que recibe el agente) y de tiempo (`timeout_secs`, 20).
 - Solo se agregan flags que existen en GNU y BSD: `rg -n --no-heading --with-filename --null`, `grep -H -n --null` (no `-Z`: en macOS es descomprimir). Los flags de la IA pasan tal cual; una diferencia de BSD le llega como error de la herramienta.
 - **Windows:** se saltea `System32` al buscar el programa (su `find` no es el de Unix), salvo para `curl` (`exec::locate_any`: el `curl.exe` real de Windows vive ahí) y se pasa `MSYS=noglob`/`CYGWIN=noglob` (Git para Windows expande `l*`). PowerShell va por `pwsh -NoProfile -NonInteractive -Command` (`exec::powershell`, `exec::ps_args`) con valores entre comillas simples y nombres de parámetro validados; los casos simples van al motor interno.
 - **Unix:** el programa del `PATH` tiene que ser ejecutable.
@@ -62,7 +62,7 @@
 
 ## Salida por etapas (`run/page.rs`)
 
-Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de `[output]`: `content_tokens` 700, `total_tokens` 1000, `max_candidates` 10, `related_tokens` 120.
+Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de `[output]`: `content_tokens` 700, `total_tokens` 1000, `max_candidates` 10, `related_tokens` 120. `massive_trigger` (9, de 4 a 12) y `massive_factor` (2,5, de 2 a 4 de a 0,5) dan más espacio a una salida masiva, en veces su tope normal: la del hook `post-tool` ([hook.md](hook.md)), el texto de una página y la respuesta de una API ([fuentes.md](fuentes.md)) y `unicorn recall` ([memoria.md](memoria.md#en-caliente)).
 
 - `-- high relevance (K of N matches in F files):` y bloques `[n] ruta:a-b símbolo` con sus líneas (`N:` coincidencia, `N-` contexto). Un fragmento de más de 12 líneas sale como la primera línea y ±2 alrededor de cada coincidencia.
 - **Abreviación** (`page::abbreviated`): un bloque que no entra conserva su cabecera con el rango original y las filas que caben, en orden y con `…` en los huecos. En una búsqueda, solo coincidencias reales (primero una definición exacta del patrón, después las de mayor cobertura); en una lectura con `--words`, las líneas con las palabras y la firma. Si no cabe ni una fila, el bloque pasa a la etapa baja. `K` y `-- related:` cuentan solo lo impreso.
@@ -77,6 +77,8 @@ Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de
 - **Exclusiones propias** (`[search] exclude`, `run/exclude.rs`): líneas de `.gitignore` relativas al directorio actual; salen de la salida de la herramienta real o del respaldo antes del ranking (sin flags agregados), con `NOTE: N files hidden by [search] exclude`. Una lectura de un archivo nombrado no se filtra.
 - **Exclusiones fijas** del respaldo y del motor: `.git/`, `.unicorn/`, `.env*`, claves y certificados, binarios (byte NUL) y archivos de más de 1 MB (una lectura nombrada, hasta 20 MB; los documentos, ver arriba).
 
+Si el agente repite una búsqueda dentro de la ventana de la [memoria corta](memoria.md#memoria-corta-memoryrecentrs-agentrs), lo que ya vio baja al final y la página empieza con `-- N files already shown …` (o avisa que no hay otros resultados).
+
 ## Strikes (`run/strikes.rs`)
 
 - `strikes.json` en `~/.unicorn/tmp/`, por proyecto (`stats::project_root`). `[strikes] empty = 2`, `weak = 3`; vuelve a cero con un resultado bueno o tras 10 minutos sin llamadas.
@@ -86,7 +88,7 @@ Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de
 
 ## `unicorn.toml` (`config.rs`)
 
-`~/.unicorn/unicorn.toml` y `.unicorn/unicorn.toml` del proyecto (el más cercano hacia arriba; `~/.unicorn` nunca cuenta como proyecto, ni con `UNICORN_HOME` redirigido), campo a campo: `[output]` (también `related_max` 3 y `often_used_max` 3: largo de cada anexo, 0 lo apaga), `[search]` (`max_files` 300, `test_weight` 0.6, `noise_weight` 0.5, `docs_weight` 0.75, `omit_unrelated_from` 2 y `exclude`, ver [busqueda.md](busqueda.md)), `[recall]` (`topics` 3, `tokens` 600), `[semantic]` (`candidates` 30, `timeout_secs` 15, `idle_minutes` 2; solo en el archivo del usuario, [semantica.md](semantica.md)), `[run]`, `[strikes]`, `[web]` ([fuentes.md](fuentes.md); el modelo y la URL de cada API van aparte, en `apis.toml`), `[memory] relations_mb` (300 por defecto, entre 300 y 1024), `[sessions]` (`enabled`, `server`, `model`, `args`, `budget_mb` 300–3072, `max_blocks`, `max_minutes`; solo en el archivo del usuario, en uno de proyecto es un error) y `[ui] language` (`es` o `en`, solo para `stats`; sin la clave, el del sistema: `es*` → `es`, si no `en`). Cada clave numérica tiene su rango en `config::BOUNDS` (lo usa también el Manager); un valor fuera de rango es un error. Los pesos internos calibrados con `admin eval` no se configuran. Dónde se busca: [estado.md](estado.md).
+`~/.unicorn/unicorn.toml` y `.unicorn/unicorn.toml` del proyecto (el más cercano hacia arriba; `~/.unicorn` nunca cuenta como proyecto, ni con `UNICORN_HOME` redirigido), campo a campo: `[output]` (también `related_max` 3 y `often_used_max` 3: largo de cada anexo, 0 lo apaga), `[search]` (`max_files` 300, `test_weight` 0.6, `noise_weight` 0.5, `docs_weight` 0.75, `omit_unrelated_from` 2 y `exclude`, ver [busqueda.md](busqueda.md)), `[recall]` (`topics` 3, `tokens` 600), `[semantic]` (`candidates` 30, `timeout_secs` 15, `idle_minutes` 2; solo en el archivo del usuario, [semantica.md](semantica.md)), `[run]`, `[strikes]`, `[web]` ([fuentes.md](fuentes.md); el modelo y la URL de cada API van aparte, en `apis.toml`), `[memory] relations_mb` (300 por defecto, entre 300 y 1024) y `recent_secs` (120, entre 30 y 900: [memoria corta](memoria.md#memoria-corta-memoryrecentrs-agentrs)), `[sessions]` (`enabled`, `server`, `model`, `args`, `budget_mb` 300–3072, `max_blocks`, `max_minutes`; solo en el archivo del usuario, en uno de proyecto es un error) y `[ui] language` (`es` o `en`, solo para `stats`; sin la clave, el del sistema: `es*` → `es`, si no `en`). Cada clave numérica tiene su rango en `config::BOUNDS` (lo usa también el Manager); un valor fuera de rango es un error. Los pesos internos calibrados con `admin eval` no se configuran. Dónde se busca: [estado.md](estado.md).
 
 ## Estadísticas (`stats.rs`, `unicorn-cli/src/stats_view/`)
 

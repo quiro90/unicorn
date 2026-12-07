@@ -6,11 +6,13 @@
 //! conversión a [`Candidate`] y el límite de candidatos.
 mod brave;
 mod ddg;
+mod exa;
 mod hackernews;
 pub(crate) mod json;
 mod perplexity;
 pub(crate) mod reader;
 mod stackoverflow;
+mod tavily;
 mod util;
 mod wikipedia;
 
@@ -33,12 +35,16 @@ use crate::{Candidate, Origin, Query};
 
 /// Todas las fuentes preseteadas, en el orden en que se registran: las gratuitas (en
 /// paralelo) y las de pago, que se prueban de a una en este orden (ver [`PaidChain`]).
-static SPECS: [&Spec; 6] = [
+/// Entre las de pago, primero las que tienen cupo gratis mensual y al final Perplexity, que
+/// solo anda con saldo.
+static SPECS: [&Spec; 8] = [
     &wikipedia::SPEC,
     &stackoverflow::SPEC,
     &hackernews::SPEC,
     &ddg::SPEC,
     &brave::SPEC,
+    &tavily::SPEC,
+    &exa::SPEC,
     &perplexity::SPEC,
 ];
 

@@ -58,6 +58,17 @@ func TestHooksCreateMissingFile(t *testing.T) {
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "` + testBin + ` hook post-tool --agent claude"
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [
@@ -103,8 +114,8 @@ func TestHooksKeepOtherHooksAndSettingsByteForByte(t *testing.T) {
 			t.Fatalf("se perdió %q en:\n%s", kept, got)
 		}
 	}
-	// pre-tool, uno por extensión de `Read` y session-start
-	if want := 2 + len(opaqueReads.when); strings.Count(got, " hook ") != want {
+	// pre-tool, uno por extensión de `Read`, post-tool y session-start
+	if want := 3 + len(opaqueReads.when); strings.Count(got, " hook ") != want {
 		t.Fatalf("se esperaban %d hooks de unicorn:\n%s", want, got)
 	}
 	if readText(t, path+".bak-unicorn") != original {
@@ -131,7 +142,7 @@ func TestHooksReinstallReplacesWithoutDuplicating(t *testing.T) {
 		installTestHooks(t, env, bin, &recordingUI{}, "Claude Code")
 	}
 	got = readText(t, filepath.Join(env.userHome, ".claude", "settings.json"))
-	if strings.Count(got, " hook ") != 2+len(opaqueReads.when) || strings.Contains(got, "/old/") {
+	if strings.Count(got, " hook ") != 3+len(opaqueReads.when) || strings.Contains(got, "/old/") {
 		t.Fatalf("reinstalación incorrecta:\n%s", got)
 	}
 }
@@ -245,6 +256,52 @@ func TestHookCommandWithSpacesUsesThePath(t *testing.T) {
 	plain := filepath.Join(string(filepath.Separator)+"Users", "ana", ".unicorn", "bin", "unicorn.exe")
 	if got := hookCommand(plain, spec, sessionStart); got != "/Users/ana/.unicorn/bin/unicorn.exe hook session-start --agent codex" {
 		t.Errorf("sin espacios: %s", got)
+	}
+}
+
+// TestCopilotGetsItsOwnHooksFile: Copilot CLI lee cada `hooks/*.json`; unicorn escribe el suyo
+// entero (con `COPILOT_HOME` si está), lo reinstala igual y desinstalar lo borra.
+func TestCopilotGetsItsOwnHooksFile(t *testing.T) {
+	env := hookEnv(t)
+	for range 2 {
+		installTestHooks(t, env, testBin, &recordingUI{}, "GitHub Copilot")
+	}
+	path := filepath.Join(env.userHome, ".copilot", "hooks", "unicorn.json")
+	want := `{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      {
+        "type": "command",
+        "matcher": "bash|powershell",
+        "command": "` + testBin + ` hook post-tool --agent copilot"
+      }
+    ]
+  }
+}
+`
+	got := readText(t, path)
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	spec := *clientNamed("GitHub Copilot").hook
+	if !containsHooks([]byte(got), spec.root, spec) {
+		t.Fatal("no reconoce su propio archivo")
+	}
+	if err := removeHookEntries(installation{Client: "GitHub Copilot", File: path}, spanish); err != nil || fileExists(path) {
+		t.Fatalf("desinstalar debía borrar el archivo (%v)", err)
+	}
+
+	moved := t.TempDir()
+	env.getenv = func(name string) string {
+		if name == "COPILOT_HOME" {
+			return moved
+		}
+		return ""
+	}
+	installTestHooks(t, env, testBin, &recordingUI{}, "GitHub Copilot")
+	if !fileExists(filepath.Join(moved, "hooks", "unicorn.json")) {
+		t.Fatal("con COPILOT_HOME el archivo va a esa carpeta")
 	}
 }
 

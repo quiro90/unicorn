@@ -9,7 +9,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::super::explore::Lock;
-use super::super::history::{self, Agent, Source};
+pub use super::super::history::real_env;
+use super::super::history::{self, Source};
 use super::block::{self, Block};
 use super::llm::Chat;
 use super::pipeline::{self, Embed, Origin};
@@ -44,6 +45,10 @@ const RAM_MARGIN: u64 = 1 << 30;
 const LOW_BATTERY: u8 = 30;
 /// Contexto de `llama-server`: un bloque acortado y la respuesta entran con holgura.
 const CONTEXT: usize = 16_384;
+/// Un historial tocado en este lapso es reciente (hoy y ayer): va primero porque es lo que se
+/// retoma. Lo demás es atraso y va del más viejo, porque los agentes borran sus historiales
+/// (Claude Code y Gemini CLI a los 30 días por defecto).
+const RECENT: u64 = 48 * 60 * 60;
 
 /// Cómo terminó una corrida.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -68,8 +73,10 @@ pub struct Summary {
 
 /// Lo que la corrida necesita de afuera (inyectado para probar sin red, modelo ni sistema).
 pub struct Deps<'a> {
-    /// Carpeta de usuario donde están `.claude*` y `.codex`.
+    /// Carpeta de usuario donde guardan sus historiales los agentes.
     pub home: &'a Path,
+    /// Variables que mueven la carpeta de un agente (`real_env` en la corrida real).
+    pub env: &'a dyn Fn(&str) -> Option<PathBuf>,
     pub embed: Embed<'a>,
     /// Levanta el modelo: la URL del servidor y, si es propio, el proceso a cerrar.
     pub start: &'a dyn Fn(&Sessions, &Path) -> Result<Backend>,
@@ -135,7 +142,7 @@ pub fn run(dir: &Path, cfg: &Sessions, deps: &Deps) -> Result<Summary> {
         return finish(&mut store, summary, deps.now);
     }
     integrate_events(dir, &mut store)?;
-    let mut ready = explore(&mut store, deps)?;
+    let ready = explore(&mut store, deps)?;
     summary.sources = ready.len();
     let total: usize = ready.iter().map(|r| r.blocks.len()).sum();
     if total == 0 {
@@ -148,9 +155,9 @@ pub fn run(dir: &Path, cfg: &Sessions, deps: &Deps) -> Result<Summary> {
         summary.pending = total;
         return finish(&mut store, summary, deps.now);
     }
-    // lo más reciente primero; dentro de un historial, en orden (el offset avanza en orden)
-    ready.sort_by_key(|r| std::cmp::Reverse(r.modified));
-    process(dir, cfg, deps, &mut store, &ready, &mut summary)?;
+    let shape: Vec<(u64, usize)> = ready.iter().map(|r| (r.modified, r.blocks.len())).collect();
+    let order = plan(&shape, deps.now, cfg.max_blocks);
+    process(dir, cfg, deps, &mut store, &ready, &order, &mut summary)?;
     summary.pending = total - summary.blocks - summary.failed;
     summary.cleaned = store.write(|c| topics::cleanup(c, cfg.budget_mb << 20))?;
     if summary.cleaned > 0 {
@@ -275,18 +282,16 @@ struct Ready {
 /// listo queda como estaba (o anotado, si solo cambió su fecha).
 fn explore(store: &mut Store, deps: &Deps) -> Result<Vec<Ready>> {
     let mut out = Vec::new();
-    for source in history::discover(deps.home) {
+    for source in history::discover(deps.home, deps.env) {
         let path = source.path.to_string_lossy().to_string();
-        let Ok(meta) = std::fs::metadata(&source.path) else {
+        let Some((size, modified)) = transcript::stamp(&source) else {
             continue;
         };
-        let size = meta.len();
-        let modified = super::super::explore::modified(&source.path);
         let row = store::source(store.conn(), &path)?;
         if row.is_some_and(|r| r.size == size && r.modified == modified) {
             continue;
         }
-        let head_hash = history::head_hash(&source.path);
+        let head_hash = transcript::head_hash(&source);
         // un historial reemplazado o achicado se relee entero; lo ya visto se reconoce
         let (offset, reread) = match row {
             Some(r) if r.head_hash == head_hash && r.offset <= size => (r.offset, false),
@@ -408,23 +413,19 @@ pub fn session_id(source: &Source) -> String {
         .unwrap_or_default()
 }
 
-pub fn agent_name(agent: Agent) -> &'static str {
-    match agent {
-        Agent::Claude => "claude",
-        Agent::Codex => "codex",
-    }
-}
-
 // ---- proceso ----
 
-/// Procesa los bloques listos hasta los topes, con el modelo levantado una sola vez. Si
-/// `llama-server` se cae, baja un escalón de la calibración y reintenta el bloque.
+/// Procesa los bloques en el orden de `order` (ver `plan`) hasta los topes, con el modelo
+/// levantado una sola vez. Si `llama-server` se cae, baja un escalón de la calibración y
+/// reintenta el bloque.
+#[allow(clippy::too_many_arguments)]
 fn process(
     dir: &Path,
     cfg: &Sessions,
     deps: &Deps,
     store: &mut Store,
     ready: &[Ready],
+    order: &[(usize, usize)],
     summary: &mut Summary,
 ) -> Result<()> {
     let mut cfg = cfg.clone();
@@ -432,13 +433,24 @@ fn process(
     let started = Instant::now();
     let deadline = Duration::from_secs(cfg.max_minutes * 60);
     let mut failed_in_a_row = 0;
-    'sources: for r in ready {
-        for (i, (block, next)) in r.blocks.iter().enumerate() {
+    // un historial puede volver en el plan: sigue desde el bloque donde quedó
+    let mut cursor = vec![0usize; ready.len()];
+    // tras un fallo, el resto de ese historial espera: el offset tiene que avanzar en orden
+    let mut stalled = vec![false; ready.len()];
+    'sources: for &(index, count) in order {
+        let r = &ready[index];
+        for _ in 0..count {
+            if stalled[index] {
+                continue 'sources;
+            }
             if summary.blocks >= cfg.max_blocks || started.elapsed() >= deadline {
                 break 'sources;
             }
+            let i = cursor[index];
+            cursor[index] += 1;
+            let (block, next) = &r.blocks[i];
             let origin = Origin {
-                agent: agent_name(r.source.agent),
+                agent: r.source.agent.name(),
                 session: &r.session,
             };
             let extracted = loop {
@@ -469,7 +481,7 @@ fn process(
                 if failed_in_a_row >= MAX_FAILED_IN_A_ROW {
                     break 'sources;
                 }
-                // el resto de este historial espera: el offset tiene que avanzar en orden
+                stalled[index] = true;
                 continue 'sources;
             }
             failed_in_a_row = 0;
@@ -497,6 +509,44 @@ fn process(
     }
     drop(backend);
     Ok(())
+}
+
+/// Orden de una corrida: `(índice del historial, bloques a tomar)`. `shape` trae, por historial,
+/// su fecha y cuántos bloques listos tiene. Los recientes (`RECENT`), del más nuevo, usan hasta
+/// tres cuartos del cupo; los atrasados, del más viejo, tienen reservado el resto; lo que un
+/// grupo no usa pasa al otro.
+fn plan(shape: &[(u64, usize)], now: u64, max_blocks: usize) -> Vec<(usize, usize)> {
+    let (mut recent, mut backlog): (Vec<usize>, Vec<usize>) =
+        (0..shape.len()).partition(|&i| now.saturating_sub(shape[i].0) < RECENT);
+    recent.sort_by_key(|&i| std::cmp::Reverse(shape[i].0));
+    backlog.sort_by_key(|&i| shape[i].0);
+    let total = |group: &[usize]| group.iter().map(|&i| shape[i].1).sum::<usize>();
+    let reserve = (max_blocks / 4).max(1).min(max_blocks);
+    let recent_first = total(&recent).min(max_blocks - reserve);
+    let backlog_quota = total(&backlog).min(max_blocks - recent_first);
+    let recent_extra = max_blocks - recent_first - backlog_quota;
+
+    let mut left: Vec<usize> = shape.iter().map(|s| s.1).collect();
+    let mut out = Vec::new();
+    take(&recent, recent_first, &mut left, &mut out);
+    take(&backlog, backlog_quota, &mut left, &mut out);
+    take(&recent, recent_extra, &mut left, &mut out);
+    out
+}
+
+/// Toma hasta `n` bloques de `group`, en su orden, de lo que le queda a cada historial.
+fn take(group: &[usize], mut n: usize, left: &mut [usize], out: &mut Vec<(usize, usize)>) {
+    for &i in group {
+        if n == 0 {
+            return;
+        }
+        let k = left[i].min(n);
+        if k > 0 {
+            out.push((i, k));
+            left[i] -= k;
+            n -= k;
+        }
+    }
 }
 
 /// Pasa al siguiente escalón de la calibración que levante: lo guarda en `[sessions] args`, lo
@@ -694,6 +744,7 @@ mod tests {
     ) -> Deps<'a> {
         Deps {
             home,
+            env: &|_| None,
             embed: &|_, _| None,
             start,
             save_args: &|_| panic!("no tenía que cambiar los flags"),
@@ -873,6 +924,94 @@ mod tests {
         let summary = run(&tmp.join("memory"), &cfg, &deps(&home, &start)).unwrap();
         assert_eq!((summary.blocks, summary.failed, summary.pending), (0, 1, 0));
         assert_eq!(summary.stepped_down, None);
+    }
+
+    /// Plan con `recent` historiales recientes y `old` atrasados, cada uno con `blocks` bloques.
+    /// Los recientes van de `now` hacia atrás y los atrasados desde hace 10 días.
+    fn plan_of(recent: &[usize], old: &[usize], max: usize) -> (Vec<(usize, usize)>, usize) {
+        let now = 1_000_000_000;
+        let mut shape: Vec<(u64, usize)> = recent
+            .iter()
+            .enumerate()
+            .map(|(k, &b)| (now - k as u64 * 60, b))
+            .collect();
+        shape.extend(
+            old.iter()
+                .enumerate()
+                .map(|(k, &b)| (now - 10 * 86_400 - k as u64 * 60, b)),
+        );
+        (plan(&shape, now, max), recent.len())
+    }
+
+    /// Bloques del plan que van a recientes y a atrasados.
+    fn split(order: &[(usize, usize)], recents: usize) -> (usize, usize) {
+        order.iter().fold(
+            (0, 0),
+            |(r, o), &(i, k)| {
+                if i < recents { (r + k, o) } else { (r, o + k) }
+            },
+        )
+    }
+
+    #[test]
+    fn recent_first_with_a_reserve_for_the_backlog() {
+        let (order, n) = plan_of(&[10, 10, 10], &[10, 10, 10], 20);
+        assert_eq!(split(&order, n), (15, 5));
+        // recientes del más nuevo (índice 0); atrasados del más viejo (el último)
+        assert_eq!(order[0], (0, 10));
+        assert_eq!(order.last(), Some(&(5, 5)));
+    }
+
+    #[test]
+    fn a_group_alone_or_short_leaves_its_quota_to_the_other() {
+        assert_eq!(split(&plan_of(&[40], &[], 20).0, 1), (20, 0));
+        let (only_old, _) = plan_of(&[], &[20, 20], 20);
+        assert_eq!(only_old, vec![(1, 20)]);
+        assert_eq!(split(&plan_of(&[3], &[40], 20).0, 1), (3, 17));
+        let (order, n) = plan_of(&[30], &[2], 20);
+        assert_eq!(split(&order, n), (18, 2));
+        // el reciente vuelve al final y sigue donde quedó
+        assert_eq!(order, vec![(0, 15), (1, 2), (0, 3)]);
+    }
+
+    #[test]
+    fn with_a_single_block_the_backlog_goes_first() {
+        assert_eq!(plan_of(&[5], &[5], 1).0, vec![(1, 1)]);
+        assert_eq!(plan_of(&[5], &[], 1).0, vec![(0, 1)]);
+    }
+
+    #[test]
+    fn an_old_history_gets_its_reserved_block_in_the_first_run() {
+        let tmp = TempPath::new("sess-run-order");
+        let recent = history(&tmp);
+        let old = recent.with_file_name("viejo.jsonl");
+        std::fs::copy(&recent, &old).unwrap();
+        let ten_days = std::time::SystemTime::now() - Duration::from_secs(10 * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(ten_days)
+            .unwrap();
+        let home = tmp.join("home");
+        let dir = tmp.join("memory");
+        let mut cfg = config(&tmp);
+        cfg.max_blocks = 1;
+        let (base, _) = fake_server(vec![completion("nothing")]);
+        let start = move |_: &Sessions, _: &Path| -> Result<Backend> {
+            Ok(Backend {
+                base: base.clone(),
+                server: None,
+            })
+        };
+        let summary = run(&dir, &cfg, &deps(&home, &start)).unwrap();
+        assert_eq!((summary.blocks, summary.pending), (1, 1));
+        let store = Store::open(&dir.join(DB)).unwrap();
+        let done: String = store
+            .conn()
+            .query_row("SELECT path FROM sources WHERE size > 0", [], |r| r.get(0))
+            .unwrap();
+        assert!(done.ends_with("viejo.jsonl"), "{done}");
     }
 
     #[test]

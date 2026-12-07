@@ -1,7 +1,7 @@
 <script lang="ts">
   // Memorias: la de archivos (siempre activa: se explora, se controla y se vacía, no se apaga)
   // y la de sesiones (opcional, en Sessions.svelte). Todo pasa por `unicorn memory …`; acá no se
-  // abre la base.
+  // abre la base. Acá se ve y se actúa; los topes e intervalos se ajustan en Avanzado › Memoria.
   import { onDestroy } from 'svelte'
   import { app, errorText, fmt } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
@@ -14,7 +14,6 @@
   import { matches } from '../lib/filter'
 
   const PAGE = 25
-  const BUDGETS = [300, 400, 500, 600, 700, 800, 900, 1024]
 
   let tab = $state(app.takeTab(['files', 'sessions'] as const, 'files'))
   let status = $state<MemoryStatus | null>(null)
@@ -65,7 +64,6 @@
 
   const explore = () => call(() => ManagerService.MemoryExplore())
   const cancel = () => call(() => ManagerService.MemoryCancel())
-  const setBudget = (mb: number) => call(() => ManagerService.SetMemoryBudget(mb))
 
   function ask(title: string, text: string, label: string, action: () => Promise<unknown>) {
     confirm = { title, text, label, action: async () => { confirm = null; await call(action); if (project) await load() } }
@@ -129,7 +127,7 @@
 
 <Heading eyebrow={app.t('Memoria local', 'Local memory')} title={app.t('Memorias', 'Memories')}
   text={app.t('Lo que Unicorn recuerda en tu equipo para que el agente no vuelva a buscar lo que ya encontró.', 'What Unicorn remembers on your machine so the agent does not search again for what it already found.')}>
-  {#snippet action()}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Actualizar', 'Refresh')}</button>{/snippet}
+  {#snippet action()}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar datos', 'Reload data')}</button>{/snippet}
 </Heading>
 
 <div class="tabs" role="tablist">
@@ -178,13 +176,8 @@
       <h2>{app.t('Espacio', 'Space')}</h2>
       <div class="split" role="img" aria-label={app.t('Espacio usado', 'Space used')}><i class="a" style="width:{usedPct}%"></i><i class="b" style="width:{100 - usedPct}%"></i></div>
       <p>{app.t('Siempre activa. Al pasar el 90 % del tope se olvidan las relaciones menos usadas hasta bajar al 75 %.', 'Always on. Past 90% of the limit, the least used relations are forgotten until it is back at 75%.')}</p>
-      <div class="listrow">
-        <span class="tile-icon"><Icon name="database" /></span>
-        <div class="body"><label for="budget"><h3>{app.t('Tope', 'Limit')}</h3></label><p>{app.t('Entre 300 y 1024 MB.', 'Between 300 and 1024 MB.')}</p></div>
-        <select id="budget" class="inline" value={status?.budget_mb ?? 300} disabled={running} onchange={(e) => setBudget(Number(e.currentTarget.value))}>
-          {#each BUDGETS as mb}<option value={mb}>{mb} MB</option>{/each}
-        </select>
-      </div>
+      <p class="small">{app.t('Tope', 'Limit')}: {fmt.num(status?.budget_mb ?? 300)} MB ·
+        <button type="button" class="link" onclick={() => app.requestPage('advanced', 'memory')}>{app.t('Ajustar en Avanzado', 'Adjust in Advanced')}</button></p>
       <div class="foot">
         <button type="button" class="btn danger" disabled={running} onclick={() => ask(
           app.t('¿Vaciar la memoria?', 'Empty the memory?'),
@@ -228,7 +221,9 @@
 
   {#if project}
     <Modal title={app.t('Controlar', 'Review')} subtitle={project} size="large" onclose={closeProject}>
-      <input class="search popup-search" type="search" placeholder={app.t('Buscar por ruta', 'Search by path')} aria-label={app.t('Buscar por ruta', 'Search by path')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
+      {#snippet tools()}
+        <input class="search" type="search" placeholder={app.t('Buscar por ruta', 'Search by path')} aria-label={app.t('Buscar por ruta', 'Search by path')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
+      {/snippet}
       {#if listing}
         {#if !listing.files?.length}<p>{app.t('Ningún archivo coincide.', 'No file matches.')}</p>{/if}
         <div class="list">
@@ -283,5 +278,4 @@
   .small { font-size: 11px; word-break: break-all }
   .range { margin-right: auto; color: var(--muted) }
   .subhead.first { margin-top: 0 }
-  .popup-search { margin-bottom: 10px }
 </style>

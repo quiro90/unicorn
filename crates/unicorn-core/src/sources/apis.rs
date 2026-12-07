@@ -273,7 +273,15 @@ mod tests {
             );
         }
         // un motor no tiene modelo; en Gemini el modelo no lleva `/`
-        assert!(!Apis::parse("[brave]\nmodel = \"x\"").enabled("brave"));
+        for engine in ["brave", "tavily", "exa"] {
+            let apis = Apis::parse(&format!("[{engine}]\nmodel = \"x\""));
+            assert!(!apis.enabled(engine), "{engine}");
+            let apis = Apis::parse(&format!("[{engine}]\nurl = \"https://proxy.test\""));
+            assert!(
+                apis.enabled(engine) && apis.unknown().is_empty(),
+                "{engine}"
+            );
+        }
         assert!(!Apis::parse("[gemini]\nmodel = \"a/b\"").enabled("gemini"));
         let one = Apis::parse("[openai]\nmodel = \"\"").notice().unwrap();
         assert_eq!(

@@ -27,15 +27,17 @@
   }
 
   async function install() {
+    if (installing) return
     step = 4
-    await app.run(app.t('Instalando Unicorn', 'Installing Unicorn'), () => ManagerService.Apply(app.request()))
+    const ok = await app.run(app.t('Instalando Unicorn', 'Installing Unicorn'), () => ManagerService.Apply(app.request()))
+    if (ok) app.draft.keys.clear()
+    queueMicrotask(() => panel?.querySelector<HTMLElement>('h2')?.focus())
   }
 
-  async function finish() {
+  function review() {
     app.op = null
-    await app.load()
-    app.page = 'home'
-    app.setup = false
+    step = 3
+    queueMicrotask(() => panel?.querySelector<HTMLElement>('h2')?.focus())
   }
 
   function keydown(e: KeyboardEvent) {
@@ -46,7 +48,7 @@
     if (e.key === 'Enter' && !e.altKey && !target.closest('button, input, select, textarea, a')) {
       if (step < 3) go(step + 1)
       else if (step === 3) install()
-      else if (done) finish()
+      else if (done) void app.openInstalled()
       e.preventDefault()
     }
   }
@@ -55,7 +57,7 @@
     const s = app.state
     const d = app.draft
     if (!s) return []
-    const profiles = [...(d.clients.has('Claude Code') ? d.claude : []), ...(d.clients.has('Codex') ? d.codex : [])]
+    const profiles = [...(d.clients.has('Claude Code') ? d.claude : []), ...(d.clients.has('Codex') ? d.codex : []), ...(d.clients.has('MiniMax Code') ? d.minimax : [])]
     const chosen = (s.providers ?? []).filter((p) => d.providers.has(p.name)).map((p) => p.label)
     return [
       ['folder', app.t('Destino', 'Destination'), s.home],
@@ -133,9 +135,10 @@
     </section>
   {:else}
     <section class="glass wizard-panel">
-      <div class="eyebrow">{done ? app.t('Instalación completa', 'Installation complete') : app.op?.error ? app.t('Algo falló', 'Something failed') : app.t('Instalando', 'Installing')}</div>
-      <h2 tabindex="-1">{done ? app.t('¡Tu unicornio está listo!', 'Your unicorn is ready!') : app.t('Preparando tu unicornio…', 'Preparing your unicorn…')}</h2>
+      <div class="eyebrow">{done ? app.t('Instalación completa', 'Installation complete') : app.op?.error ? app.t('Instalación', 'Installation') : app.t('Instalando', 'Installing')}</div>
+      <h2 tabindex="-1">{done ? app.t('¡Tu unicornio está listo!', 'Your unicorn is ready!') : app.op?.error ? app.t('La instalación se interrumpió', 'Installation interrupted') : app.t('Preparando tu unicornio…', 'Preparing your unicorn…')}</h2>
       <OperationLog />
+      {#if app.openError}<div class="notice error" role="alert">{app.openError}</div>{/if}
       {#if done}<Note>{app.t('Abrí una terminal nueva para usar unicorn. Este Manager quedó en', 'Open a new terminal to use unicorn. This Manager is now in')} <span class="mono">{app.state?.bin}</span></Note>{/if}
     </section>
   {/if}
@@ -149,9 +152,9 @@
     {:else if step === 3}
       <button type="button" class="btn primary" onclick={install}><Icon name="download" />{app.t('Instalar', 'Install')}</button>
     {:else if installing && done}
-      <button type="button" class="btn primary" onclick={finish}>{app.t('Abrir administrador', 'Open manager')}<Icon name="arrow" /></button>
+      <button type="button" class="btn primary" disabled={app.opening} onclick={() => app.openInstalled()}>{app.openError ? app.t('Volver a abrir el administrador', 'Retry opening the manager') : app.t('Abrir administrador', 'Open manager')}<Icon name="arrow" /></button>
     {:else if installing && app.op?.error}
-      <button type="button" class="btn primary" onclick={() => { app.op = null; step = 3 }}><Icon name="back" />{app.t('Volver a intentar', 'Try again')}</button>
+      <button type="button" class="btn primary" onclick={review}><Icon name="back" />{app.t('Volver al resumen', 'Back to summary')}</button>
     {/if}
   </div>
 </div>

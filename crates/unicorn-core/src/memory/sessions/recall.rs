@@ -61,6 +61,8 @@ pub struct Query<'a> {
     pub session: &'a str,
     /// Temas y tokens de la respuesta (`[recall]`).
     pub limits: crate::config::Recall,
+    /// El techo de una salida masiva (`[output]`): una pregunta amplia encuentra muchos temas.
+    pub output: crate::config::Output,
 }
 
 /// Vector Blink de la consulta (multilingüe); `None` sin motor.
@@ -75,18 +77,53 @@ pub fn recall(dir: &Path, query: &Query, vector: QueryVector, now: u64) -> Strin
     if found.is_empty() {
         return "no session memory for this\n".into();
     }
+    let rendered: Vec<String> = found.iter().map(render).collect();
+    // una pregunta amplia («qué recordás de unicorn») encuentra muchos temas: con un techo
+    // masivo entra el índice de los que no se muestran en detalle
+    let raw: usize = rendered.iter().map(|r| estimate_tokens(r)).sum();
+    let budget = query.output.massive_budget(query.limits.tokens, raw);
     let mut out = String::new();
     let mut shown = Vec::new();
-    for topic in found {
+    for (topic, text) in found.iter().zip(&rendered).take(query.limits.topics) {
         // cada tema entra recortado a lo que queda del tope, así aparecen varios
         let left = query.limits.tokens.saturating_sub(estimate_tokens(&out));
         if left < MIN_TOPIC_TOKENS {
             break;
         }
-        out.push_str(&clip(&render(&topic), left));
+        out.push_str(&clip(text, left));
         shown.push(topic.id);
     }
+    let rest: Vec<&Found> = found.iter().filter(|t| !shown.contains(&t.id)).collect();
+    out.push_str(&index(&rest, budget.saturating_sub(estimate_tokens(&out))));
     log_shown(dir, &shown, query.session, now);
+    out
+}
+
+/// Los temas que también coinciden y no se mostraron en detalle, uno por línea mientras entren
+/// en `tokens`: la IA ve qué más hay y pide uno con `recall "título"`.
+fn index(rest: &[&Found], tokens: usize) -> String {
+    if rest.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "-- {} more topic{} (unicorn recall \"<title>\" for one):\n",
+        rest.len(),
+        if rest.len() == 1 { "" } else { "s" }
+    );
+    let mut listed = 0;
+    for t in rest {
+        let last = t.last.get(..10).unwrap_or(&t.last);
+        let s = if t.notes == 1 { "" } else { "s" };
+        let line = format!("  {} · {last} · {} note{s}\n", t.title, t.notes);
+        if estimate_tokens(&out) + estimate_tokens(&line) > tokens {
+            break;
+        }
+        out.push_str(&line);
+        listed += 1;
+    }
+    if listed < rest.len() {
+        out.push_str(&format!("  … {} more\n", rest.len() - listed));
+    }
     out
 }
 
@@ -148,7 +185,7 @@ struct Line {
     score: f32,
 }
 
-/// Los mejores temas: cada uno vale lo que su línea más pertinente.
+/// Los temas que coinciden, del mejor al peor: cada uno vale lo que su línea más pertinente.
 fn search(c: &Connection, query: &Query, vector: QueryVector) -> rusqlite::Result<Vec<Found>> {
     let words: Vec<String> = tokenize(query.text)
         .into_iter()
@@ -202,11 +239,7 @@ fn search(c: &Connection, query: &Query, vector: QueryVector) -> rusqlite::Resul
         found.push((best, topic(id, title, tags, lines, min)));
     }
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    Ok(found
-        .into_iter()
-        .take(query.limits.topics)
-        .map(|(_, f)| f)
-        .collect())
+    Ok(found.into_iter().map(|(_, f)| f).collect())
 }
 
 /// Las líneas de un tema (las reemplazadas solo con `history`), de la nota más nueva a la más
@@ -444,6 +477,7 @@ mod tests {
             history,
             session: "agent",
             limits: crate::config::Recall::default(),
+            output: crate::config::Output::default(),
         }
     }
 
@@ -480,6 +514,51 @@ mod tests {
 {one}"
         );
         assert_eq!(topics(&one), 1, "{one}");
+    }
+
+    #[test]
+    fn a_broad_question_lists_the_other_topics_within_a_higher_ceiling() {
+        let tmp = TempPath::new("sess-recall-broad");
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            for i in 0..80 {
+                // un vector propio por tema, así no se juntan
+                let mut v = vec![0.0f32; 80];
+                v[i] = 1.0;
+                let lines: Vec<String> = (0..5)
+                    .map(|k| format!("Unicorn decision {i}.{k}: the module {i} keeps its own cache and limits."))
+                    .collect();
+                let mut n = note(&format!("Unicorn area {i}"), &[], [1.0, 0.0], "2026-12-05T10:00:00Z");
+                n.note.lines = lines;
+                n.vector = Some(v.clone());
+                n.line_vectors = (0..5).map(|_| Some(v.clone())).collect();
+                save(c, p, n, JOIN)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        let none = |_: &str| None;
+        let out = recall(&tmp, &ask("unicorn", false), &none, 1);
+        let detailed = out.lines().filter(|l| l.starts_with("topic: ")).count();
+        assert_eq!(detailed, 3, "{out}");
+        assert!(out.contains("-- 77 more topics"), "{out}");
+        let listed = out
+            .lines()
+            .filter(|l| l.contains(" · 2026-12-05 · "))
+            .count();
+        assert!(listed > 10, "{out}");
+        // más que el tope normal, dentro del techo masivo
+        let tokens = estimate_tokens(&out);
+        assert!((700..=1500).contains(&tokens), "{tokens}\n{out}");
+        // una pregunta puntual queda en el tope normal, sin índice
+        let small = fixture("sess-recall-narrow");
+        let narrow = recall(&small, &ask("tema oscuro", false), &none, 2);
+        assert!(
+            estimate_tokens(&narrow) <= 600 && !narrow.contains("more topic"),
+            "{narrow}"
+        );
     }
 
     #[test]

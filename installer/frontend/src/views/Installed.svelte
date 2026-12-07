@@ -96,7 +96,7 @@
   text={app.t('Los modelos y programas que usa Unicorn, dónde están y qué se puede hacer con cada uno.', 'The models and programs Unicorn uses, where they are and what you can do with each.')}>
   {#snippet action()}
     {#if tab === 'models'}<button type="button" class="btn" onclick={verify}><Icon name="refresh" />{app.t('Revisar modelos', 'Check models')}</button>
-    {:else}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Actualizar', 'Refresh')}</button>{/if}
+    {:else}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar lista', 'Reload list')}</button>{/if}
   {/snippet}
 </Heading>
 

@@ -1,5 +1,6 @@
-//! `unicorn hook <pre-tool|session-start> --agent <cliente>`: lo ejecuta el agente, no una
-//! persona. Lee el JSON del evento por stdin y responde por stdout en el formato del agente:
+//! `unicorn hook <pre-tool|post-tool|session-start> --agent <cliente>`: lo ejecuta el agente,
+//! no una persona. Lee el JSON del evento por stdin y responde por stdout en el formato del
+//! agente:
 //!
 //! - `pre-tool`: si la IA va a correr `rg …` (o `cat`, `Select-String`, `curl`…) en su terminal,
 //!   devuelve el mismo comando con `unicorn` delante (también tras `cd X &&` y sin un `| head`
@@ -7,6 +8,10 @@
 //!   `grep_search`, `glob`, `list_directory`) se niegan con el comando de Unicorn que los
 //!   reemplaza; la lectura nativa no. La web nativa (Claude Code `WebSearch`/`WebFetch`, Gemini
 //!   `google_web_search`/`web_fetch`, Qwen `web_search`/`web_fetch`) se niega con `unicorn web …`.
+//! - `post-tool`: el comando de terminal ya corrió tal cual (un script, un bucle); si su salida
+//!   es grande y Unicorn la entiende, la reemplaza por la versión achicada
+//!   ([`unicorn_core::run::after`]). Solo los agentes que permiten reemplazar la salida de su
+//!   terminal: Claude Code (`updatedToolOutput`) y Copilot CLI (`modifiedResult`).
 //! - `session-start`: la guía de uso (la skill sin frontmatter) como contexto de la sesión.
 //!
 //! Nunca bloquea por un error propio: ante cualquier problema no imprime nada y sale con 0, así
@@ -32,6 +37,8 @@ enum Agent {
     ClaudeLike,
     /// `hookSpecificOutput.tool_input`, evento `BeforeTool`.
     Gemini,
+    /// GitHub Copilot CLI: solo `post-tool` (campos en camelCase, `modifiedResult`).
+    Copilot,
 }
 
 impl Agent {
@@ -42,6 +49,7 @@ impl Agent {
             "qwen" => Agent::Qwen,
             "qoder" | "devin" => Agent::ClaudeLike,
             "gemini" => Agent::Gemini,
+            "copilot" => Agent::Copilot,
             _ => return None,
         })
     }
@@ -66,6 +74,10 @@ pub fn main(args: &[String]) {
         return;
     }
     let event: Option<Value> = serde_json::from_str(&input).ok();
+    if args.first().is_some_and(|e| e == "post-tool") {
+        post_tool_main(args, event.as_ref());
+        return;
+    }
     if let Some(out) = respond_to(args, event.as_ref(), &unicorn_command()) {
         println!("{out}");
     }
@@ -107,16 +119,167 @@ fn respond(args: &[String], input: &str, unicorn: &str) -> Option<String> {
 /// del agente.
 fn respond_to(args: &[String], event: Option<&Value>, unicorn: &str) -> Option<String> {
     let hook = args.first()?.as_str();
-    let agent = match args.get(1..)? {
-        [flag, name] if flag == "--agent" => Agent::parse(name)?,
-        _ => return None,
-    };
+    let agent = agent_of(args)?;
     let out = match hook {
         "session-start" => session_start(event),
         "pre-tool" => pre_tool(agent, event?, unicorn)?,
         _ => return None,
     };
     Some(out.to_string())
+}
+
+/// `post-tool`: responde y, si achicó la salida, lo suma a las estadísticas del proyecto.
+fn post_tool_main(args: &[String], event: Option<&Value>) {
+    let Some(agent) = agent_of(args) else {
+        return;
+    };
+    let Some(ran) = event.and_then(|e| shell_run(agent, e)) else {
+        return;
+    };
+    let reduced = unicorn_core::run::after::reduce(&ran.as_ran());
+    if let Some(out) = reduced
+        .as_ref()
+        .and_then(|r| post_tool_answer(agent, &ran, &r.text))
+    {
+        println!("{out}");
+    }
+    if let Some(r) = reduced {
+        let root = unicorn_core::stats::project_root(&ran.cwd);
+        let saved = r.tokens_before.saturating_sub(r.tokens_after);
+        unicorn_core::stats::record_reduced(&root, saved as u64);
+    }
+}
+
+/// El `--agent` de los argumentos.
+fn agent_of(args: &[String]) -> Option<Agent> {
+    match args.get(1..)? {
+        [flag, name] if flag == "--agent" => Agent::parse(name),
+        _ => None,
+    }
+}
+
+/// Un comando de terminal que ya corrió, sacado del evento post-ejecución del agente.
+struct ShellRun {
+    command: String,
+    cwd: PathBuf,
+    /// La salida completa: `stdout` (Claude Code) o `textResultForLlm` (Copilot), o el archivo
+    /// donde el agente guardó una salida grande.
+    output: String,
+    /// El archivo del agente con la salida completa, si la guardó él (Claude Code).
+    full: Option<PathBuf>,
+    transcript: Option<PathBuf>,
+    /// La respuesta original de la herramienta: el reemplazo conserva su forma (Claude Code usa
+    /// la original si la forma no coincide).
+    response: Value,
+}
+
+impl ShellRun {
+    fn as_ran(&self) -> unicorn_core::run::after::Ran<'_> {
+        unicorn_core::run::after::Ran {
+            command: &self.command,
+            cwd: &self.cwd,
+            stdout: &self.output,
+            full: self.full.as_deref(),
+            transcript: self.transcript.as_deref(),
+        }
+    }
+}
+
+/// Lee el evento post-ejecución de un comando de terminal; `None` si es otra herramienta, si se
+/// interrumpió o falló, o si el agente no permite reemplazar la salida.
+fn shell_run(agent: Agent, event: &Value) -> Option<ShellRun> {
+    let str_of = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+    match agent {
+        Agent::Claude => {
+            let tool = event.get("tool_name")?.as_str()?;
+            if !matches!(tool, "Bash" | "PowerShell") {
+                return None;
+            }
+            // si falló, `tool_response` es el texto del error, no un objeto
+            let response = event.get("tool_response")?.as_object()?;
+            if response.get("interrupted").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            let stdout = response.get("stdout")?.as_str()?;
+            // una salida grande llega cortada; la completa está en el archivo del agente
+            let full = response
+                .get("persistedOutputPath")
+                .and_then(Value::as_str)
+                .map(PathBuf::from);
+            let complete = full.as_deref().and_then(read_full);
+            Some(ShellRun {
+                command: str_of(event.get("tool_input")?, "command")?,
+                cwd: PathBuf::from(str_of(event, "cwd")?),
+                full: complete.is_some().then_some(full).flatten(),
+                output: complete.unwrap_or_else(|| stdout.to_owned()),
+                transcript: str_of(event, "transcript_path").map(PathBuf::from),
+                response: Value::Object(response.clone()),
+            })
+        }
+        Agent::Copilot => {
+            let tool = event.get("toolName")?.as_str()?;
+            if !matches!(tool, "bash" | "powershell") {
+                return None;
+            }
+            let result = event.get("toolResult")?;
+            if result.get("resultType").and_then(Value::as_str) != Some("success") {
+                return None;
+            }
+            // `toolArgs` llega como JSON dentro de un texto
+            let args = match event.get("toolArgs")? {
+                Value::String(s) => serde_json::from_str(s).ok()?,
+                other => other.clone(),
+            };
+            Some(ShellRun {
+                command: str_of(&args, "command")?,
+                cwd: PathBuf::from(str_of(event, "cwd")?),
+                output: str_of(result, "textResultForLlm")?,
+                full: None,
+                transcript: None,
+                response: result.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Tope de lo que se lee del archivo de una salida guardada: más que eso no se analiza.
+const FULL_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// El archivo donde el agente guardó la salida completa; `None` si no se puede leer.
+fn read_full(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = vec![];
+    std::fs::File::open(path)
+        .ok()?
+        .take(FULL_MAX_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// La respuesta que reemplaza la salida, con la forma que espera cada agente.
+fn post_tool_answer(agent: Agent, ran: &ShellRun, text: &str) -> Option<Value> {
+    let mut replaced = ran.response.clone();
+    Some(match agent {
+        Agent::Claude => {
+            replaced["stdout"] = Value::String(text.to_owned());
+            // la salida achicada entra entera: ya no es una salida guardada aparte
+            if let Some(fields) = replaced.as_object_mut() {
+                fields.remove("persistedOutputPath");
+                fields.remove("persistedOutputSize");
+            }
+            json!({"hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": replaced,
+            }})
+        }
+        Agent::Copilot => {
+            replaced["textResultForLlm"] = Value::String(text.to_owned());
+            json!({"modifiedResult": replaced})
+        }
+        _ => return None,
+    })
 }
 
 fn session_start(event: Option<&Value>) -> Value {
@@ -190,6 +353,8 @@ fn pre_tool(agent: Agent, event: &Value, unicorn: &str) -> Option<Value> {
             "hookEventName": "BeforeTool",
             "tool_input": updated,
         }}),
+        // Copilot solo registra `post-tool`
+        Agent::Copilot => return None,
     })
 }
 
@@ -471,6 +636,21 @@ mod tests {
     }
 
     #[test]
+    fn chains_of_reads_get_unicorn_in_each_part() {
+        let out = run(
+            "pre-tool",
+            "claude",
+            bash(r#"cd "/c/my dir" && ls a/ b/; grep -n "^##\|^|" f.md | head -50"#),
+        )
+        .unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"]["updatedInput"]["command"],
+            r#"cd "/c/my dir" && unicorn ls a/ b/; unicorn grep -n "^##\|^|" f.md"#
+        );
+        assert!(run("pre-tool", "claude", bash("cargo build && rg x")).is_none());
+    }
+
+    #[test]
     fn each_agent_gets_its_format() {
         let codex = run("pre-tool", "codex", bash("rg x")).unwrap();
         assert_eq!(codex["hookSpecificOutput"]["permissionDecision"], "allow");
@@ -674,6 +854,76 @@ mod tests {
         assert!(run("pre-tool", "claude", empty).is_none());
         let no_url = json!({"tool_name": "web_fetch", "tool_input": {"prompt": "no link"}});
         assert!(run("pre-tool", "gemini", no_url).is_none());
+    }
+
+    #[test]
+    fn post_tool_reads_the_full_output_the_agent_saved() {
+        let dir = std::env::temp_dir().join(format!("unicorn-hook-full-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = dir.join("b1.txt");
+        std::fs::write(&saved, "all\nof\nit\n").unwrap();
+        let event = |path: &Path| {
+            json!({"tool_name": "Bash", "cwd": "/p", "tool_input": {"command": "ls -R"},
+                   "tool_response": {"stdout": "all\n", "stderr": "", "interrupted": false,
+                                     "isImage": false, "persistedOutputPath": path,
+                                     "persistedOutputSize": 11}})
+        };
+        let ran = shell_run(Agent::Claude, &event(&saved)).unwrap();
+        assert_eq!(ran.output, "all\nof\nit\n");
+        assert_eq!(ran.full.as_deref(), Some(saved.as_path()));
+        // la respuesta achicada entra entera: sin los campos de salida guardada
+        let answer = post_tool_answer(Agent::Claude, &ran, "short").unwrap();
+        let out = &answer["hookSpecificOutput"]["updatedToolOutput"];
+        assert_eq!(out["stdout"], "short");
+        assert!(out.get("persistedOutputPath").is_none() && out.get("isImage").is_some());
+        // si el archivo no está, la vista previa como antes
+        let ran = shell_run(Agent::Claude, &event(&dir.join("gone.txt"))).unwrap();
+        assert_eq!((ran.output.as_str(), ran.full), ("all\n", None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_tool_reads_only_finished_shell_runs() {
+        let claude = |response: Value| {
+            json!({"tool_name": "Bash", "cwd": "/p", "transcript_path": "/t.jsonl",
+                   "tool_input": {"command": "ls -R"}, "tool_response": response})
+        };
+        let ran = shell_run(
+            Agent::Claude,
+            &claude(json!({"stdout": "a\n", "stderr": ""})),
+        )
+        .unwrap();
+        assert_eq!(
+            (ran.command.as_str(), ran.output.as_str()),
+            ("ls -R", "a\n")
+        );
+        assert_eq!(ran.transcript, Some(PathBuf::from("/t.jsonl")));
+        // interrumpido o fallido (la respuesta es el texto del error): no se toca
+        assert!(
+            shell_run(
+                Agent::Claude,
+                &claude(json!({"stdout": "a", "interrupted": true}))
+            )
+            .is_none()
+        );
+        assert!(shell_run(Agent::Claude, &claude(json!("Exit code 1"))).is_none());
+        let copilot = |kind: &str| {
+            json!({"cwd": "/p", "toolName": "powershell", "toolArgs": {"command": "dir"},
+                   "toolResult": {"resultType": kind, "textResultForLlm": "x"}})
+        };
+        assert_eq!(
+            shell_run(Agent::Copilot, &copilot("success"))
+                .unwrap()
+                .command,
+            "dir"
+        );
+        assert!(shell_run(Agent::Copilot, &copilot("failure")).is_none());
+        // los agentes que no reemplazan la salida no se leen
+        for agent in [Agent::Codex, Agent::Qwen, Agent::Gemini, Agent::ClaudeLike] {
+            assert!(shell_run(agent, &claude(json!({"stdout": "a"}))).is_none());
+        }
+        // Copilot solo tiene `post-tool`
+        assert!(run("pre-tool", "copilot", bash("rg x")).is_none());
     }
 
     #[test]

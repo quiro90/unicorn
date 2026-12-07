@@ -44,21 +44,78 @@ const POWERSHELL_ONLY: &[&str] = &["dir", "type", "gc"];
 /// Solo fuera de bash: Git Bash convierte `/S` en una ruta (`S:/`).
 const NOT_POSIX: &[&str] = &["findstr"];
 
-/// La línea con `unicorn` (cómo se invoca en esa shell) delante del comando de lectura, o
-/// `None` si no se toca. Además del comando simple de [`wraps`], acepta las formas que los
-/// agentes escriben a cada rato: `cd DIR && CMD` (el `cd` se conserva: la carpeta puede quedar
-/// para la próxima llamada), `2>/dev/null`/`2>&1`/`2>$null` al final (Unicorn ya informa los
-/// errores) y un único `| head -N` o `| Select-Object -First N` (Unicorn ya limita la salida).
+/// La línea con `unicorn` (cómo se invoca en esa shell) delante de cada comando de lectura, o
+/// `None` si no se toca. Acepta las cadenas que los agentes escriben para ahorrar turnos: partes
+/// unidas por `&&`, `;` o salto de línea, donde cada parte es una lectura de [`read_part`] o un
+/// `cd DIR` (se conserva: la carpeta puede quedar para la próxima llamada).
+///
+/// Todo o nada: `unicorn` sale con 0 aunque `rg` no encuentre nada, así que envolver una sola
+/// parte de `rg -q x && rm y` cambiaría si corre el `rm`. Entre lecturas solo cambia lo que se ve.
 pub fn rewrite(line: &str, shell: Shell, unicorn: &str) -> Option<String> {
-    let line = line.trim();
-    let (prefix, rest) = split_cd(line);
-    let core = strip_head_pipe(rest, shell)?;
-    let core = powershell_alias(strip_stderr(core), shell);
-    if !wraps(&core, shell) {
-        return None;
+    let mut out = String::new();
+    let mut reads = false;
+    for (part, separator) in split_chain(line.trim())? {
+        if is_cd(part) {
+            out.push_str(part);
+        } else {
+            out.push_str(&format!("{unicorn} {}", read_part(part, shell)?));
+            reads = true;
+        }
+        out.push_str(separator);
     }
-    let space = if prefix.is_empty() { "" } else { " " };
-    Some(format!("{prefix}{space}{unicorn} {core}"))
+    reads.then(|| out.trim_end().to_owned())
+}
+
+/// Una lectura con lo que los agentes le agregan: `2>/dev/null`/`2>&1`/`2>$null` al final
+/// (Unicorn ya informa los errores) y un único `| head -N` o `| Select-Object -First N` (Unicorn
+/// ya limita la salida). Devuelve el comando sin eso, o `None` si no es una lectura.
+fn read_part(part: &str, shell: Shell) -> Option<String> {
+    let core = strip_head_pipe(part, shell)?;
+    let core = powershell_alias(strip_stderr(core), shell);
+    wraps(&core, shell).then_some(core)
+}
+
+/// Las partes de una cadena, cada una con el separador que la sigue (`" && "`, `"; "`, el salto
+/// de línea, o `""` al final). Los demás operadores quedan dentro de la parte y los decide
+/// [`read_part`]. `None` con una parte vacía, salvo la última después de `;` o un salto de línea.
+fn split_chain(line: &str) -> Option<Vec<(&str, &'static str)>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut skip_to = 0;
+    for at in operators(line) {
+        if at < skip_to {
+            continue;
+        }
+        let rest = &line[at..];
+        let (separator, len) = if rest.starts_with("&&") {
+            (" && ", 2)
+        } else if rest.starts_with(';') {
+            ("; ", 1)
+        } else if rest.starts_with("\r\n") {
+            ("\r\n", 2)
+        } else if rest.starts_with('\n') {
+            ("\n", 1)
+        } else {
+            continue;
+        };
+        parts.push((line[start..at].trim(), separator));
+        start = at + len;
+        skip_to = start;
+    }
+    let last = line[start..].trim();
+    let trailing_ok = matches!(parts.last(), Some((_, sep)) if *sep != " && ");
+    if !(last.is_empty() && trailing_ok) {
+        parts.push((last, ""));
+    }
+    let any_empty = parts.iter().any(|(part, _)| part.is_empty());
+    (!any_empty).then_some(parts)
+}
+
+/// `cd DIR` o `Set-Location DIR`, sin nada más.
+fn is_cd(part: &str) -> bool {
+    split_command(part).is_ok_and(|argv| {
+        argv.len() == 2 && matches!(argv[0].to_lowercase().as_str(), "cd" | "set-location")
+    })
 }
 
 /// En PowerShell `ls` y `cat` son alias de `Get-ChildItem` y `Get-Content`: se escribe el cmdlet,
@@ -71,23 +128,6 @@ fn powershell_alias(line: &str, shell: Shell) -> String {
         _ => return line.to_owned(),
     };
     format!("{cmdlet} {rest}").trim_end().to_owned()
-}
-
-/// `cd DIR && …` → (`"cd DIR &&"`, el resto). Sin ese prefijo, (`""`, la línea).
-fn split_cd(line: &str) -> (&str, &str) {
-    let Some(&at) = operators(line).first() else {
-        return ("", line);
-    };
-    if !line[at..].starts_with("&&") {
-        return ("", line);
-    }
-    let is_cd = split_command(line[..at].trim()).is_ok_and(|argv| {
-        argv.len() == 2 && matches!(argv[0].to_lowercase().as_str(), "cd" | "set-location")
-    });
-    match is_cd {
-        true => (&line[..at + 2], line[at + 2..].trim_start()),
-        false => ("", line),
-    }
 }
 
 /// Sin pipe, la línea; con un único pipe a `head -N` o `Select-Object -First N`, lo de antes;
@@ -307,6 +347,38 @@ mod tests {
     }
 
     #[test]
+    fn chains_of_reads_are_rewritten_part_by_part() {
+        for (line, out) in [
+            (
+                r#"cd "/c/my dir" && ls src/web/ src/; grep -n "^##\|^|" docs/f.md | head -50"#,
+                r#"cd "/c/my dir" && unicorn ls src/web/ src/; unicorn grep -n "^##\|^|" docs/f.md"#,
+            ),
+            ("rg a src; rg b docs", "unicorn rg a src; unicorn rg b docs"),
+            ("rg a;rg b", "unicorn rg a; unicorn rg b"),
+            (
+                "cd a && rg x && cat b.rs 2>/dev/null",
+                "cd a && unicorn rg x && unicorn cat b.rs",
+            ),
+            ("rg a\nrg b", "unicorn rg a\nunicorn rg b"),
+            ("rg a\r\nrg b", "unicorn rg a\r\nunicorn rg b"),
+            ("rg a; cd b && ls;", "unicorn rg a; cd b && unicorn ls;"),
+            ("cd src; rg a", "cd src; unicorn rg a"),
+            ("rg x 2>&1; rg y", "unicorn rg x; unicorn rg y"),
+        ] {
+            assert_eq!(posix(line).as_deref(), Some(out), "{line}");
+        }
+        assert_eq!(
+            rewrite(
+                "Get-Content a.txt; Select-String x b.txt | Select-Object -First 5",
+                Shell::PowerShell,
+                "unicorn"
+            )
+            .as_deref(),
+            Some("unicorn Get-Content a.txt; unicorn Select-String x b.txt")
+        );
+    }
+
+    #[test]
     fn rewrite_leaves_other_compounds_alone() {
         for line in [
             "rg x | tail -5",
@@ -317,15 +389,22 @@ mod tests {
             "cat f | grep x",
             "rg x > out.txt",
             "rg x 2>/dev/null > out.txt",
-            "rg a; rg b",
-            "rg a && rg b",
-            "cd src && rg a && rg b",
-            "cd src; rg a",
             "cd a b && rg x",
             "pushd src && rg x",
             "cd src && cargo test",
             r#"rg "x 2>/dev/null"#,
             "rg x | Select-Object -First 5",
+            // una parte que no es lectura deja toda la cadena como está
+            "cargo build && rg x",
+            "rg -q x && rm y",
+            "rg a; rg b | sort",
+            "rg a || rg b",
+            "rg a & rg b",
+            "rg a;; rg b",
+            "; rg a",
+            "rg a &&",
+            "cd a && cd b",
+            "cd a",
         ] {
             assert_eq!(posix(line), None, "{line}");
         }

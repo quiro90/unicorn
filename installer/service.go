@@ -26,11 +26,12 @@ func newManagerService(env environment, emit func(name string, data any)) *Manag
 // ApplyRequest es lo elegido en la ventana. Una clave vacía conserva la guardada o reutiliza
 // la de la otra etapa de la misma cuenta.
 type ApplyRequest struct {
-	Language       string            `json:"language"`
-	Clients        []string          `json:"clients"`
-	ClaudeProfiles []string          `json:"claudeProfiles"`
-	CodexProfiles  []string          `json:"codexProfiles"`
-	Providers      []ProviderRequest `json:"providers"`
+	Language        string            `json:"language"`
+	Clients         []string          `json:"clients"`
+	ClaudeProfiles  []string          `json:"claudeProfiles"`
+	CodexProfiles   []string          `json:"codexProfiles"`
+	MiniMaxProfiles []string          `json:"minimaxProfiles"`
+	Providers       []ProviderRequest `json:"providers"`
 }
 
 func (s *ManagerService) State() State { return currentState(s.env) }
@@ -46,23 +47,50 @@ func (s *ManagerService) Apply(req ApplyRequest) error {
 	})
 }
 
-// Update la llama un Manager que no es el instalado: pisa el binario y la copia del Manager con
-// los suyos (Reapply, con lo ya elegido) y abre el Manager instalado; la ventana se cierra sola.
-func (s *ManagerService) Update() error {
-	if err := s.Reapply(); err != nil {
-		return err
-	}
-	installed := filepath.Join(binDir(s.env.home), managerName())
-	if err := s.env.launch(installed); err != nil {
-		lang := initialLanguage(s.env)
-		return fmt.Errorf(lang.text("se actualizó, pero no se pudo abrir %s: %w", "it was updated, but %s could not be opened: %w"), installed, err)
-	}
-	return nil
+// Update usa el binario de este archivo. La apertura se puede reintentar por separado.
+func (s *ManagerService) Update() ([]string, error) {
+	var reset []string
+	err := s.run(initialLanguage(s.env), func(ui UI) error {
+		state := s.State()
+		if !state.Foreign {
+			return errors.New(ui.Lang().text("abrí el nuevo archivo del Manager", "open the new Manager file"))
+		}
+		req := appliedRequest(state)
+		// En el reemplazo las claves siguen en el almacén y apis.toml se valida en su lugar.
+		req.Providers = nil
+		plan, err := newPlan(req, s.env, ui.Lang())
+		if err != nil {
+			return err
+		}
+		if err := installPrograms(plan, s.env, ui); err != nil {
+			return err
+		}
+		reset, err = resetIncompatible(s.env, ui)
+		if err != nil {
+			return err
+		}
+		return configureInstall(plan, s.env, ui, false)
+	})
+	return reset, err
 }
 
-// Reapply vuelve a instalar con lo que ya está configurado (binario, skill, hooks, modelos).
+// OpenInstalled devuelve si lanzó otro proceso. Desde la propia copia basta abrir Resumen.
+func (s *ManagerService) OpenInstalled() (bool, error) {
+	if !isForeign(s.env) {
+		return false, nil
+	}
+	path := filepath.Join(binDir(s.env.home), managerName())
+	if err := s.env.launch(path); err != nil {
+		return false, fmt.Errorf(initialLanguage(s.env).text("no se pudo abrir %s: %w", "could not open %s: %w"), path, err)
+	}
+	return true, nil
+}
+
 func (s *ManagerService) Reapply() error {
-	state := s.State()
+	return s.Apply(appliedRequest(s.State()))
+}
+
+func appliedRequest(state State) ApplyRequest {
 	req := ApplyRequest{Language: state.Language}
 	for _, c := range state.Clients {
 		if c.Selected {
@@ -71,12 +99,13 @@ func (s *ManagerService) Reapply() error {
 	}
 	req.ClaudeProfiles = selectedPaths(state.ClaudeProfiles)
 	req.CodexProfiles = selectedPaths(state.CodexProfiles)
+	req.MiniMaxProfiles = selectedPaths(state.MiniMaxProfiles)
 	for _, p := range state.Providers {
 		if p.Configured {
 			req.Providers = append(req.Providers, ProviderRequest{Name: p.Name, Model: p.Model, URL: p.URL})
 		}
 	}
-	return s.Apply(req)
+	return req
 }
 
 // Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta

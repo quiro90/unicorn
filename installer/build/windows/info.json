@@ -1,12 +1,12 @@
 {
 	"fixed": {
-		"file_version": "0.5.3",
-		"product_version": "0.5.3"
+		"file_version": "0.5.5",
+		"product_version": "0.5.5"
 	},
 	"info": {
 		"0409": {
-			"FileVersion": "0.5.3",
-			"ProductVersion": "0.5.3",
+			"FileVersion": "0.5.5",
+			"ProductVersion": "0.5.5",
 			"CompanyName": "quiro90",
 			"FileDescription": "Unicorn Manager",
 			"LegalCopyright": "quiro90",

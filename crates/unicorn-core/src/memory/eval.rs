@@ -61,7 +61,7 @@ pub fn render(reports: &[Report], days: u64) -> String {
 pub fn evaluate(home: &Path, cutoff: u64, work: &Path) -> Result<Vec<Report>> {
     let mut train: Vec<(Turn, u64)> = Vec::new();
     let mut test: Vec<Turn> = Vec::new();
-    for source in history::discover(home) {
+    for source in history::discover_for_files(home) {
         let when = modified(&source.path);
         let Ok((turns, _)) = history::read(&source, 0) else {
             continue;

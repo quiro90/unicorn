@@ -18,7 +18,7 @@ type detection struct {
 func (found detection) any() bool { return len(found.items) > 0 || found.bin != "" }
 
 // detect une el registro con el escaneo de las skills y los archivos de hooks de usuario de
-// cada cliente (con todos los perfiles de Claude Code y Codex) y las claves del almacén.
+// cada cliente en todos sus perfiles y las claves del almacén.
 func detect(env environment) (detection, error) {
 	items, err := readRegistry(env.home)
 	if err != nil {

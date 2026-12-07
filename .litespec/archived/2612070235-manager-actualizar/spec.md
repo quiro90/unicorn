@@ -1,6 +1,6 @@
 # Manager · Actualizar, cambios sin aplicar y ajustes de ventana
 
-Estado del cambio: **implementing**: los pasos 01–05 están hechos y falta la revisión del usuario en la ventana real. Iniciado el 2026-12-07. Explore confirmado el 2026-12-07. Implementación autorizada el 2026-12-07 («Sí, aplicalo»: pasos 01–05). Archivo: **no autorizado**.
+Estado del cambio: **done** (2026-12-07). Iniciado el 2026-12-07. Explore confirmado el 2026-12-07. Implementación autorizada el 2026-12-07 («Sí, aplicalo»: pasos 01–05). Archivo autorizado el 2026-12-07 («archiva este spec, a lo que te pedí está OK»).
 
 ## Objetivo
 
@@ -59,4 +59,10 @@ Charla del 2026-12-07 (pedido y respuestas del usuario):
 
 - Rust: `cargo fmt --all --check` y `cargo clippy --workspace --all-targets -- -D warnings` limpios; `cargo test --workspace`: 25 + 9 + 458 + 1 + 20, 0 fallas.
 - `installer`: `gofmt -l .` vacío; `go vet ./...` y `go test ./...` ok. `installer/frontend`: `npm run check` (0 errores, 0 avisos) y `npm run build` ok. No se corrió `npm ci`, porque no cambiaron las dependencias.
-- Pendiente (usuario, ventana real): los casos de aceptación de cada paso, en especial Alt+F4 con cambios, Actualizar desde `out/` con el Manager instalado cerrado y abierto, y los accesos directos en el Escritorio. Closure: `pending-verification`.
+- Ventana real: el usuario la revisó y la dio por buena («lo que te pedí está OK», 2026-12-07; lo informó el usuario, no lo verificó el agente).
+
+## Cierre
+
+- Docs: `instalador.md` (Flujo, Servicio, Ventana, Avanzado, PATH y acceso directo, Tests), `estado.md`, `cli.md`, `fuentes.md` y README es/en. `index.md` no cambia.
+- Límites: sin test runner de frontend; el Escritorio en macOS y Linux no se probó en una máquina real.
+- Closure: done.

@@ -13,7 +13,7 @@ import (
 type Client struct {
 	Name string
 	// UserSkills es la carpeta de skills relativa al home del usuario; vacía si el cliente no
-	// tiene una confirmada. Su primera carpeta es la que indica que el cliente está instalado.
+	// tiene una confirmada.
 	UserSkills string
 
 	// ConfigEnv es la variable de entorno documentada que mueve la carpeta de
@@ -27,7 +27,7 @@ type Client struct {
 	// profile dice si el cliente tiene varias carpetas de configuración (perfiles) que se
 	// eligen en la ventana: sus hooks, y la skill si profileSkills no está vacío, van a cada una.
 	profile profileKind
-	// profileSkills es la carpeta de skills dentro de cada perfil (Claude Code).
+	// profileSkills es la carpeta de skills dentro de cada perfil.
 	profileSkills string
 	// hook es cómo se registra su hook; nil si solo recibe la skill.
 	hook *hookSpec
@@ -42,17 +42,19 @@ const (
 	noProfiles profileKind = iota
 	claudeProfile
 	codexProfile
+	minimaxProfile
 )
 
 const (
 	claudeCodeName    = "Claude Code"
 	codexName         = "Codex"
+	minimaxName       = "MiniMax Code"
 	defaultClientName = claudeCodeName
 )
 
 // clients son los agentes que conoce el manager, en el orden de la ventana. Las carpetas de
 // usuario, las variables de directorio y los formatos de hooks salen de la documentación
-// oficial de cada cliente (2026-11-28); Devin Local, ADE, Zed y MiniMax Code no tienen carpeta
+// oficial de cada cliente (2026-11-28); Devin Local, ADE y Zed no tienen carpeta
 // de skills confirmada.
 var clients = []Client{
 	{Name: codexName, UserSkills: ".agents/skills", profile: codexProfile, // CODEX_HOME: codexProfiles
@@ -61,10 +63,15 @@ var clients = []Client{
 		note: [2]string{"Codex: aprueba el hook una vez con /hooks.", "Codex: approve the hook once with /hooks."}},
 	{Name: claudeCodeName, UserSkills: ".claude/skills", profile: claudeProfile, profileSkills: "skills",
 		hook: &hookSpec{agent: "claude", profileFile: "settings.json", root: hooksRoot,
-			events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit"), opaqueReads, sessionStart}}},
-	{Name: "GitHub Copilot", UserSkills: ".copilot/skills", ConfigEnv: "COPILOT_HOME", ConfigDir: ".copilot"},
+			events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit"), opaqueReads,
+				postTool("PostToolUse", "Bash|PowerShell"), sessionStart}}},
+	// Copilot CLI: solo el hook post-ejecución (reemplaza la salida con `modifiedResult`)
+	{Name: "GitHub Copilot", UserSkills: ".copilot/skills", ConfigEnv: "COPILOT_HOME", ConfigDir: ".copilot",
+		hook: &hookSpec{agent: "copilot", userFile: ".copilot/hooks/unicorn.json", root: hooksRoot, ownFile: true,
+			events: []hookEvent{postTool("postToolUse", "bash|powershell")}},
+		note: [2]string{"Copilot CLI: reinicia la CLI para que lea el hook.", "Copilot CLI: restart the CLI so it loads the hook."}},
 	{Name: "Cursor", UserSkills: ".cursor/skills"},
-	{Name: "OpenCode", UserSkills: ".config/opencode/skills"},
+	{Name: "OpenCode", UserSkills: ".config/opencode/skills", ConfigDir: ".config/opencode"},
 	{Name: "Qoder CLI", UserSkills: ".qoder/skills",
 		hook: &hookSpec{agent: "qoder", userFile: ".qoder/settings.json", root: hooksRoot,
 			events: []hookEvent{preTool("PreToolUse", "Bash"), sessionStart}},
@@ -82,7 +89,7 @@ var clients = []Client{
 			events: []hookEvent{preTool("PreToolUse", "exec"), sessionStart}}},
 	{Name: "ADE"},
 	{Name: "Zed"},
-	{Name: "MiniMax Code"},
+	{Name: minimaxName, UserSkills: ".minimax/skills", profile: minimaxProfile, profileSkills: "skills"},
 }
 
 func indexOfClient(name string) int {
@@ -177,9 +184,30 @@ func (env environment) profilesUnder(name, variable string, isProfile func(dir s
 	return found
 }
 
+// MiniMax también usa .minimax-code para el programa. Exigimos config.yaml
+// en los perfiles con sufijo para distinguirlos del directorio de instalación.
+func (env environment) minimaxProfiles() []string {
+	variable := "MINIMAX_DATA_DIR"
+	if env.getenv(variable) == "" {
+		variable = "MAVIS_DATA_DIR"
+	}
+	found := env.profilesUnder(".minimax", variable, func(dir string) bool {
+		name := filepath.Base(dir)
+		return (name == ".minimax" || (strings.HasPrefix(name, ".minimax-") && name != ".minimax-")) && fileExists(filepath.Join(dir, "config.yaml"))
+	})
+	// Si solo existen perfiles con nombre, la selección inicial no debe
+	// crear además un perfil principal que la persona nunca usó.
+	if len(found) > 1 && env.getenv(variable) == "" {
+		if _, err := os.Stat(found[0]); os.IsNotExist(err) {
+			return found[1:]
+		}
+	}
+	return found
+}
+
 // allProfiles son todas las carpetas que hay en el equipo (para desinstalar).
 func (env environment) allProfiles() profiles {
-	return profiles{env.claudeProfiles(), env.codexProfiles()}
+	return profiles{env.claudeProfiles(), env.codexProfiles(), env.minimaxProfiles()}
 }
 
 // of son los perfiles elegidos de una familia.
@@ -189,6 +217,8 @@ func (chosen profiles) of(kind profileKind) []string {
 		return chosen.claude
 	case codexProfile:
 		return chosen.codex
+	case minimaxProfile:
+		return chosen.minimax
 	}
 	return nil
 }

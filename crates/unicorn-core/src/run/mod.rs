@@ -5,6 +5,7 @@
 //! Piezas separadas: [`tool`] (lista blanca y palabras reservadas), [`exec`] y [`real`]
 //! (ejecución sin shell), [`builtin`] (respaldo), [`found`] (salida normalizada), [`analyze`]
 //! (ranking), [`page`] (render) y [`strikes`].
+pub mod after;
 pub(crate) mod analyze;
 mod archives;
 mod args;
@@ -36,6 +37,7 @@ use self::strikes::Status;
 use self::tool::{Family, Tool};
 use crate::config::Config;
 use crate::content;
+use crate::memory::recent::{Kind, Recent};
 use crate::model::{Mode, Query};
 use crate::tokenize::{fold, fold_tokens};
 
@@ -364,21 +366,66 @@ fn local(
         return Ok(page::error(&out, &message));
     }
     exclude::apply(&mut out, &config.search.exclude, cwd);
+    // releer un archivo es legítimo: solo las búsquedas usan la memoria corta (y pagan la
+    // identidad del agente)
+    let recent = (!matches!(out.found, Found::Content(_)))
+        .then(|| Recent::load(cwd, config.memory.recent_secs));
     let paging = Paging {
         out: &out,
         intent: &intent,
         cwd,
         config,
+        after_run: false,
+        recent: recent.as_ref(),
+        suggested: Default::default(),
     };
-    Ok(match &out.found {
+    let (text, shown) = match &out.found {
         Found::Lines(hits) => paging.lines(hits),
         Found::Files(files) => paging.files(files),
         Found::Counts(counts) => paging.counts(counts),
         Found::Content(c) if intent.words.is_empty() => {
-            page::content_plain(&out, c, &config.output)
+            (page::content_plain(&out, c, &config.output), vec![])
         }
-        Found::Content(c) => paging.content(c),
-    })
+        Found::Content(c) => (paging.content(c), vec![]),
+    };
+    let suggested = paging.suggested.take();
+    if let Some(mut recent) = recent {
+        recent.remember(Kind::Shown, &shown);
+        recent.remember(Kind::Suggested, &suggested);
+        recent.save();
+    }
+    Ok(text)
+}
+
+/// Lo que ya se le dio a este agente va al final, en su orden. Devuelve la línea que lo dice
+/// (o que avisa que no hay nada nuevo); `None` si no había nada ya dado.
+fn demote<T>(
+    items: &mut Vec<T>,
+    path: impl Fn(&T) -> &str,
+    recent: Option<&Recent>,
+) -> Option<String> {
+    let recent = recent?;
+    let ages: Vec<Option<u64>> = items
+        .iter()
+        .map(|item| recent.age(Kind::Shown, path(item)))
+        .collect();
+    let youngest = ages.iter().flatten().min().copied()?;
+    let (fresh, seen): (Vec<_>, Vec<_>) = std::mem::take(items)
+        .into_iter()
+        .zip(ages)
+        .partition(|(_, age)| age.is_none());
+    let nothing_new = fresh.is_empty();
+    items.extend(fresh.into_iter().map(|(item, _)| item));
+    let start = items.len();
+    items.extend(seen.into_iter().map(|(item, _)| item));
+    let mut names: Vec<&str> = vec![];
+    for item in &items[start..] {
+        let p = path(item);
+        if !names.contains(&p) {
+            names.push(p);
+        }
+    }
+    Some(page::already_shown(&names, youngest, nothing_new))
 }
 
 /// Un candidato de la memoria tiene que ver con la búsqueda: comparte `--words` o `--weight`,
@@ -411,16 +458,33 @@ struct Paging<'a> {
     intent: &'a analyze::Intent,
     cwd: &'a Path,
     config: &'a Config,
+    /// Salida de un comando que la IA ya corrió ([`after`]): no la pidió a Unicorn, así que no
+    /// cuenta como búsqueda (sin strikes ni `TRY`/`STOP`) ni suma anexos.
+    after_run: bool,
+    /// Lo que ya se le dio a este agente; `None` en la salida de un comando ya corrido, que
+    /// maneja [`after`].
+    recent: Option<&'a Recent>,
+    /// Lo que sugirió `-- often used with:` en esta página, para anotarlo en la memoria corta.
+    suggested: std::cell::RefCell<Vec<String>>,
 }
 
 impl Paging<'_> {
     fn record(&self, status: Status) -> strikes::Tally {
+        if self.after_run {
+            return strikes::Tally {
+                status: Status::Ok,
+                streak: 0,
+                limit: u32::MAX,
+            };
+        }
         strikes::record(self.cwd, status, &self.config.strikes)
     }
 
-    fn lines(&self, hits: &[found::Hit]) -> String {
+    /// La página de coincidencias y los archivos que quedaron a la vista.
+    fn lines(&self, hits: &[found::Hit]) -> (String, Vec<String>) {
         let intent = self.intent;
-        let ranked = analyze::rank_lines(hits, intent, self.cwd);
+        let mut ranked = analyze::rank_lines(hits, intent, self.cwd);
+        let already = demote(&mut ranked.units, |u| u.path.as_str(), self.recent);
         let best = best_coverage(ranked.units.iter().map(|u| u.coverage));
         let status = if self.out.found.is_empty() {
             Status::Empty
@@ -439,7 +503,7 @@ impl Paging<'_> {
         };
         let limits = &self.config.output;
         let annex = |top: &[analyze::Unit]| {
-            if status != Status::Ok {
+            if status != Status::Ok || self.after_run {
                 return vec![];
             }
             let mut lines = related::annex(
@@ -454,7 +518,7 @@ impl Paging<'_> {
             lines.extend(self.memory_line(top, hits, &lines.join("\n")));
             lines
         };
-        page::lines(
+        let (text, shown) = page::lines(
             self.out,
             hits,
             &ranked,
@@ -464,11 +528,12 @@ impl Paging<'_> {
             &tally,
             &names,
             annex,
-        )
+        );
+        (already.unwrap_or_default() + &text, shown)
     }
 
-    /// La línea `-- often used with:` de la memoria de archivos, si hay algo verificado. Anota
-    /// lo mostrado y lo sugerido para que la memoria aprenda.
+    /// La línea `-- often used with:` de la memoria de archivos, si hay algo verificado y no se
+    /// le sugirió ya a este agente. Anota lo mostrado y lo sugerido para que la memoria aprenda.
     fn memory_line(
         &self,
         top: &[analyze::Unit],
@@ -489,6 +554,10 @@ impl Paging<'_> {
         let anchors: Vec<String> = top.iter().map(|u| u.path.clone()).collect();
         let fingerprint = crate::stats::current_fingerprint();
         let relates = |path: &str, text: &str| memory_relates(self.intent, path, text);
+        let suggested_before = self
+            .recent
+            .map(|r| r.paths(Kind::Suggested))
+            .unwrap_or_default();
         let found = crate::memory::suggestion(&crate::memory::SuggestRequest {
             cwd: self.cwd,
             shown: &shown,
@@ -496,25 +565,32 @@ impl Paging<'_> {
             also,
             relates: &relates,
             max_shown: self.config.output.often_used_max,
+            suggested_before: &suggested_before,
         });
         let (line, suggested) = found.map_or((None, vec![]), |(l, s)| (Some(l), s));
+        self.suggested.replace(suggested.clone());
         crate::stats::note_memory(anchors, suggested);
         line
     }
 
-    fn files(&self, files: &[String]) -> String {
-        let (items, omitted, status) = rank_files(self.out, files, self.intent);
+    /// La página de rutas y las que quedaron a la vista.
+    fn files(&self, files: &[String]) -> (String, Vec<String>) {
+        let (mut items, omitted, status) = rank_files(self.out, files, self.intent);
+        let already = demote(&mut items, String::as_str, self.recent);
         let head = format!(
             "-- {} ({}):",
             plural(files.len(), "file", "files"),
             self.out.engine
         );
-        self.paths(status, &head, &items, omitted)
+        let (text, listed) = self.paths(status, &head, &items, omitted);
+        items.truncate(listed);
+        (already.unwrap_or_default() + &text, items)
     }
 
-    fn counts(&self, counts: &[(String, u64)]) -> String {
+    fn counts(&self, counts: &[(String, u64)]) -> (String, Vec<String>) {
         let paths: Vec<String> = counts.iter().map(|(p, _)| p.clone()).collect();
-        let (order, omitted, status) = rank_files(self.out, &paths, self.intent);
+        let (mut order, omitted, status) = rank_files(self.out, &paths, self.intent);
+        let already = demote(&mut order, String::as_str, self.recent);
         let by_path: std::collections::HashMap<&str, u64> =
             counts.iter().map(|(p, n)| (p.as_str(), *n)).collect();
         let items: Vec<String> = order
@@ -529,11 +605,19 @@ impl Paging<'_> {
             plural(counts.len(), "file", "files"),
             self.out.engine
         );
-        self.paths(status, &head, &items, omitted)
+        let (text, listed) = self.paths(status, &head, &items, omitted);
+        order.truncate(listed);
+        (already.unwrap_or_default() + &text, order)
     }
 
-    /// Página de rutas (archivos o conteos) ya ordenadas.
-    fn paths(&self, status: Status, head: &str, items: &[String], omitted: usize) -> String {
+    /// Página de rutas (archivos o conteos) ya ordenadas, y cuántas entraron.
+    fn paths(
+        &self,
+        status: Status,
+        head: &str,
+        items: &[String],
+        omitted: usize,
+    ) -> (String, usize) {
         let tally = self.record(status);
         let omitted = page::omitted_line(omitted, ("file", "files"), self.intent);
         page::paths(
@@ -722,6 +806,31 @@ mod tests {
         for name in COMMANDS {
             assert!(text.contains(name), "falta `{name}` en la skill");
         }
+    }
+
+    #[test]
+    fn what_the_agent_already_got_goes_last_in_order() {
+        let tmp = crate::test_util::TempPath::new("run-demote");
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        let file = tmp.join("recent.json");
+        let mut r = Recent::load_in(&file, &tmp, "a", 120, 100);
+        r.remember(Kind::Shown, &s(&["b.rs", "d.rs"]));
+        r.save();
+        let r = Recent::load_in(&file, &tmp, "a", 120, 130);
+        let mut items = s(&["a.rs", "b.rs", "c.rs", "d.rs"]);
+        let line = demote(&mut items, String::as_str, Some(&r)).unwrap();
+        assert_eq!(items, s(&["a.rs", "c.rs", "b.rs", "d.rs"]));
+        assert_eq!(
+            line,
+            "-- 2 files already shown 30 s ago, now last: b.rs, d.rs
+"
+        );
+        let mut all = s(&["d.rs", "b.rs"]);
+        let line = demote(&mut all, String::as_str, Some(&r)).unwrap();
+        assert!(line.starts_with("-- no other results than those shown 30 s ago"));
+        let mut none = s(&["a.rs"]);
+        assert_eq!(demote(&mut none, String::as_str, Some(&r)), None);
+        assert_eq!(demote(&mut items, String::as_str, None), None);
     }
 
     #[test]

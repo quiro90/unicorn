@@ -12,10 +12,10 @@ import (
 type Plan struct {
 	Lang    language
 	Clients []Client
-	// ClaudeProfiles y CodexProfiles son las carpetas de configuración elegidas de esos
-	// clientes (~/.claude, ~/.claude-personal…).
-	ClaudeProfiles []string
-	CodexProfiles  []string
+	// Carpetas de configuración elegidas para cada cliente con perfiles.
+	ClaudeProfiles  []string
+	CodexProfiles   []string
+	MiniMaxProfiles []string
 	// Providers son las API elegidas, con su clave (que solo va al almacén seguro).
 	Providers []choice
 	// Modify indica que ya había una instalación (solo cambia lo que se informa).
@@ -29,9 +29,11 @@ func (sensitive) String() string   { return "***" }
 func (sensitive) GoString() string { return `"***"` }
 
 // profiles son las carpetas de configuración elegidas de los clientes que tienen varias.
-type profiles struct{ claude, codex []string }
+type profiles struct{ claude, codex, minimax []string }
 
-func (plan Plan) profiles() profiles { return profiles{plan.ClaudeProfiles, plan.CodexProfiles} }
+func (plan Plan) profiles() profiles {
+	return profiles{plan.ClaudeProfiles, plan.CodexProfiles, plan.MiniMaxProfiles}
+}
 
 // newPlan valida lo pedido en la ventana contra lo que hay en el equipo y arma el Plan.
 func newPlan(req ApplyRequest, env environment, lang language) (Plan, error) {
@@ -52,6 +54,11 @@ func newPlan(req ApplyRequest, env environment, lang language) (Plan, error) {
 	}
 	if has(codexName) {
 		if plan.CodexProfiles, err = knownProfiles(req.CodexProfiles, env.codexProfiles(), lang); err != nil {
+			return Plan{}, err
+		}
+	}
+	if has(minimaxName) {
+		if plan.MiniMaxProfiles, err = knownProfiles(req.MiniMaxProfiles, env.minimaxProfiles(), lang); err != nil {
 			return Plan{}, err
 		}
 	}

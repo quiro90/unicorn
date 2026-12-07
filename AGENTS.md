@@ -9,7 +9,7 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**. Le 
 - **Búsqueda y lectura.** El ranking léxico selecciona candidatos. Dos modelos de embeddings Blink afinan el orden por significado, uno para código y otro multilingüe para texto; un daemon (`unicorn engine`) los deja cargados unos minutos. El lector de páginas extrae pasajes del original.
 - **Web.** El motor propio (WSM) combina DuckDuckGo, Wikipedia, Stack Overflow y Hacker News con motores opcionales de pago y, si hay clave, una cadena de API inteligentes que responde con fuentes.
 - **Memoria de archivos.** Siempre activa. Relaciona archivos por cambios en Git y por uso, sin LLM. Una búsqueda puede sugerir rutas pertinentes en `-- often used with:`.
-- **Memoria de sesiones.** Opcional. Gemma 4 E4B redacta notas de conversaciones de Claude Code y Codex en segundo plano con `llama-server` local. Unicorn las agrupa por proyecto y tema. `unicorn recall "tema"` consulta lo guardado sin ejecutar el LLM.
+- **Memoria de sesiones.** Opcional. Gemma 4 E4B redacta notas de las conversaciones de los agentes (Claude Code, Codex, Gemini CLI, OpenCode, MiniMax Code y otros) en segundo plano con `llama-server` local. Unicorn las agrupa por proyecto y tema. `unicorn recall "tema"` consulta lo guardado sin ejecutar el LLM.
 - **Integración.** Unicorn Manager (Go + Wails) instala todo a nivel usuario en `~/.unicorn`. Cada cliente seleccionado recibe la skill y, si lo admite, el hook, que reescribe sus comandos y su web nativa.
 - **Qué usa LLM y qué no:**
   - Sin LLM: búsqueda, ranking, reducción de páginas y memoria de archivos (ranking léxico, tree-sitter, TextRank y los embeddings estáticos Blink).
@@ -20,7 +20,7 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**. Le 
 
 | Ruta | Qué hay |
 |---|---|
-| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `content/` (único lector de archivos: documentos de Office/ODF a Markdown y comprimidos como carpetas), `sources/` (red, motores, API, claves), `syntax/` (estructura del código: tabla de lenguajes, consultas de tree-sitter y heurística), índice, `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos; `memory/sessions/`, memoria de sesiones) |
+| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `content/` (único lector de archivos: documentos de Office/ODF a Markdown y comprimidos como carpetas), `sources/` (red, motores, API, claves), `syntax/` (estructura del código: tabla de lenguajes, consultas de tree-sitter y heurística), índice, `agent.rs` (identidad del agente para la memoria corta), `neural.rs` (Blink), `engine.rs` (daemon), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos y memoria corta `memory/recent.rs`; `memory/sessions/`, memoria de sesiones) |
 | `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `recall`, `admin`, `memory` (oculto, para el Manager) |
 | `installer/` | Unicorn Manager: Go + Wails 3 (servicio, clientes y perfiles, hooks, skill, claves, memorias con `llama-server` y tarea programada, estadísticas, acceso directo, desinstalación) con frontend Svelte en `installer/frontend/` (bindings TS versionados) y diseño de referencia en `installer/design/` |
 | `skills/unicorn/SKILL.md` | La skill; también es la guía que da el hook al iniciar sesión. Siempre LF y menos de 450 tokens (hay test) |

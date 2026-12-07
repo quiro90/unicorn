@@ -14,12 +14,19 @@ pub struct ApisArgs {
     /// Valida un `apis.toml` antes de guardarlo (sale con error si algo no se reconoce).
     #[arg(long, value_name = "FILE")]
     check: Option<PathBuf>,
+    /// Para reinstalar: responde true/false al validar el contenido. Un error de lectura sigue siendo un error.
+    #[arg(long, requires = "check")]
+    compatible: bool,
 }
 
 pub fn run(a: ApisArgs) -> Result<String> {
     if let Some(file) = a.check {
         let text = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
-        check(&Apis::parse(&text))?;
+        let valid = check(&Apis::parse(&text));
+        if a.compatible {
+            return Ok(valid.is_ok().to_string());
+        }
+        valid?;
         return Ok(String::new());
     }
     Ok(format!("{}\n", report(&Apis::load())))
@@ -108,6 +115,8 @@ mod tests {
                 "openai",
                 "grok",
                 "brave",
+                "tavily",
+                "exa",
                 "perplexity-search"
             ]
         );

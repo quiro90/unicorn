@@ -40,14 +40,14 @@ pub fn run(a: RecallArgs) -> Result<String> {
         embed(Model::Text, "", &[q.to_string()])
             .and_then(|e| e.vectors.into_iter().next().flatten())
     };
+    let config = unicorn_core::config::Config::load(&start).unwrap_or_default();
     let query = Query {
         text: &a.query,
         project: (!a.all).then_some(root.as_str()),
         history: a.history,
         session: &session,
-        limits: unicorn_core::config::Config::load(&start)
-            .unwrap_or_default()
-            .recall,
+        limits: config.recall,
+        output: config.output,
     };
     Ok(recall(&dir, &query, &vector, now))
 }

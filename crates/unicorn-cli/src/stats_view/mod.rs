@@ -194,6 +194,8 @@ mod tests {
             cache_miss: 120,
             index_runs: 12,
             index_ms: 16_800,
+            reduced_runs: 7,
+            reduced_tokens: 52_000,
             ..Project::default()
         }
     }
@@ -252,6 +254,9 @@ Tokens evitados (estimado)
 ~1,9 M
 archivo top de cada búsqueda no leído entero
 
+Salidas achicadas
+7 · ~52 k tokens ahorrados
+
 Caché
 71 % aciertos (300 de 420)
 
@@ -284,6 +289,9 @@ Tokens delivered
 Tokens avoided (estimate)
 ~1.9 M
 top file of each search not read in full
+
+Reduced outputs
+7 · ~52 k tokens saved
 
 Cache
 71 % hits (300 of 420)

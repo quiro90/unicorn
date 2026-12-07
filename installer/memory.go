@@ -15,12 +15,6 @@ import (
 // lanza desprendida, con prioridad baja; su avance se lee de <home>/memory/explore.json, así
 // que cerrar y volver a abrir el Manager la retoma.
 
-// Rango del tope de la memoria de archivos, igual que config.rs RELATIONS_MB.
-const (
-	memoryMinMB = 300
-	memoryMaxMB = 1024
-)
-
 // MemoryProject es un proyecto de la memoria (store.rs ProjectInfo).
 type MemoryProject struct {
 	Root       string `json:"root"`
@@ -131,11 +125,6 @@ func (s *ManagerService) MemoryExclude(project string, excluded bool) error {
 		args = append(args, "--undo")
 	}
 	return s.memoryJSON(nil, args...)
-}
-
-// SetMemoryBudget guarda el tope de la memoria en unicorn.toml ([memory] relations_mb).
-func (s *ManagerService) SetMemoryBudget(mb int) error {
-	return writeMemoryBudget(s.env.home, mb, initialLanguage(s.env))
 }
 
 // memoryJSON corre `unicorn memory args…` y decodifica su salida en out (nil: se descarta).

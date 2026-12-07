@@ -1,7 +1,9 @@
 <script lang="ts">
-  // Opciones avanzadas: cuánto devuelve Unicorn y cuánto ruido entra. Las claves, rangos y
-  // valores por defecto vienen de Rust (`unicorn settings`); acá solo están los textos de cada
-  // una. Los cambios quedan en borrador hasta Guardar, y Rust los valida antes de escribir.
+  // Opciones avanzadas: cuánto devuelve Unicorn, cuánto ruido entra y cómo trabajan las memorias.
+  // Las claves, pestañas, grupos, rangos y valores por defecto vienen de Rust (`unicorn settings`);
+  // acá solo están los textos de cada una. Los cambios quedan en borrador hasta Guardar, y Rust
+  // los valida antes de escribir. El intervalo y el tope de la memoria de sesiones no están en el
+  // catálogo (el intervalo reprograma la tarea): entran al mismo borrador y los guarda Go.
   import { SvelteMap } from 'svelte/reactivity'
   import { app, errorText } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
@@ -13,17 +15,24 @@
   import LlamaArgs from './LlamaArgs.svelte'
 
   type Value = number | string[]
-  type Tab = 'search' | 'web' | 'llama'
+  const TABS = ['search', 'web', 'memory'] as const
+  type Tab = (typeof TABS)[number]
+  // los mismos valores que ofrecía Memorias › Sesiones
+  const INTERVALS = [5, 15, 30, 60]
+  const SESSION_BUDGETS = [300, 500, 750, 1024, 1536, 2048, 3072]
 
   let items = $state<Setting[] | null>(null)
   let loadError = $state('')
-  let tab = $state<Tab>('search')
+  let tab = $state<Tab>(app.takeTab(TABS, 'search'))
   let saving = $state(false)
   let confirmReset = $state(false)
-  // la pestaña llama-server se ve siempre, pero solo se abre con la memoria de sesiones activa
-  let sessionsOn = $state(false)
+  // lo de la memoria de sesiones se ve siempre, pero solo se edita con ella activa
+  let sessions = $state<{ enabled: boolean; interval: number; budget: number } | null>(null)
+  const sessionsOn = $derived(!!sessions?.enabled)
   // lo editado sin guardar, por clave
   const draft = new SvelteMap<string, Value>()
+  // intervalo y tope de la memoria de sesiones sin guardar
+  let sessionsDraft = $state<{ interval?: number; budget?: number }>({})
 
   // título y descripción breve de cada clave: qué hace y en qué afecta
   const texts: Record<string, [string, string, string, string]> = {
@@ -32,17 +41,21 @@
     'output.total_tokens': ['Tope de la respuesta', 'Answer limit', 'Tokens de toda la salida, incluida la lista de baja relevancia. Tiene que ser mayor o igual que el espacio para los mejores.', 'Tokens for the whole output, low-relevance list included. Must be at least the room for the best results.'],
     'output.related_tokens': ['Espacio para «related»', 'Room for “related”', 'Tokens del anexo con definiciones que usa el código mostrado. 0 lo apaga.', 'Tokens for the annex with definitions used by the shown code. 0 turns it off.'],
     'output.related_max': ['Definiciones relacionadas', 'Related definitions', 'Cuántas definiciones puede sumar el anexo «related». 0 lo apaga.', 'How many definitions the “related” annex can add. 0 turns it off.'],
-    'output.often_used_max': ['Archivos «often used with»', '“Often used with” files', 'Cuántos archivos sugiere la memoria de archivos después de una búsqueda. 0 apaga la sugerencia.', 'How many files the file memory suggests after a search. 0 turns it off.'],
-    'search.test_weight': ['Peso de los tests', 'Weight of tests', 'Cuánto cuentan los archivos de tests frente al código. 1 = igual que el resto; menos, aparecen más abajo.', 'How much test files count against code. 1 = same as the rest; lower, they rank further down.'],
-    'search.noise_weight': ['Peso del ruido', 'Weight of noise', 'Cuánto cuentan los archivos generados, vendorizados y lockfiles. 1 = igual que el resto.', 'How much generated, vendored and lock files count. 1 = same as the rest.'],
-    'search.docs_weight': ['Peso de la documentación', 'Weight of docs', 'Cuánto cuenta la documentación cuando se busca código. 1 = igual que el código.', 'How much documentation counts when searching code. 1 = same as code.'],
-    'search.omit_unrelated_from': ['Omitir lo que no tiene relación', 'Omit what is unrelated', 'Desde cuántos archivos sin relación con las palabras buscadas se dejan afuera. Más alto, se omite menos.', 'From how many files unrelated to the searched words they are left out. Higher, less is omitted.'],
-    'search.max_files': ['Archivos que se ordenan', 'Files that get ranked', 'Cuántos archivos de la salida se ordenan por relevancia; el resto queda en el orden de la herramienta. Más es más lento.', 'How many output files are ranked by relevance; the rest keep the tool order. More is slower.'],
+    'output.often_used_max': ['Archivos sugeridos', 'Suggested files', 'Cuántos archivos relacionados se sugieren después de una búsqueda («often used with»). 0 lo apaga.', 'How many related files are suggested after a search (“often used with”). 0 turns it off.'],
+    'memory.relations_mb': ['Tope de espacio', 'Space limit', 'Cuánto puede ocupar en disco. Al llenarse se olvidan primero las relaciones menos usadas.', 'How much disk it may take. When full, the least used relations go first.'],
+    'memory.recent_secs': ['Memoria corta', 'Short-term memory', 'Cuánto recuerda Unicorn lo que ya le entregó a cada agente. Si el agente vuelve a buscar dentro de este tiempo, ve primero lo que no vio.', 'How long Unicorn remembers what it already gave each agent. If the agent searches again within this time, it sees what it missed first.'],
+    'output.massive_trigger': ['Desde cuándo es masiva', 'When an output is massive', 'Una salida que supera este múltiplo de su tope (respuesta, texto de una página, respuesta de API o recall) es masiva y recibe más espacio.', 'An output over this multiple of its limit (answer, page text, API answer or recall) is massive and gets more room.'],
+    'output.massive_factor': ['Techo de una salida masiva', 'Ceiling of a massive output', 'Hasta cuántas veces su tope puede ocupar una salida masiva. Es un techo: si lo relevante es menos, se entrega menos.', 'How many times its limit a massive output may take. It is a ceiling: if less is relevant, less is shown.'],
+    'search.test_weight': ['Peso de los tests', 'Weight of tests', 'Cuánto pesan los archivos de tests de tu proyecto (por ejemplo foo_test.rs) frente al resto del código. 1 = igual; menos, aparecen más abajo.', 'How much your project’s test files (for example foo_test.rs) weigh against the rest of the code. 1 = the same; lower, they rank further down.'],
+    'search.noise_weight': ['Peso de archivos generados', 'Weight of generated files', 'Archivos que no se escriben a mano: generados, de terceros (vendor) y lockfiles. 1 = igual que el resto.', 'Files not written by hand: generated, third-party (vendor) and lock files. 1 = same as the rest.'],
+    'search.docs_weight': ['Peso de la documentación', 'Weight of docs', 'Cuánto pesan README y .md cuando buscás código. 1 = igual que el código.', 'How much README and .md files weigh when you search code. 1 = same as code.'],
+    'search.omit_unrelated_from': ['Ocultar lo que no tiene relación', 'Hide what is unrelated', 'Si al menos esta cantidad de archivos no contiene ninguna de las palabras buscadas, se ocultan. Más alto, se oculta menos.', 'If at least this many files contain none of the searched words, they are hidden. Higher, less is hidden.'],
+    'search.max_files': ['Archivos que se ordenan', 'Files that get ranked', 'Cuántos archivos se ordenan por relevancia; el resto queda en el orden de la herramienta. Más es más preciso y más lento.', 'How many files are ranked by relevance; the rest keep the tool order. More is more precise and slower.'],
     'search.exclude': ['Exclusiones', 'Exclusions', 'Rutas que nunca se muestran, una por línea, con la sintaxis de .gitignore (dist/, *.min.js). Leer un archivo por nombre no se filtra.', 'Paths that are never shown, one per line, with .gitignore syntax (dist/, *.min.js). Reading a file by name is not filtered.'],
-    'recall.topics': ['Temas de recall', 'Recall topics', 'Cuántos temas devuelve unicorn recall de la memoria de sesiones.', 'How many topics unicorn recall returns from session memory.'],
-    'recall.tokens': ['Tope de recall', 'Recall limit', 'Tokens de la respuesta de unicorn recall, repartidos entre los temas.', 'Tokens of the unicorn recall answer, shared among the topics.'],
-    'run.max_lines': ['Líneas que se leen', 'Lines that are read', 'Cuántas líneas de la salida de la herramienta se leen; el resto se corta.', 'How many lines of the tool output are read; the rest is cut.'],
-    'run.timeout_secs': ['Tiempo de la herramienta', 'Tool time limit', 'Segundos que puede tardar rg, find o cat antes de cortarse.', 'Seconds rg, find or cat may take before being cut.'],
+    'recall.topics': ['Temas por consulta', 'Topics per query', 'Cuántos temas devuelve unicorn recall.', 'How many topics unicorn recall returns.'],
+    'recall.tokens': ['Tope de una consulta', 'Query limit', 'Tokens de la respuesta de unicorn recall, repartidos entre los temas.', 'Tokens of the unicorn recall answer, shared among the topics.'],
+    'run.max_lines': ['Líneas que se analizan', 'Lines that are analyzed', 'Cuántas líneas de la salida de rg, find o ls analiza Unicorn antes de ordenar. No es lo que recibe el agente: eso lo deciden los topes de Salida. Si se pasa, avisa para acotar la búsqueda.', 'How many lines of the rg, find or ls output Unicorn analyzes before ranking. It is not what the agent gets: the Output limits decide that. Past it, it asks to narrow the search.'],
+    'run.timeout_secs': ['Tiempo de la herramienta', 'Tool time limit', 'Segundos que puede tardar rg, find o ls antes de cortarse; se usa lo leído hasta ahí.', 'Seconds rg, find or ls may take before being cut; what was read so far is used.'],
     'strikes.empty': ['Búsquedas vacías antes de parar', 'Empty searches before stopping', 'Búsquedas parecidas sin resultados antes de pedirle al agente que cambie de enfoque.', 'Similar searches without results before asking the agent to change approach.'],
     'strikes.weak': ['Búsquedas flojas antes de parar', 'Weak searches before stopping', 'Búsquedas parecidas con resultados flojos antes de pedirle al agente que cambie de enfoque.', 'Similar searches with weak results before asking the agent to change approach.'],
     'semantic.candidates': ['Candidatos por significado', 'Candidates by meaning', 'Cuántos candidatos reordena Blink por significado en cada ventana. Más es más preciso y más lento.', 'How many candidates Blink reorders by meaning per window. More is more precise and slower.'],
@@ -63,10 +76,9 @@
 
   const groups: Record<string, [string, string, IconName]> = {
     output: ['Salida', 'Output', 'terminal'],
-    noise: ['Ruido y relevancia', 'Noise and relevance', 'search'],
+    noise: ['Prioridad por tipo de archivo', 'Priority by file type', 'search'],
     exclude: ['Exclusiones', 'Exclusions', 'folder'],
     extras: ['Anexos', 'Annexes', 'link'],
-    recall: ['Memoria de sesiones', 'Session memory', 'brain'],
     semantic: ['Motor semántico', 'Semantic engine', 'spark'],
     run: ['Ejecución', 'Execution', 'clock'],
     strikes: ['Búsquedas sin resultado', 'Searches without results', 'refresh'],
@@ -77,7 +89,7 @@
 
   const units: Record<string, [string, string]> = {
     tokens: ['tokens', 'tokens'], results: ['resultados', 'results'], files: ['archivos', 'files'], lines: ['líneas', 'lines'],
-    secs: ['s', 's'], minutes: ['min', 'min'], bytes: ['KB', 'KB'], searches: ['búsquedas', 'searches'], weight: ['', ''],
+    secs: ['s', 's'], minutes: ['min', 'min'], bytes: ['KB', 'KB'], mb: ['MB', 'MB'], searches: ['búsquedas', 'searches'], weight: ['', ''], times: ['×', '×'],
   }
 
   // los bytes se muestran en KB: 1048576 es más difícil de leer que 1024
@@ -96,9 +108,22 @@
     return out
   })
   const pending = $derived([...draft.entries()].filter(([k, v]) => !same(v, item(k)?.value as Value)))
+  const newInterval = $derived(sessionsDraft.interval !== undefined && sessionsDraft.interval !== sessions?.interval ? sessionsDraft.interval : null)
+  const newBudget = $derived(sessionsDraft.budget !== undefined && sessionsDraft.budget !== sessions?.budget ? sessionsDraft.budget : null)
+  const changes = $derived(pending.length + (newInterval !== null ? 1 : 0) + (newBudget !== null ? 1 : 0))
+  const memoryGroup = (group: string) => (items ?? []).filter((s) => s.tab === 'memory' && s.group === group)
 
   load()
-  ManagerService.SessionsStatus().then((s) => (sessionsOn = !!s.enabled)).catch(() => (sessionsOn = false))
+  loadSessions()
+
+  async function loadSessions() {
+    try {
+      const s = await ManagerService.SessionsStatus()
+      sessions = { enabled: !!s.enabled, interval: s.interval, budget: s.budget_mb }
+    } catch {
+      sessions = null
+    }
+  }
 
   async function load() {
     try {
@@ -145,27 +170,45 @@
     return `${s.key} · ${app.t('rango', 'range')} ${range} · ${app.t('por defecto', 'default')} ${number(s.default, s)}`
   }
 
-  // save devuelve si quedó guardado: el aviso de cambios sin guardar sigue solo en ese caso
+  // save devuelve si quedó todo guardado: el aviso de cambios sin guardar sigue solo en ese caso.
+  // Cada parte se guarda por su lado; si una falla, lo demás queda guardado y se avisa cuál.
   async function save(): Promise<boolean> {
-    if (pending.length === 0) return true
+    if (changes === 0) return true
     if (saving) return false
     saving = true
-    try {
-      await ManagerService.SetAdvanced(Object.fromEntries(pending))
-      app.say(app.t('Guardado en unicorn.toml', 'Saved to unicorn.toml'))
-      await load()
-      return true
-    } catch (err) {
-      app.say(errorText(err), true)
-      return false
-    } finally {
-      saving = false
+    const failed: string[] = []
+    const attempt = async (what: () => Promise<unknown>, done: () => unknown) => {
+      try {
+        await what()
+        await done()
+      } catch (err) {
+        failed.push(errorText(err))
+      }
     }
+    if (pending.length) await attempt(() => ManagerService.SetAdvanced(Object.fromEntries(pending)), () => load())
+    if (newInterval !== null) {
+      const minutes = newInterval
+      await attempt(() => ManagerService.SessionsSetInterval(minutes), () => (sessionsDraft.interval = undefined))
+    }
+    if (newBudget !== null) {
+      const mb = newBudget
+      await attempt(() => ManagerService.SessionsSetBudget(mb), () => (sessionsDraft.budget = undefined))
+    }
+    await loadSessions()
+    saving = false
+    if (failed.length) app.say(failed.join(' · '), true)
+    else app.say(app.t('Guardado', 'Saved'))
+    return failed.length === 0
+  }
+
+  function discard() {
+    draft.clear()
+    sessionsDraft = {}
   }
 
   // el borrador vive en esta página: al salir o cerrar con algo pendiente, la app pregunta
   $effect(() => {
-    app.guard = { dirty: () => pending.length > 0, save, discard: () => draft.clear() }
+    app.guard = { dirty: () => changes > 0, save, discard }
     return () => (app.guard = null)
   })
 
@@ -189,26 +232,24 @@
 </script>
 
 <Heading eyebrow={app.t('Ajustes finos', 'Fine tuning')} title={app.t('Avanzado', 'Advanced')}
-  text={app.t('Cuánto devuelve Unicorn y cuánto ruido entra en cada búsqueda. Pasá el mouse sobre un nombre para ver la clave, el rango y el valor por defecto.', 'How much Unicorn returns and how much noise gets into each search. Hover a name to see the key, the range and the default.')}>
+  text={app.t('Cuánto devuelve Unicorn, cuánto ruido entra en cada búsqueda y cómo trabajan las memorias. Pasá el mouse sobre un nombre para ver la clave, el rango y el valor por defecto.', 'How much Unicorn returns, how much noise gets into each search and how the memories work. Hover a name to see the key, the range and the default.')}>
   {#snippet action()}
-    {#if tab !== 'llama' && items}
+    {#if items}
       <div class="actions">
-        {#if pending.length}<small>{pending.length} {app.t(pending.length === 1 ? 'cambio sin guardar' : 'cambios sin guardar', pending.length === 1 ? 'unsaved change' : 'unsaved changes')}</small>{/if}
-        <button type="button" class="btn" disabled={!pending.length} onclick={() => draft.clear()}>{app.t('Descartar cambios', 'Discard changes')}</button>
-        <button type="button" class="btn primary" disabled={!pending.length || saving} onclick={save}><Icon name="check" />{app.t('Guardar', 'Save')}</button>
+        {#if changes}<small>{changes} {app.t(changes === 1 ? 'cambio sin guardar' : 'cambios sin guardar', changes === 1 ? 'unsaved change' : 'unsaved changes')}</small>{/if}
+        <button type="button" class="btn" disabled={!changes} onclick={discard}>{app.t('Descartar cambios', 'Discard changes')}</button>
+        <button type="button" class="btn primary" disabled={!changes || saving} onclick={save}><Icon name="check" />{app.t('Guardar', 'Save')}</button>
       </div>
     {/if}
   {/snippet}
 </Heading>
 
-{#if tab !== 'llama'}
 <div class="notice warn" role="note">
   <Icon name="info" />
   <span><b>{app.t('Modificá estos valores solo si sabés qué hacen:', 'Only change these values if you know what they do:')}</b>
     {app.t('cambiarlos puede producir resultados no deseados.', 'changing them can lead to unwanted results.')}
     <span class="muted">{app.t('Se guardan en ~/.unicorn/unicorn.toml; el unicorn.toml de un proyecto puede pisarlos.', 'They are saved in ~/.unicorn/unicorn.toml; a project unicorn.toml can override them.')}</span></span>
 </div>
-{/if}
 
 <div class="tabs" role="tablist">
   <button type="button" role="tab" aria-selected={tab === 'search'} class:active={tab === 'search'} onclick={() => (tab = 'search')}>
@@ -217,21 +258,101 @@
   <button type="button" role="tab" aria-selected={tab === 'web'} class:active={tab === 'web'} onclick={() => (tab = 'web')}>
     <Icon name="globe" />Web
   </button>
-  <!-- un botón deshabilitado no recibe el mouse: el aviso va en su contenedor -->
-  <span title={sessionsOn ? '' : app.t('Activá la memoria de sesiones en Memorias › Sesiones para ajustar llama-server', 'Turn session memory on in Memories › Sessions to tune llama-server')}>
-    <button type="button" role="tab" aria-selected={tab === 'llama'} class:active={tab === 'llama'} disabled={!sessionsOn} onclick={() => (tab = 'llama')}>
-      <Icon name="terminal" />llama-server
-    </button>
-  </span>
+  <button type="button" role="tab" aria-selected={tab === 'memory'} class:active={tab === 'memory'} onclick={() => (tab = 'memory')}>
+    <Icon name="brain" />{app.t('Memoria', 'Memory')}
+  </button>
 </div>
 
-{#if tab === 'llama'}
-  <LlamaArgs />
-{:else if loadError}
+{#snippet row(s: Setting, locked = false)}
+  {@const text = texts[s.key]}
+  {@const v = value(s)}
+  {@const modified = !same(v, s.default as Value)}
+  <div class="listrow setting" class:wide={s.kind === 'globs'}>
+    <div class="body">
+      <h3 title={tip(s)}>{text ? app.t(text[0], text[1]) : s.key}
+        {#if modified}<span class="tag">{app.t('cambiado', 'changed')}</span>{/if}</h3>
+      <p>{text ? app.t(text[2], text[3]) : ''}</p>
+      <p class="key mono">{s.key}</p>
+    </div>
+    <div class="control" class:bad={outside(s)}>
+      {#if s.kind === 'globs'}
+        <textarea rows="3" aria-label={s.key} placeholder="dist/&#10;*.min.js" value={(v as string[]).join('\n')} disabled={locked}
+          onchange={(e) => setGlobs(s, e.currentTarget.value)}></textarea>
+      {:else if s.unit === 'weight'}
+        <input type="range" aria-label={s.key} min={s.min} max={s.max} step={step(s)} value={v as number} disabled={locked}
+          oninput={(e) => setNumber(s, e.currentTarget.value)} />
+        <output>{(v as number).toFixed(2)}</output>
+      {:else}
+        <input type="number" aria-label={s.key} min={shown(s, s.min)} max={shown(s, s.max)} step={step(s)} value={shown(s, v as number)} disabled={locked}
+          oninput={(e) => setNumber(s, e.currentTarget.value)} />
+        <span class="unit">{app.t(...units[s.unit] ?? ['', ''])}</span>
+      {/if}
+      <button type="button" class="btn small" disabled={!modified || locked} title={app.t('Volver al valor por defecto', 'Back to the default')}
+        aria-label={app.t('Restablecer', 'Restore')} onclick={() => resetOne(s)}>
+        <Icon name="refresh" />
+      </button>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet choice(id: string, title: [string, string], text: [string, string], options: number[], unit: string, current: number, onpick: (v: number) => void)}
+  <div class="listrow setting">
+    <div class="body">
+      <label for={id}><h3>{app.t(...title)}</h3></label>
+      <p>{app.t(...text)}</p>
+    </div>
+    <div class="control">
+      <select {id} class="inline" value={current} disabled={!sessionsOn} onchange={(e) => onpick(Number(e.currentTarget.value))}>
+        {#each options as o}<option value={o}>{o} {unit}</option>{/each}
+      </select>
+    </div>
+  </div>
+{/snippet}
+
+{#if loadError}
   <div class="notice error" role="alert"><Icon name="info" /><span>{loadError}</span></div>
   <div class="foot right"><button type="button" class="btn danger" onclick={() => (confirmReset = true)}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button></div>
 {:else if !items}
   <p class="muted">{app.t('Cargando…', 'Loading…')}</p>
+{:else if tab === 'memory'}
+  <div class="groups">
+    <section class="glass card">
+      <h2><Icon name="folder" />{app.t('Memoria de archivos', 'File memory')}</h2>
+      <p class="lead">{app.t('Qué archivos se usan juntos, aprendido de Git y del uso. Siempre activa.', 'Which files are used together, learned from Git and use. Always on.')}</p>
+      <div class="list">
+        {#each memoryGroup('files') as s (s.key)}{@render row(s)}{/each}
+      </div>
+    </section>
+
+    <section class="glass card" class:off={!sessionsOn}>
+      <h2><Icon name="brain" />{app.t('Memoria de sesiones', 'Session memory')}</h2>
+      <p class="lead">{app.t('Notas de tus conversaciones con los agentes, que se consultan con unicorn recall. Opcional.', 'Notes from your conversations with the agents, looked up with unicorn recall. Optional.')}</p>
+      {#if !sessionsOn}
+        <div class="notice"><Icon name="info" /><span>{app.t('Activá la memoria de sesiones en Memorias › Sesiones para ajustarla.', 'Turn session memory on in Memories › Sessions to tune it.')}
+          <button type="button" class="link" onclick={() => app.requestPage('memory', 'sessions')}>{app.t('Ir a Memorias', 'Go to Memories')}</button></span></div>
+      {/if}
+      <div class="list">
+        {@render choice('s-interval', ['Cada cuánto procesa', 'How often it runs'], ['Cada cuántos minutos se procesan las conversaciones que quedaron quietas.', 'Every how many minutes the conversations that went quiet are processed.'],
+          INTERVALS, 'min', sessionsDraft.interval ?? sessions?.interval ?? 0, (v) => (sessionsDraft.interval = v))}
+        {@render choice('s-budget', ['Tope de espacio', 'Space limit'], ['Cuánto pueden ocupar las notas. Al pasar el 90 % se olvida primero lo reemplazado y lo menos usado.', 'How much the notes may take. Past 90%, what was replaced and the least used go first.'],
+          SESSION_BUDGETS, 'MB', sessionsDraft.budget ?? sessions?.budget ?? 0, (v) => (sessionsDraft.budget = v))}
+        {#each memoryGroup('recall') as s (s.key)}{@render row(s, !sessionsOn)}{/each}
+      </div>
+    </section>
+
+    {#if sessionsOn}
+      <LlamaArgs />
+    {:else}
+      <section class="glass card off">
+        <h2><Icon name="terminal" />llama-server</h2>
+        <p class="lead">{app.t('El motor local de la memoria de sesiones. Se ajusta con ella activa.', 'The local engine of session memory. It is tuned with it turned on.')}</p>
+      </section>
+    {/if}
+  </div>
+
+  <div class="foot right">
+    <button type="button" class="btn danger" onclick={() => (confirmReset = true)}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button>
+  </div>
 {:else}
   <div class="groups">
     {#each grouped as [group, settings] (group)}
@@ -239,37 +360,7 @@
       <section class="glass card">
         <h2><Icon name={icon} />{app.t(es, en)}</h2>
         <div class="list">
-          {#each settings as s (s.key)}
-            {@const text = texts[s.key]}
-            {@const v = value(s)}
-            {@const modified = !same(v, s.default as Value)}
-            <div class="listrow setting" class:wide={s.kind === 'globs'}>
-              <div class="body">
-                <h3 title={tip(s)}>{text ? app.t(text[0], text[1]) : s.key}
-                  {#if modified}<span class="tag">{app.t('cambiado', 'changed')}</span>{/if}</h3>
-                <p>{text ? app.t(text[2], text[3]) : ''}</p>
-                <p class="key mono">{s.key}</p>
-              </div>
-              <div class="control" class:bad={outside(s)}>
-                {#if s.kind === 'globs'}
-                  <textarea rows="3" aria-label={s.key} placeholder="dist/&#10;*.min.js" value={(v as string[]).join('\n')}
-                    onchange={(e) => setGlobs(s, e.currentTarget.value)}></textarea>
-                {:else if s.unit === 'weight'}
-                  <input type="range" aria-label={s.key} min={s.min} max={s.max} step={step(s)} value={v as number}
-                    oninput={(e) => setNumber(s, e.currentTarget.value)} />
-                  <output>{(v as number).toFixed(2)}</output>
-                {:else}
-                  <input type="number" aria-label={s.key} min={shown(s, s.min)} max={shown(s, s.max)} step={step(s)} value={shown(s, v as number)}
-                    oninput={(e) => setNumber(s, e.currentTarget.value)} />
-                  <span class="unit">{app.t(...units[s.unit] ?? ['', ''])}</span>
-                {/if}
-                <button type="button" class="btn small" disabled={!modified} title={app.t('Volver al valor por defecto', 'Back to the default')}
-                  aria-label={app.t('Restablecer', 'Restore')} onclick={() => resetOne(s)}>
-                  <Icon name="refresh" />
-                </button>
-              </div>
-            </div>
-          {/each}
+          {#each settings as s (s.key)}{@render row(s)}{/each}
         </div>
       </section>
     {/each}
@@ -282,7 +373,7 @@
 
 {#if confirmReset}
   <Modal title={app.t('¿Restablecer todo?', 'Restore everything?')} onclose={() => (confirmReset = false)}>
-    <p>{app.t('Todas las opciones avanzadas vuelven a su valor por defecto. El resto de unicorn.toml no se toca.', 'Every advanced option goes back to its default. The rest of unicorn.toml is kept.')}</p>
+    <p>{app.t('Todas las opciones avanzadas vuelven a su valor por defecto. El resto de unicorn.toml no se toca, y tampoco el intervalo, el tope ni llama-server de la memoria de sesiones.', 'Every advanced option goes back to its default. The rest of unicorn.toml is kept, and so are the interval, the limit and llama-server of session memory.')}</p>
     {#snippet actions()}
       <button type="button" class="btn" onclick={() => (confirmReset = false)}>{app.t('Cancelar', 'Cancel')}</button>
       <button type="button" class="btn danger" onclick={() => reset([])}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button>
@@ -300,8 +391,9 @@
   .tabs button.active { background: #d9f5eb; border-color: #bce9db; color: #0b5144 }
   :global(.dark) .tabs button { background: #ffffff10 }
   :global(.dark) .tabs button.active { background: #1f4a40; color: #c7ede1 }
-  .tabs button:disabled { opacity: .45; cursor: not-allowed }
   .groups { display: grid; gap: 14px }
+  .lead { margin: -4px 0 8px; color: var(--muted) }
+  .off h2, .off .lead, .off .list { opacity: .55 }
   h2 { display: flex; align-items: center; gap: 9px }
   h2 :global(svg) { width: 18px; color: var(--deep) }
   h3 { cursor: help; display: flex; align-items: center; gap: 8px }

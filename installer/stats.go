@@ -38,6 +38,8 @@ type statsProject struct {
 	CacheMiss     uint64     `json:"cache_miss"`
 	IndexRuns     uint64     `json:"index_runs"`
 	IndexMS       uint64     `json:"index_ms"`
+	ReducedRuns   uint64     `json:"reduced_runs"`
+	ReducedTokens uint64     `json:"reduced_tokens"`
 }
 
 // Stats es lo que ve la ventana. Available en falso trae Reason ("missing" o "format").
@@ -64,6 +66,9 @@ type ProjectStats struct {
 	CacheHitPct   uint64     `json:"cacheHitPct"`
 	IndexRuns     uint64     `json:"indexRuns"`
 	IndexMS       uint64     `json:"indexMs"`
+	// ReducedRuns: salidas de comandos que la IA corrió por su cuenta y unicorn achicó.
+	ReducedRuns   uint64 `json:"reducedRuns"`
+	ReducedTokens uint64 `json:"reducedTokens"`
 
 	msTotal, cacheHit, cacheMiss uint64
 }
@@ -102,7 +107,7 @@ func projectStats(path string, p statsProject) ProjectStats {
 	return ProjectStats{
 		Path: path, Since: p.Since, Last: p.Last, Queries: p.Queries, Latency: p.MSHist, Files: p.Files,
 		TokensOut: p.TokensOut, TokensAvoided: p.TokensAvoided, Searches: p.Searches,
-		IndexRuns: p.IndexRuns, IndexMS: p.IndexMS,
+		IndexRuns: p.IndexRuns, IndexMS: p.IndexMS, ReducedRuns: p.ReducedRuns, ReducedTokens: p.ReducedTokens,
 		msTotal: p.MSTotal, cacheHit: p.CacheHit, cacheMiss: p.CacheMiss,
 	}.finish()
 }
@@ -123,6 +128,8 @@ func (s *ProjectStats) add(other ProjectStats) {
 	s.Searches += other.Searches
 	s.IndexRuns += other.IndexRuns
 	s.IndexMS += other.IndexMS
+	s.ReducedRuns += other.ReducedRuns
+	s.ReducedTokens += other.ReducedTokens
 	s.msTotal += other.msTotal
 	s.cacheHit += other.cacheHit
 	s.cacheMiss += other.cacheMiss

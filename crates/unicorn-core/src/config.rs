@@ -12,6 +12,8 @@
 //! related_tokens = 120    # anexo de definiciones que usa el código mostrado (0 = sin anexo)
 //! related_max = 3         # definiciones del anexo `-- related:` (0 = sin anexo)
 //! often_used_max = 3      # archivos de `-- often used with:` (0 = sin sugerencias)
+//! massive_trigger = 9     # salida masiva: desde 9 × su tope normal (4 a 12)
+//! massive_factor = 2.5    # techo de una salida masiva: 2,5 × su tope normal (2 a 4, de a 0,5)
 //!
 //! [search]
 //! max_files = 300         # archivos de la salida que se rankean
@@ -31,7 +33,7 @@
 //! idle_minutes = 2        # vida del daemon de embeddings (0 = sin daemon)
 //!
 //! [run]
-//! max_lines = 5000        # líneas de la salida de la herramienta que se leen
+//! max_lines = 15000       # líneas de la salida de la herramienta que se analizan
 //! timeout_secs = 20
 //!
 //! [strikes]
@@ -40,6 +42,7 @@
 //!
 //! [memory]
 //! relations_mb = 300    # tope de la memoria de archivos (entre 300 y 1024)
+//! recent_secs = 120     # memoria corta: lo ya entregado a un agente baja al final (30 a 900)
 //!
 //! [sessions]            # memoria de sesiones; solo en el archivo del usuario
 //! enabled = false
@@ -55,11 +58,11 @@
 //! candidates = 10
 //! timeout_secs = 5
 //! page_bytes = 1048576
-//! content_tokens = 600   # texto de la página o de los extractos de la búsqueda sin API
+//! content_tokens = 700   # texto de la página o de los extractos de la búsqueda sin API
 //! footer_tokens = 50     # pie: lo omitido y los enlaces relacionados
 //! top = 3                # búsqueda sin API: resultados con extracto
 //! suggestions = 5        # búsqueda sin API: resultados en una línea
-//! answer_tokens = 800    # respuesta de una API inteligente
+//! answer_tokens = 900    # respuesta de una API inteligente
 //! answer_top = 1         # con respuesta de API: resultados con extracto
 //! answer_suggestions = 4
 //! answer_content_tokens = 300
@@ -79,7 +82,7 @@ pub const FILE: &str = "unicorn.toml";
 const DEFAULT_LANGUAGE: &str = "en";
 
 /// Topes de la salida de 2 niveles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Output {
     /// Tokens del nivel 1 (los mejores con contenido).
     pub content_tokens: usize,
@@ -93,6 +96,10 @@ pub struct Output {
     pub related_max: usize,
     /// Archivos de `-- often used with:` como máximo; 0 apaga la sugerencia.
     pub often_used_max: usize,
+    /// Desde cuántas veces su tope normal una salida es masiva (ver [`massive_budget`]).
+    pub massive_trigger: usize,
+    /// Techo de una salida masiva, en veces su tope normal.
+    pub massive_factor: f32,
 }
 
 impl Default for Output {
@@ -104,14 +111,44 @@ impl Default for Output {
             related_tokens: 120,
             related_max: 3,
             often_used_max: 3,
+            massive_trigger: 9,
+            massive_factor: 2.5,
         }
+    }
+}
+
+/// Desde cuántas veces su tope una salida deja de entrar en él: por debajo, el tope normal.
+const MASSIVE_FROM: f32 = 2.0;
+
+impl Output {
+    /// El techo para una salida cruda de `raw` tokens cuyo tope normal es `base`. Una salida
+    /// enorme recortada al tope normal pierde demasiado; con este techo entra más de lo
+    /// relevante. Es un techo, no una meta: quien lo usa entrega solo lo que vale la pena.
+    ///
+    /// Hasta 2 × `base` vale `base`; desde `massive_trigger` × `base`, `massive_factor` × `base`;
+    /// en el medio crece en línea recta, para que una salida un poco más chica nunca reciba menos
+    /// que una un poco más grande.
+    pub fn massive_budget(&self, base: usize, raw: usize) -> usize {
+        let (base_f, raw_f) = (base as f32, raw as f32);
+        let from = base_f * MASSIVE_FROM;
+        let trigger = base_f * (self.massive_trigger as f32).max(MASSIVE_FROM);
+        let ceiling = base_f * self.massive_factor.max(1.0);
+        if raw_f <= from {
+            return base;
+        }
+        if raw_f >= trigger || trigger <= from {
+            return ceiling.round() as usize;
+        }
+        let share = (raw_f - from) / (trigger - from);
+        (base_f + (ceiling - base_f) * share).round() as usize
     }
 }
 
 /// Límites al ejecutar la herramienta real.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Run {
-    /// Líneas de la salida de la herramienta que se leen; el resto se corta.
+    /// Líneas de la salida de la herramienta que se analizan antes de ordenar; el resto se corta.
+    /// 15.000 y no 5000: en una búsqueda enorme cuesta ~1 a 1,5 s más y compiten más archivos.
     pub max_lines: usize,
     pub timeout: Duration,
 }
@@ -119,7 +156,7 @@ pub struct Run {
 impl Default for Run {
     fn default() -> Self {
         Self {
-            max_lines: 5000,
+            max_lines: 15_000,
             timeout: Duration::from_secs(20),
         }
     }
@@ -138,11 +175,14 @@ impl Default for Strikes {
     }
 }
 
-/// Memoria de archivos (`memory`): siempre activa; solo se elige su tope.
+/// Memoria de archivos (`memory`): siempre activa; se eligen su tope y la ventana de la memoria
+/// corta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Memory {
     /// Tope de `memory/relations.db` en MB.
     pub relations_mb: u64,
+    /// Segundos que se recuerda lo entregado a cada agente ([`crate::memory::recent`]).
+    pub recent_secs: u64,
 }
 
 /// Rango permitido de `relations_mb`: menos no deja margen para repos grandes y más no hace
@@ -151,7 +191,10 @@ pub const RELATIONS_MB: std::ops::RangeInclusive<u64> = 300..=1024;
 
 impl Default for Memory {
     fn default() -> Self {
-        Self { relations_mb: 300 }
+        Self {
+            relations_mb: 300,
+            recent_secs: 120,
+        }
     }
 }
 
@@ -217,11 +260,11 @@ impl Default for WebLimits {
             candidates: 10,
             timeout: Duration::from_secs(5),
             page_bytes: 1024 * 1024,
-            content_tokens: 600,
+            content_tokens: 700,
             footer_tokens: 50,
             top: 3,
             suggestions: 5,
-            answer_tokens: 800,
+            answer_tokens: 900,
             answer_top: 1,
             answer_suggestions: 4,
             answer_content_tokens: 300,
@@ -360,6 +403,8 @@ struct RawOutput {
     related_tokens: Option<usize>,
     related_max: Option<usize>,
     often_used_max: Option<usize>,
+    massive_trigger: Option<usize>,
+    massive_factor: Option<f32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -423,6 +468,7 @@ struct RawWeb {
 #[serde(deny_unknown_fields)]
 struct RawMemory {
     relations_mb: Option<u64>,
+    recent_secs: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -480,6 +526,8 @@ impl Layer {
                 related_tokens: self.output.related_tokens.or(base.output.related_tokens),
                 related_max: self.output.related_max.or(base.output.related_max),
                 often_used_max: self.output.often_used_max.or(base.output.often_used_max),
+                massive_trigger: self.output.massive_trigger.or(base.output.massive_trigger),
+                massive_factor: self.output.massive_factor.or(base.output.massive_factor),
             },
             search: RawSearch {
                 max_files: self.search.max_files.or(base.search.max_files),
@@ -507,6 +555,7 @@ impl Layer {
             },
             memory: RawMemory {
                 relations_mb: self.memory.relations_mb.or(base.memory.relations_mb),
+                recent_secs: self.memory.recent_secs.or(base.memory.recent_secs),
             },
             web: RawWeb {
                 language: self.web.language.or(base.web.language),
@@ -613,6 +662,11 @@ impl Config {
                 related_tokens: raw.output.related_tokens.unwrap_or(d.output.related_tokens),
                 related_max: raw.output.related_max.unwrap_or(d.output.related_max),
                 often_used_max: raw.output.often_used_max.unwrap_or(d.output.often_used_max),
+                massive_trigger: raw
+                    .output
+                    .massive_trigger
+                    .unwrap_or(d.output.massive_trigger),
+                massive_factor: raw.output.massive_factor.unwrap_or(d.output.massive_factor),
             },
             search: search(raw.search, d.search),
             recall: Recall {
@@ -630,6 +684,7 @@ impl Config {
             },
             memory: Memory {
                 relations_mb: raw.memory.relations_mb.unwrap_or(d.memory.relations_mb),
+                recent_secs: raw.memory.recent_secs.unwrap_or(d.memory.recent_secs),
             },
             sessions: sessions(raw.sessions.unwrap_or_default(), d.sessions),
             web: WebConfig {
@@ -684,12 +739,12 @@ impl Config {
         if self.output.content_tokens > self.output.total_tokens {
             bail!("output: content_tokens no puede superar a total_tokens");
         }
+        if (self.output.massive_factor * 2.0).fract() != 0.0 {
+            bail!("output.massive_factor va de a 0,5 (2, 2.5, 3…)");
+        }
         validate_exclude(&self.search.exclude)?;
         if !matches!(self.ui.language.as_str(), "es" | "en") {
             bail!("ui.language debe ser \"es\" o \"en\"");
-        }
-        if !RELATIONS_MB.contains(&self.memory.relations_mb) {
-            bail!("memory.relations_mb debe estar entre 300 y 1024");
         }
         let s = &self.sessions;
         if !SESSIONS_MB.contains(&s.budget_mb) {
@@ -747,23 +802,22 @@ impl Config {
             ("output.max_candidates", n(o.max_candidates)),
             ("output.content_tokens", n(o.content_tokens)),
             ("output.total_tokens", n(o.total_tokens)),
+            ("output.massive_trigger", n(o.massive_trigger)),
+            ("output.massive_factor", weight(o.massive_factor)),
             ("output.related_tokens", n(o.related_tokens)),
             ("output.related_max", n(o.related_max)),
-            ("output.often_used_max", n(o.often_used_max)),
             ("search.test_weight", weight(s.test_weight)),
             ("search.noise_weight", weight(s.noise_weight)),
             ("search.docs_weight", weight(s.docs_weight)),
             ("search.omit_unrelated_from", n(s.omit_unrelated_from)),
-            ("search.max_files", n(s.max_files)),
-            ("recall.topics", n(r.topics)),
-            ("recall.tokens", n(r.tokens)),
-            ("run.max_lines", n(self.run.max_lines)),
-            ("run.timeout_secs", self.run.timeout.as_secs_f64()),
             ("strikes.empty", f64::from(self.strikes.empty)),
             ("strikes.weak", f64::from(self.strikes.weak)),
             ("semantic.candidates", n(m.candidates)),
             ("semantic.timeout_secs", m.timeout.as_secs_f64()),
             ("semantic.idle_minutes", m.idle_minutes as f64),
+            ("search.max_files", n(s.max_files)),
+            ("run.max_lines", n(self.run.max_lines)),
+            ("run.timeout_secs", self.run.timeout.as_secs_f64()),
             ("web.top", n(w.top)),
             ("web.suggestions", n(w.suggestions)),
             ("web.content_tokens", n(w.content_tokens)),
@@ -775,6 +829,11 @@ impl Config {
             ("web.candidates", n(w.candidates)),
             ("web.timeout_secs", w.timeout.as_secs_f64()),
             ("web.page_bytes", n(w.page_bytes)),
+            ("output.often_used_max", n(o.often_used_max)),
+            ("memory.relations_mb", self.memory.relations_mb as f64),
+            ("memory.recent_secs", self.memory.recent_secs as f64),
+            ("recall.topics", n(r.topics)),
+            ("recall.tokens", n(r.tokens)),
         ]
     }
 }
@@ -788,7 +847,8 @@ fn weight(v: f32) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Bound {
     pub key: &'static str,
-    /// Pestaña (`search` o `web`) y grupo dentro de ella.
+    /// Pestaña (`search`, `web` o `memory`) y grupo dentro de ella. El Manager junta en un
+    /// grupo solo las claves seguidas: las de un mismo grupo van juntas.
     pub tab: &'static str,
     pub group: &'static str,
     pub unit: &'static str,
@@ -864,6 +924,22 @@ pub const BOUNDS: &[Bound] = &[
         6000.0,
     ),
     int(
+        "output.massive_trigger",
+        "search",
+        "output",
+        "times",
+        4.0,
+        12.0,
+    ),
+    float(
+        "output.massive_factor",
+        "search",
+        "output",
+        "times",
+        2.0,
+        4.0,
+    ),
+    int(
         "output.related_tokens",
         "search",
         "extras",
@@ -879,14 +955,6 @@ pub const BOUNDS: &[Bound] = &[
         0.0,
         6.0,
     ),
-    int(
-        "output.often_used_max",
-        "search",
-        "extras",
-        "files",
-        0.0,
-        6.0,
-    ),
     float("search.test_weight", "search", "noise", "weight", 0.1, 1.0),
     float("search.noise_weight", "search", "noise", "weight", 0.1, 1.0),
     float("search.docs_weight", "search", "noise", "weight", 0.1, 1.0),
@@ -898,11 +966,6 @@ pub const BOUNDS: &[Bound] = &[
         1.0,
         20.0,
     ),
-    int("search.max_files", "search", "noise", "files", 50.0, 2000.0),
-    int("recall.topics", "search", "recall", "results", 1.0, 10.0),
-    int("recall.tokens", "search", "recall", "tokens", 200.0, 3000.0),
-    int("run.max_lines", "search", "run", "lines", 500.0, 50000.0),
-    float("run.timeout_secs", "search", "run", "secs", 5.0, 120.0),
     int("strikes.empty", "search", "strikes", "searches", 1.0, 10.0),
     int("strikes.weak", "search", "strikes", "searches", 1.0, 10.0),
     int(
@@ -930,6 +993,9 @@ pub const BOUNDS: &[Bound] = &[
         0.0,
         10.0,
     ),
+    int("search.max_files", "search", "run", "files", 50.0, 2000.0),
+    int("run.max_lines", "search", "run", "lines", 500.0, 50000.0),
+    float("run.timeout_secs", "search", "run", "secs", 5.0, 120.0),
     int("web.top", "web", "web", "results", 1.0, 10.0),
     int("web.suggestions", "web", "web", "results", 0.0, 15.0),
     int("web.content_tokens", "web", "web", "tokens", 100.0, 3000.0),
@@ -969,6 +1035,25 @@ pub const BOUNDS: &[Bound] = &[
         65536.0,
         8_388_608.0,
     ),
+    int(
+        "output.often_used_max",
+        "memory",
+        "files",
+        "files",
+        0.0,
+        6.0,
+    ),
+    int(
+        "memory.relations_mb",
+        "memory",
+        "files",
+        "mb",
+        *RELATIONS_MB.start() as f64,
+        *RELATIONS_MB.end() as f64,
+    ),
+    int("memory.recent_secs", "memory", "files", "secs", 30.0, 900.0),
+    int("recall.topics", "memory", "recall", "results", 1.0, 10.0),
+    int("recall.tokens", "memory", "recall", "tokens", 200.0, 3000.0),
 ];
 
 /// Una entrada del catálogo que lee el Manager (`unicorn settings`): lo ajustable con su rango,
@@ -988,7 +1073,8 @@ pub struct Setting {
     pub value: serde_json::Value,
 }
 
-/// El catálogo con los valores de `cfg`, en el orden de [`BOUNDS`] y las exclusiones al final.
+/// El catálogo con los valores de `cfg`, en el orden de [`BOUNDS`], con las exclusiones justo
+/// después de la prioridad por tipo de archivo (`noise`): las dos deciden qué archivos entran.
 pub fn catalog(cfg: &Config) -> Vec<Setting> {
     let defaults = Config::default().numbers();
     let json = |b: &Bound, v: f64| {
@@ -1014,17 +1100,24 @@ pub fn catalog(cfg: &Config) -> Vec<Setting> {
             value: json(b, value),
         })
         .collect();
-    out.push(Setting {
-        key: "search.exclude",
-        tab: "search",
-        group: "exclude",
-        unit: "globs",
-        kind: "globs",
-        min: 0.0,
-        max: MAX_EXCLUDE as f64,
-        default: serde_json::json!([]),
-        value: serde_json::json!(cfg.search.exclude),
-    });
+    let after_noise = out
+        .iter()
+        .rposition(|s| s.group == "noise")
+        .map_or(out.len(), |i| i + 1);
+    out.insert(
+        after_noise,
+        Setting {
+            key: "search.exclude",
+            tab: "search",
+            group: "exclude",
+            unit: "globs",
+            kind: "globs",
+            min: 0.0,
+            max: MAX_EXCLUDE as f64,
+            default: serde_json::json!([]),
+            value: serde_json::json!(cfg.search.exclude),
+        },
+    );
     out
 }
 
@@ -1148,11 +1241,26 @@ mod tests {
         assert_eq!(cfg.output.content_tokens, 700);
         assert_eq!(cfg.output.total_tokens, 1000);
         assert_eq!(cfg.output.max_candidates, 10);
-        assert_eq!(cfg.run.max_lines, 5000);
+        assert_eq!(cfg.run.max_lines, 15_000);
+        assert_eq!(cfg.memory.recent_secs, 120);
+        let short = Config::parse(
+            Some(
+                "[memory]
+recent_secs = 60",
+            ),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(short.memory.recent_secs, 60);
         assert_eq!(cfg.run.timeout, Duration::from_secs(20));
         assert_eq!(cfg.strikes, Strikes { empty: 2, weak: 3 });
         assert_eq!(cfg.web.language, "es-AR");
         assert_eq!(cfg.web.limits, WebLimits::default());
+        assert_eq!(
+            (cfg.web.limits.answer_tokens, cfg.web.limits.content_tokens),
+            (900, 700)
+        );
         assert_eq!(Config::parse(None, None, None).unwrap().web.language, "en");
     }
 
@@ -1271,7 +1379,7 @@ mod tests {
             let b = bound(key).unwrap();
             assert!((b.min..=b.max).contains(&value), "{key} = {value}");
         }
-        assert_eq!(Config::default().numbers()[6], ("search.test_weight", 0.6));
+        assert_eq!(Config::default().numbers()[7], ("search.test_weight", 0.6));
     }
 
     #[test]
@@ -1322,6 +1430,25 @@ mod tests {
     }
 
     #[test]
+    fn massive_budget_ramps_from_the_base_to_the_ceiling() {
+        let o = Config::default().output;
+        assert_eq!((o.massive_trigger, o.massive_factor), (9, 2.5));
+        // hasta 2 × el tope, el tope; desde 9 ×, 2,5 ×; en el medio, en línea recta
+        assert_eq!(o.massive_budget(1000, 1500), 1000);
+        assert_eq!(o.massive_budget(1000, 2000), 1000);
+        assert_eq!(o.massive_budget(1000, 5500), 1750);
+        assert_eq!(o.massive_budget(1000, 9000), 2500);
+        assert_eq!(o.massive_budget(1000, 900_000), 2500);
+        assert!(o.massive_budget(1000, 8900) <= o.massive_budget(1000, 9000));
+        // relativo al tope de cada salida
+        assert_eq!(o.massive_budget(300, 2700), 750);
+        // de a 0,5
+        let cfg = Config::parse(Some("[output]\nmassive_factor = 3.5"), None, None).unwrap();
+        assert_eq!(cfg.output.massive_budget(700, 100_000), 2450);
+        assert!(Config::parse(Some("[output]\nmassive_factor = 2.7"), None, None).is_err());
+    }
+
+    #[test]
     fn search_recall_and_semantic_reach_the_config() {
         let user = "[output]\nrelated_max = 0\noften_used_max = 5\n\
                     [search]\ntest_weight = 1\nexclude = [\"dist/\", \"*.min.js\"]\n\
@@ -1368,7 +1495,37 @@ mod tests {
         assert_eq!(get("search.docs_weight").value, serde_json::json!(0.4));
         assert_eq!(get("search.docs_weight").default, serde_json::json!(0.75));
         assert_eq!(get("search.exclude").value, serde_json::json!(["dist/"]));
-        assert!(items.iter().all(|s| s.tab == "search" || s.tab == "web"));
+        assert!(
+            items
+                .iter()
+                .all(|s| matches!(s.tab, "search" | "web" | "memory"))
+        );
+        let relations = get("memory.relations_mb");
+        assert_eq!((relations.min, relations.max), (300.0, 1024.0));
+    }
+
+    #[test]
+    fn each_group_of_the_catalog_is_one_block() {
+        // el Manager junta solo las claves seguidas: un grupo partido se vería dos veces
+        let items = catalog(&Config::default());
+        let mut seen: Vec<(&str, &str)> = vec![];
+        for s in &items {
+            let group = (s.tab, s.group);
+            if seen.last() != Some(&group) {
+                assert!(
+                    !seen.contains(&group),
+                    "{}/{} aparece partido",
+                    s.tab,
+                    s.group
+                );
+                seen.push(group);
+            }
+        }
+        let index = |key: &str| items.iter().position(|s| s.key == key).unwrap();
+        assert_eq!(
+            index("search.exclude"),
+            index("search.omit_unrelated_from") + 1
+        );
     }
 
     #[test]

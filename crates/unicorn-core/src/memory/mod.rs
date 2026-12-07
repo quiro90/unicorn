@@ -11,6 +11,7 @@ mod events;
 pub mod explore;
 mod git;
 mod history;
+pub mod recent;
 pub mod sessions;
 pub mod store;
 mod suggest;

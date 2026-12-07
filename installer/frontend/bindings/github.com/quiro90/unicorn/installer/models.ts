@@ -10,6 +10,7 @@ export interface ApplyRequest {
     "clients": string[] | null;
     "claudeProfiles": string[] | null;
     "codexProfiles": string[] | null;
+    "minimaxProfiles": string[] | null;
     "providers": ProviderRequest[] | null;
 }
 
@@ -255,14 +256,21 @@ export interface ProjectStats {
     "cacheHitPct": number;
     "indexRuns": number;
     "indexMs": number;
+
+    /**
+     * ReducedRuns: salidas de comandos que la IA corrió por su cuenta y unicorn achicó.
+     */
+    "reducedRuns": number;
+    "reducedTokens": number;
 }
 
 /**
  * ProviderRequest es un proveedor marcado en la ventana. Key vacía conserva la clave guardada o
- * reutiliza la de la otra etapa de la misma cuenta. Model y URL vacíos son lo recomendado.
+ * reutiliza la fuente indicada en ReuseFrom, dentro de la misma cuenta. Model y URL vacíos son lo recomendado.
  */
 export interface ProviderRequest {
     "name": string;
+    "reuseFrom": string;
     "key": string;
     "model": string;
     "url": string;
@@ -437,15 +445,17 @@ export interface State {
 
     /**
      * Foreign: hay instalación y este ejecutable no es el Manager instalado; solo puede
-     * actualizarla. InstalledVersion es la del unicorn instalado y Upgrade, si este es más nuevo.
+     * ofrecer el reemplazo que permita la comparación con la versión instalada. Sin versión
+     * legible (CLI roto o ausente) VersionOrder es 0: reinstalar es la forma de repararlo.
      */
     "foreign": boolean;
     "installedVersion": string;
-    "upgrade": boolean;
+    "versionOrder": number;
     "language": string;
     "clients": ClientState[] | null;
     "claudeProfiles": ProfileState[] | null;
     "codexProfiles": ProfileState[] | null;
+    "minimaxProfiles": ProfileState[] | null;
     "providers": ProviderState[] | null;
 
     /**

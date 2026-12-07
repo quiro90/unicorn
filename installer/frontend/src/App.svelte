@@ -71,9 +71,9 @@
   <div class="app solo"><main class="main"><TitleBar label="…" /><div class="scroll"><div class="inner">
     {#if loadError}<div class="notice error">{loadError}</div>{/if}
   </div></div></main></div>
-{:else if app.state.foreign}
+{:else if app.state.foreign && !app.setup}
   <div class="app solo">
-    <main class="main"><TitleBar label={app.t('Actualizar', 'Update')} /><div class="scroll"><div class="inner"><Update /></div></div></main>
+    <main class="main"><TitleBar label={app.t('Instalación', 'Installation')} /><div class="scroll"><div class="inner"><Update /></div></div></main>
   </div>
 {:else if app.setup}
   <div class="app solo">

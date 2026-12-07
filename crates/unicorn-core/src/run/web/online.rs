@@ -252,7 +252,7 @@ fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
         doc.url = format!("{}#{anchor}", doc.url);
     }
     let limits = &config.web.limits;
-    let mut picked = summarize(&doc, q, limits.content_tokens);
+    let mut picked = summarize(&doc, q, page_budget(&doc, config));
     let text = std::mem::take(&mut picked.text);
     let status = if q.trim().is_empty() || picked.answered {
         Status::Ok
@@ -263,12 +263,21 @@ fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
     Ok(page(&doc, q, &text, &picked, &tally, limits.footer_tokens))
 }
 
+/// Tokens para el texto de una página: `web.content_tokens` o, si la página es enorme, más
+/// (`output.massive_factor`). Es un techo: la reducción entrega lo que responde.
+fn page_budget(doc: &Document, config: &Config) -> usize {
+    let raw = crate::tokens::tokens_for(doc.content.chars().count());
+    config
+        .output
+        .massive_budget(config.web.limits.content_tokens, raw)
+}
+
 /// Una página guardada en disco, resumida como `web URL "pregunta"` pero sin red ni strikes:
 /// para medir la extracción con páginas fijas (`unicorn admin page`).
 pub fn saved_page(url: &str, html: String, q: &str, config: &Config) -> String {
     let doc = crate::sources::html_document(url, html);
     let limits = &config.web.limits;
-    let mut picked = summarize(&doc, q, limits.content_tokens);
+    let mut picked = summarize(&doc, q, page_budget(&doc, config));
     let text = std::mem::take(&mut picked.text);
     let tally = strikes::Tally {
         status: Status::Ok,
@@ -603,7 +612,8 @@ fn answer_or_wsm(q: &str, cwd: &Path, config: &Config, apis: &Apis) -> Result<St
     let chain = answers::configured(&Client::new(store()), default_store().as_ref(), apis);
     let reads = limits.top.max(limits.answer_top) + SPARE_READS;
     let (answer, gathered) = std::thread::scope(|scope| {
-        let asked = scope.spawn(|| answers::first_answer(&chain, q, limits.answer_tokens));
+        let asked =
+            scope.spawn(|| answers::first_answer(&chain, q, limits.answer_tokens, &config.output));
         let gathered = gather(q, reads, config, apis);
         (asked.join().ok().flatten(), gathered)
     });
@@ -840,6 +850,56 @@ mod tests {
 <table><tr><td>model</td><td>speed</td></tr><tr><td>a</td><td>1</td></tr></table>
 <p>See also <a href="/docs/draft-model">draft model tuning</a> and <a href="https://other.dev/draft">elsewhere</a>.</p>
 </body></html>"#;
+
+    #[test]
+    fn a_huge_page_gets_a_higher_ceiling_and_a_small_one_the_usual() {
+        let config = Config::default();
+        let mut small = doc("https://example.dev/a");
+        assert_eq!(page_budget(&small, &config), 700);
+        small.content = "word ".repeat(4 * 700 * 9);
+        assert_eq!(page_budget(&small, &config), 1750);
+        // una página enorme sin pregunta: con el techo masivo entra más del texto
+        // pasajes distintos entre sí: los repetidos se descartan
+        let words = [
+            "scheduler",
+            "worker",
+            "reactor",
+            "timer",
+            "channel",
+            "mutex",
+            "semaphore",
+            "spawn",
+            "blocking",
+            "budget",
+            "waker",
+            "poll",
+            "socket",
+            "signal",
+            "process",
+            "metrics",
+        ];
+        let html: String = (0..1500)
+            .map(|i| {
+                let (a, b, c) = (words[i % 16], words[(i / 16) % 16], words[(i / 256) % 16]);
+                format!(
+                    "<h2>Section {i}</h2><p>In the tokio runtime the {a} talks to the {b} \
+                     through the {c}, and case {i} shows how {b} and {a} share the {c}.</p>"
+                )
+            })
+            .collect();
+        let html = format!("<html><body><h1>Tokio</h1>{html}</body></html>");
+        let page = crate::sources::html_document("https://example.dev/tokio", html);
+        assert_eq!(page_budget(&page, &config), 1750);
+        let size = |tokens: usize| -> usize {
+            summarize(&page, "", tokens)
+                .text
+                .iter()
+                .map(|t| t.chars().count())
+                .sum()
+        };
+        let (usual, roomy) = (size(700), size(1750));
+        assert!(roomy > usual * 3 / 2, "{usual} {roomy}");
+    }
 
     fn doc(url: &str) -> Document {
         let e = convert(SAVED.to_owned(), true);

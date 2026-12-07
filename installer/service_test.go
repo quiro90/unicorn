@@ -62,7 +62,7 @@ func TestApplyKeepsKeysInTheStoreOnly(t *testing.T) {
 	err := service.Apply(ApplyRequest{
 		Language: "es", Clients: []string{claudeCodeName},
 		ClaudeProfiles: []string{filepath.Join(service.env.userHome, ".claude")},
-		Providers:      []ProviderRequest{{Name: "brave-answers", Key: secret}, {Name: "brave"}},
+		Providers:      []ProviderRequest{{Name: "brave-answers", Key: secret}, {Name: "brave", ReuseFrom: "brave-answers"}},
 	})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, recorded.joined())
@@ -210,7 +210,7 @@ func TestClosingWaitsForOperationsAndAsksForUnsavedChanges(t *testing.T) {
 func TestResolveProvidersOrderAndReuse(t *testing.T) {
 	stored := map[string]string{"UNICORN_KEY_PERPLEXITY": "p-1"}
 	read := func(id string) string { return stored[id] }
-	got, err := resolveProviders([]ProviderRequest{{Name: "perplexity-search"}, {Name: "gemini", Key: " g "}, {Name: "perplexity"}}, read, spanish)
+	got, err := resolveProviders([]ProviderRequest{{Name: "perplexity-search", ReuseFrom: "perplexity"}, {Name: "gemini", Key: " g "}, {Name: "perplexity"}}, read, spanish)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +221,11 @@ func TestResolveProvidersOrderAndReuse(t *testing.T) {
 	// gemini con su clave; perplexity conserva la guardada; la búsqueda la copia
 	if want := "gemini=g,perplexity=,perplexity-search=p-1"; strings.Join(names, ",") != want {
 		t.Errorf("elecciones: %v", names)
+	}
+	for _, source := range []string{"", "gemini", "perplexity-search"} {
+		if _, err := resolveProviders([]ProviderRequest{{Name: "perplexity-search", Key: "  ", ReuseFrom: source}}, read, spanish); err == nil {
+			t.Errorf("se aceptó reutilizar desde %q", source)
+		}
 	}
 	if _, err := resolveProviders([]ProviderRequest{{Name: "nada"}}, read, spanish); err == nil {
 		t.Error("un proveedor desconocido es un error")
@@ -348,11 +353,6 @@ func TestErrorsFollowTheLanguage(t *testing.T) {
 			t.Errorf("%s: %v", tc.lang, err)
 		}
 	}
-	for lang, want := range map[language]string{english: "must be between", spanish: "debe estar entre"} {
-		if err := writeMemoryBudget(t.TempDir(), 1, lang); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v", lang, err)
-		}
-	}
 }
 
 func TestForeignManagerOnlyUpdatesAndCopiesBothBinaries(t *testing.T) {
@@ -374,7 +374,7 @@ func TestForeignManagerOnlyUpdatesAndCopiesBothBinaries(t *testing.T) {
 	if !state.Foreign || state.InstalledVersion != "0.0.0-test" {
 		t.Fatalf("otro ejecutable con instalación solo puede actualizar: %+v", state)
 	}
-	if err := service.Update(); err != nil {
+	if _, err := service.Update(); err != nil {
 		t.Fatal(err)
 	}
 	installed := filepath.Join(binDir(service.env.home), managerName())
@@ -384,12 +384,145 @@ func TestForeignManagerOnlyUpdatesAndCopiesBothBinaries(t *testing.T) {
 	if got := readText(t, unicornBin(service.env.home)); got != "binario falso" {
 		t.Errorf("no se copió el binario: %q", got)
 	}
+	if launched != "" {
+		t.Fatal("reemplazar no debe lanzar el proceso por su cuenta")
+	}
+	if opened, err := service.OpenInstalled(); !opened || err != nil {
+		t.Fatalf("abrir: %v, %v", opened, err)
+	}
 	if !samePath(launched, installed, true) {
 		t.Errorf("se abrió %q y no el Manager instalado", launched)
 	}
 	service.env.self = installed
 	if service.State().Foreign {
 		t.Error("desde la copia instalada se usa normalmente")
+	}
+}
+
+func TestReplacementRefusesChangedVersionBeforeWriting(t *testing.T) {
+	s, _, _ := testService(t)
+	if err := s.Apply(ApplyRequest{Language: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	s.env.self = filepath.Join(t.TempDir(), managerName())
+	previous := version
+	version = "1.2.0"
+	t.Cleanup(func() { version = previous })
+	installed := "1.2.0"
+	s.env.version = func(string) string { return installed }
+	if s.State().VersionOrder != 0 {
+		t.Fatal("la versión igual se puede reinstalar")
+	}
+	installed = "1.1.0"
+	if s.State().VersionOrder <= 0 {
+		t.Fatal("el archivo más nuevo permite actualizar")
+	}
+	installed = "1.3.0"
+	if s.State().VersionOrder >= 0 {
+		t.Fatal("el archivo anterior debe bloquearse")
+	}
+	if err := storeKey("UNICORN_KEY_GEMINI", "saved"); err != nil {
+		t.Fatal(err)
+	}
+	cli := unicornBin(s.env.home)
+	if err := writeFile(cli, []byte("installed version")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := unicornConfigPath(s.env.home)
+	before := readText(t, cfg)
+	s.env.stopEngine = func(string) { t.Fatal("se detuvo el motor durante un intento bloqueado") }
+	if _, err := s.Update(); err == nil {
+		t.Fatal("el servicio permitió retroceder")
+	}
+	if readText(t, cli) != "installed version" || readText(t, cfg) != before || readKey("UNICORN_KEY_GEMINI") != "saved" {
+		t.Fatal("el rechazo cambió la instalación")
+	}
+
+	// Un CLI que no responde la versión se repara reinstalando.
+	installed = ""
+	s.env.stopEngine = func(string) {}
+	if err := writeFile(s.env.self, []byte("new manager")); err != nil {
+		t.Fatal(err)
+	}
+	if s.State().VersionOrder != 0 {
+		t.Fatal("sin versión legible se ofrece reinstalar")
+	}
+	if _, err := s.Update(); err != nil {
+		t.Fatalf("reinstalar sobre un CLI ilegible: %v", err)
+	}
+	if readText(t, cli) == "installed version" || readKey("UNICORN_KEY_GEMINI") != "saved" {
+		t.Fatal("la reinstalación debe reemplazar el CLI y conservar la clave")
+	}
+}
+
+func TestReplacementValidatesWithIncomingCLIAndKeepsKeys(t *testing.T) {
+	s, events, _ := testService(t)
+	if err := s.Apply(ApplyRequest{Language: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storeKey("UNICORN_KEY_GEMINI", "keep"); err != nil {
+		t.Fatal(err)
+	}
+	s.env.self = filepath.Join(t.TempDir(), managerName())
+	if err := writeFile(s.env.self, []byte("new manager")); err != nil {
+		t.Fatal(err)
+	}
+	api := apisPath(s.env.home)
+	cfg := unicornConfigPath(s.env.home)
+	if err := writeFile(cfg, []byte("[ui]\nlanguage='en'\n[web]\nanswer_tokens=799\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(api, []byte("[gemini]\nmodel='custom'\n")); err != nil {
+		t.Fatal(err)
+	}
+	accessErr := false
+	s.env.memory.run = func(_ string, args ...string) ([]byte, error) {
+		if len(args) == 1 && args[0] == "apis" {
+			return []byte(`{"apis":[]}`), nil
+		}
+		if len(args) != 4 || args[1] != "--check" || args[3] != "--compatible" {
+			t.Fatalf("argumentos: %v", args)
+		}
+		if readText(t, filepath.Join(binDir(s.env.home), managerName())) != "new manager" {
+			t.Fatal("se validó antes de reemplazar los ejecutables")
+		}
+		if args[2] == api && accessErr {
+			return nil, os.ErrPermission
+		}
+		return []byte(fmt.Sprint(!strings.Contains(readText(t, args[2]), "obsolete"))), nil
+	}
+	for _, tc := range []struct {
+		content string
+		reset   bool
+	}{
+		{"[gemini]\nmodel='custom'\n", false},
+		{"[gemini]\nobsolete=42\n", true},
+		{"", false},
+	} {
+		if err := writeFile(api, []byte(tc.content)); err != nil {
+			t.Fatal(err)
+		}
+		files, err := s.Update()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.reset {
+			if len(files) != 1 || files[0] != "apis.toml" || readText(t, api) != "" || !strings.Contains(events.joined(), "apis.toml") {
+				t.Fatal("el restablecimiento no coincide con el aviso", files)
+			}
+		} else if len(files) != 0 || readText(t, api) != tc.content {
+			t.Fatal("cambió un archivo vigente", files)
+		}
+		if readKey("UNICORN_KEY_GEMINI") != "keep" || !strings.Contains(readText(t, cfg), "799") {
+			t.Fatal("el reemplazo alteró datos ajenos")
+		}
+	}
+	accessErr = true
+	if err := writeFile(api, []byte("preserve")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(); err == nil || readText(t, api) != "preserve" {
+		t.Fatal("el fallo de acceso debe conservar el archivo")
 	}
 }
 

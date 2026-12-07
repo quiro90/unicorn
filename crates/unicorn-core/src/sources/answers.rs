@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use super::apis::{Apis, PERPLEXITY_EFFORTS};
 use super::keys::Auth;
 use super::{Client, KeyStore, Policy, SourceClient};
-use crate::tokens::chars_for;
+use crate::config::Output;
+use crate::tokens::{chars_for, tokens_for};
 
 /// Tiempo máximo de una respuesta: buscan y redactan, tardan más que una búsqueda.
 const TIMEOUT: Duration = Duration::from_secs(25);
@@ -355,20 +356,29 @@ impl AnswerClient {
         self.provider.name
     }
 
-    /// Pregunta y devuelve el texto recortado a `max_tokens`; vacío es un error.
-    pub fn ask(&self, question: &str, max_tokens: usize) -> Result<Answer> {
+    /// Pregunta por `max_tokens` y devuelve el texto recortado a ese tope o, si la API respondió
+    /// mucho más (una salida masiva), al techo de `output`; vacío es un error.
+    pub fn ask(&self, question: &str, max_tokens: usize, output: &Output) -> Result<Answer> {
         let (path, body) = (self.provider.request)(question, &self.model, max_tokens);
         let page = self
             .client
             .post_json(&format!("{}{path}", self.base), &body.to_string())?;
         let mut answer = (self.provider.parse)(&page.text())?;
-        answer.text = tidy(&answer.text, max_tokens);
+        answer.text = cut(&answer.text, max_tokens, output);
         if answer.text.is_empty() {
             bail!("respuesta vacía");
         }
         answer.provider = self.provider.name.to_owned();
         Ok(answer)
     }
+}
+
+/// La respuesta dentro de `max_tokens`; si la API respondió muchas veces más (no respetó el
+/// pedido), dentro del techo masivo de `output`: ya es un resumen y cortarla al tope normal
+/// pierde demasiado.
+fn cut(text: &str, max_tokens: usize, output: &Output) -> String {
+    let raw = tokens_for(text.chars().count());
+    tidy(text, output.massive_budget(max_tokens, raw))
 }
 
 /// Sin líneas vacías repetidas ni espacios al final, y dentro de `max_tokens` (cortado en el
@@ -420,8 +430,15 @@ pub fn configured(client: &Client, keys: &dyn KeyStore, apis: &Apis) -> Vec<Answ
 
 /// La primera respuesta útil de la cadena, de a una API por vez; `None` si no hay ninguna
 /// configurada o todas fallaron.
-pub fn first_answer(chain: &[AnswerClient], question: &str, max_tokens: usize) -> Option<Answer> {
-    chain.iter().find_map(|c| c.ask(question, max_tokens).ok())
+pub fn first_answer(
+    chain: &[AnswerClient],
+    question: &str,
+    max_tokens: usize,
+    output: &Output,
+) -> Option<Answer> {
+    chain
+        .iter()
+        .find_map(|c| c.ask(question, max_tokens, output).ok())
 }
 
 #[cfg(test)]
@@ -501,6 +518,24 @@ mod tests {
         assert_eq!(model("grok"), "grok-4.7");
         // el Manager ofrece como mucho una alternativa, distinta del recomendado
         assert!(PROVIDERS.iter().all(|p| p.alternative != Some(p.model)));
+    }
+
+    #[test]
+    fn a_massive_answer_is_cut_at_a_higher_ceiling() {
+        let output = Output::default();
+        let sentence = "The runtime polls each task once. ";
+        // por debajo de 2× el tope: el tope normal
+        let medium = cut(&sentence.repeat(120), 900, &output);
+        assert!(
+            medium.chars().count() <= chars_for(900) + 1,
+            "{}",
+            medium.len()
+        );
+        // ~20× el tope: hasta 2,5 ×, cortado en una oración
+        let huge = cut(&sentence.repeat(2200), 900, &output);
+        let n = huge.chars().count();
+        assert!(n > chars_for(2000) && n <= chars_for(2250) + 1, "{n}");
+        assert!(huge.ends_with(".…"), "{huge}");
     }
 
     #[test]

@@ -124,5 +124,10 @@ sevenz-rust2 = { version = "0.27", default-features = false, features = ["compre
 
 [target.'cfg(windows)'.dependencies]
 # Que el daemon no herede la salida de quien lo lanza (`engine::spawn_daemon`); en la memoria de
-# sesiones, la RAM máxima de `llama-server`, la RAM libre y la batería antes de levantarlo.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+# sesiones, la RAM máxima de `llama-server`, la RAM libre y la batería antes de levantarlo; el
+# árbol de procesos para reconocer al agente (`agent`).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# El padre y la hora de inicio de un proceso (`agent`).
+libc = "0.2"

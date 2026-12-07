@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Flags de llama-server de la memoria de sesiones (pestaña de Avanzado). Los calibrados son los de
+  // Flags de llama-server de la memoria de sesiones (Avanzado › Memoria). Los calibrados son los de
   // por defecto: se pueden cambiar, volver a ellos o calibrar de nuevo. Tienen su propio Guardar
   // porque viven en `[sessions] args`, fuera del catálogo de `unicorn settings`.
   import { app, errorText } from '../lib/app.svelte'

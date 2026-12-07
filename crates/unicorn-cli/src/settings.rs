@@ -12,12 +12,19 @@ pub struct SettingsArgs {
     /// Valida un `unicorn.toml` de usuario antes de guardarlo (sale con error si no sirve).
     #[arg(long, value_name = "FILE")]
     check: Option<PathBuf>,
+    /// Para reinstalar: responde true/false al validar el contenido. Un error de lectura sigue siendo un error.
+    #[arg(long, requires = "check")]
+    compatible: bool,
 }
 
 pub fn run(a: SettingsArgs) -> Result<String> {
     if let Some(file) = a.check {
         let text = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
-        check(&text)?;
+        let valid = check(&text);
+        if a.compatible {
+            return Ok(valid.is_ok().to_string());
+        }
+        valid?;
         return Ok(String::new());
     }
     let cfg = Config::load_user()?;

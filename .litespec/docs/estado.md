@@ -15,7 +15,7 @@ Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario
 | `bin/unicorn-manager[.exe]` | el Manager instalado, el único que se usa (otro ejecutable solo lo actualiza) | Manager (`copySelf`) | accesos directos |
 | `bin/unicorn-manager.png` | ícono del `.desktop` (solo Linux) | Manager | escritorio |
 | `models/<modelo>/` + `manifest.json` | los dos Blink, con revisión, tamaños y sha256 | Manager (`models.go`) | `neural.rs` |
-| `unicorn.toml` | configuración de usuario (`[output]`, `[run]`, `[strikes]`, `[web]`, `[memory]`, `[sessions]`, `[ui]`) | la persona; el Manager `[ui] language`, `[memory] relations_mb` y `[sessions]` | `config.rs`, Manager |
+| `unicorn.toml` | configuración de usuario (`[output]`, `[run]`, `[strikes]`, `[web]`, `[memory]`, `[sessions]`, `[ui]`) | la persona; el Manager `[ui] language`, `[memory]` y `[sessions]` | `config.rs`, Manager |
 | `apis.toml` | modelo y URL elegidos para cada API inteligente y motor de pago (sin claves) | Manager (`apis.go`), la persona | `sources/apis.rs`, Manager (`unicorn apis`) |
 | `stats.json` | estadísticas por proyecto (`v: 1`), sin texto | CLI (`stats::record`) | `unicorn stats`, Manager (solo lectura) |
 | `installations.json` | registro del Manager: skill, hooks, claves (solo el id) y acceso directo | Manager | Manager |
@@ -26,7 +26,8 @@ Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario
 | `memory/sessions.db`, `sessions-events.jsonl`, `sessions.lock` | memoria de sesiones ([memoria.md](memoria.md#memoria-de-sesiones)) | `unicorn memory sessions`, `recall` (eventos) | `recall`, hook, `unicorn memory` |
 | `memory/sessions-setup.json`, `memory/calibrate/` | intervalo y última calibración; registros de cada prueba de `llama-server` | Manager, `sessions-calibrate` | Manager, la persona |
 | `llama/<vulkan\|cpu\|metal>/`, `models/gemma-4-e4b/` | `llama-server` y el modelo de la memoria de sesiones | Manager | `unicorn memory sessions` |
-| `tmp/memory-shown.json` | sugerencias de los últimos 10 minutos | CLI | CLI |
+| `tmp/recent.json` | memoria corta: rutas mostradas o sugeridas a cada agente por proyecto durante `[memory] recent_secs` (sin texto) | CLI, hook | CLI, hook |
+| `after/<n>.txt` | salida completa de un comando que el hook `post-tool` achicó, si el agente no la guardó en su propio archivo ([hook.md](hook.md)); se borran a las 24 h, al escribir una nueva. Puede tener lo mismo que el historial del agente | hook | la IA con `unicorn cat` |
 | `tmp/memory-eval/` | bases de prueba de `admin memory-eval` | CLI | CLI |
 | `tmp/sessions-eval/<label>/` | `report.md`, `notes.md`, `grading.csv`, `blocks.jsonl`, `sessions.db` y `llama-server.log` de `admin sessions-eval` | CLI | la persona |
 | `run/engine.sock` | canal del daemon (Unix; en Windows es un named pipe) | `unicorn engine` | CLI |
@@ -42,7 +43,8 @@ Sin `~/.unicorn`, lo de `tmp/` va a la temporal del sistema (`<tmp>/unicorn`).
 ## En cada cliente
 
 - Skill: `<carpeta de skills>/unicorn/SKILL.md` (una vez por carpeta, aunque la compartan varios clientes).
-- Hooks: un grupo de unicorn por evento dentro del JSON del cliente, con respaldo `<archivo>.bak-unicorn` antes de cada cambio. Rutas por cliente en [instalador.md](instalador.md).
+- Hooks: un grupo de unicorn por evento dentro del JSON del cliente, con respaldo `<archivo>.bak-unicorn` antes de cada cambio; Copilot CLI, en cambio, tiene su propio `hooks/unicorn.json`. Rutas por cliente en [instalador.md](instalador.md).
+- Historiales: solo lectura, nunca se escriben. La memoria de archivos lee Claude Code y Codex; la de sesiones, además, Qoder, Qwen Code, Copilot CLI, MiniMax Code (también su `runtime-state.sqlite`), Gemini CLI, Cursor, Antigravity y la base `opencode.db` de OpenCode (SQLite en modo solo lectura). Rutas en [memoria.md](memoria.md#agentes-historydiscover-sessionsagentsrs-sessionsopencoders).
 
 ## Fuera de archivos
 

@@ -211,10 +211,10 @@ pub fn lines(
     tally: &Tally,
     try_names: &[String],
     related: impl FnOnce(&[Unit]) -> Vec<String>,
-) -> String {
+) -> (String, Vec<String>) {
     let matches = hits.iter().filter(|h| !h.context).count();
     if matches == 0 {
-        return no_results(out, tally);
+        return (no_results(out, tally), vec![]);
     }
     let files: BTreeSet<&str> = hits.iter().map(|h| h.path.as_str()).collect();
     let mut page = Page::new(limits);
@@ -296,8 +296,9 @@ pub fn lines(
             plural(files.len(), "file", "files")
         ));
     }
+    let shown_files: Vec<String> = shown_files.into_iter().map(str::to_owned).collect();
     common_foot(&mut page, out, max_lines, tally, try_names);
-    page.finish()
+    (page.finish(), shown_files)
 }
 
 /// Etapa alta: los bloques de mayor puntaje que entran en `room`. Devuelve el texto, los
@@ -403,9 +404,9 @@ pub fn paths(
     limits: &Limits,
     max_lines: usize,
     tally: &Tally,
-) -> String {
+) -> (String, usize) {
     if items.is_empty() && omitted.is_none() {
-        return no_results(out, tally);
+        return (no_results(out, tally), 0);
     }
     let mut page = Page::new(limits);
     page.set_body(format!("{head}\n"));
@@ -429,7 +430,44 @@ pub fn paths(
         ));
     }
     common_foot(&mut page, out, max_lines, tally, &[]);
-    page.finish()
+    (page.finish(), listed)
+}
+
+/// `40 s ago` / `2 min ago`.
+pub(super) fn ago(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs} s ago")
+    } else {
+        format!("{} min ago", secs / 60)
+    }
+}
+
+/// La línea de la memoria corta ([`crate::memory::recent`]): qué se le había dado ya a este
+/// agente y hace cuánto. Con `nothing_new`, avisa que no hay otros resultados.
+pub fn already_shown(paths: &[&str], age_secs: u64, nothing_new: bool) -> String {
+    // pocos nombres: la línea orienta, la lista completa ya la tuvo el agente
+    const NAMES: usize = 3;
+    let ago = ago(age_secs);
+    if nothing_new {
+        return format!(
+            "-- no other results than those shown {ago}; change the pattern, the folder or --words
+"
+        );
+    }
+    let mut names = paths
+        .iter()
+        .take(NAMES)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() > NAMES {
+        names.push_str(&format!(" (+{})", paths.len() - NAMES));
+    }
+    format!(
+        "-- {} already shown {ago}, now last: {names}
+",
+        plural(paths.len(), "file", "files")
+    )
 }
 
 /// `cat`/`head`/`tail`/`sed -n`/`Get-Content` sin `--words`: el contenido tal cual, con tope.

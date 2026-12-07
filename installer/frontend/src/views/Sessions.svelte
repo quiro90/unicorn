@@ -15,7 +15,6 @@
 
   const PAGE = 25
   const INTERVALS = [5, 15, 30, 60]
-  const BUDGETS = [300, 500, 750, 1024, 1536, 2048, 3072]
 
   let status = $state<SessionsStatus | null>(null)
   let plan = $state<SessionsPlan | null>(null)
@@ -226,15 +225,10 @@
   <div class="grid two" style="margin-top:14px">
     <div class="glass card">
       <h2>{app.t('Procesar', 'Process')}</h2>
-      <p>{app.t('Corre sola en segundo plano. Se salta con batería baja o poca memoria libre.', 'It runs on its own in the background. It skips on low battery or little free memory.')}</p>
+      <p>{app.t('Corre sola en segundo plano: primero lo de hoy y ayer, después lo más viejo. Puede tardar según tu CPU y la cantidad de conversaciones. Se salta con batería baja o poca memoria libre.', "It runs on its own in the background: today's and yesterday's first, then the oldest. It may take a while depending on your CPU and how many conversations there are. It skips on low battery or little free memory.")}</p>
       {#if running}<div class="progress-track"><div class="progress-fill busy"></div></div>{/if}
-      <div class="listrow">
-        <span class="tile-icon"><Icon name="clock" /></span>
-        <div class="body"><label for="interval"><h3>{app.t('Intervalo', 'Interval')}</h3></label></div>
-        <select id="interval" class="inline" value={status?.interval} onchange={(e) => call(() => ManagerService.SessionsSetInterval(Number(e.currentTarget.value)))}>
-          {#each INTERVALS as m}<option value={m}>{m} min</option>{/each}
-        </select>
-      </div>
+      <p class="small">{app.t('Cada', 'Every')} {status?.interval} min ·
+        <button type="button" class="link" onclick={() => app.requestPage('advanced', 'memory')}>{app.t('Ajustar en Avanzado', 'Adjust in Advanced')}</button></p>
       <div class="foot">
         {#if running}
           <button type="button" class="btn" onclick={() => call(() => ManagerService.SessionsCancel())}><Icon name="close" />{app.t('Cancelar', 'Cancel')}</button>
@@ -248,13 +242,8 @@
       <h2>{app.t('Espacio', 'Space')}</h2>
       <div class="split" role="img" aria-label={app.t('Espacio usado', 'Space used')}><i class="a" style="width:{usedPct}%"></i><i class="b" style="width:{100 - usedPct}%"></i></div>
       <p>{app.t('Al pasar el 90 % del tope se olvidan primero las líneas reemplazadas y después los temas menos usados, hasta bajar al 75 %. Lo decidido o pendiente se conserva más.', 'Past 90% of the limit, replaced lines go first and then the least used topics, until it is back at 75%. What was decided or left pending is kept longer.')}</p>
-      <div class="listrow">
-        <span class="tile-icon"><Icon name="database" /></span>
-        <div class="body"><label for="sbudget"><h3>{app.t('Tope', 'Limit')}</h3></label><p>{app.t('Entre 300 y 3072 MB.', 'Between 300 and 3072 MB.')}</p></div>
-        <select id="sbudget" class="inline" value={status?.budget_mb} onchange={(e) => call(() => ManagerService.SessionsSetBudget(Number(e.currentTarget.value)))}>
-          {#each BUDGETS as mb}<option value={mb}>{mb} MB</option>{/each}
-        </select>
-      </div>
+      <p class="small">{app.t('Tope', 'Limit')}: {fmt.num(status?.budget_mb ?? 0)} MB ·
+        <button type="button" class="link" onclick={() => app.requestPage('advanced', 'memory')}>{app.t('Ajustar en Avanzado', 'Adjust in Advanced')}</button></p>
       <div class="foot">
         <button type="button" class="btn danger" disabled={running} onclick={() => ask(
           app.t('¿Vaciar la memoria de sesiones?', 'Empty session memory?'),
@@ -295,7 +284,9 @@
 
 {#if project}
   <Modal title={app.t('Temas', 'Topics')} subtitle={project} size="large" onclose={closeProject}>
-    <input class="search popup-search" type="search" placeholder={app.t('Buscar por título o tag', 'Search by title or tag')} aria-label={app.t('Buscar por título o tag', 'Search by title or tag')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
+    {#snippet tools()}
+      <input class="search" type="search" placeholder={app.t('Buscar por título o tag', 'Search by title or tag')} aria-label={app.t('Buscar por título o tag', 'Search by title or tag')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
+    {/snippet}
     {#if listing}
       {#if !listing.topics?.length}<p>{app.t('Ningún tema coincide.', 'No topic matches.')}</p>{/if}
       <div class="list">
@@ -367,7 +358,6 @@
   .warn { color: #a15c00 }
   .range { margin-right: auto; color: var(--muted) }
   .subhead.first { margin-top: 0 }
-  .popup-search { margin-bottom: 10px }
   .note { border-top: 1px solid var(--line); padding: 10px 0 }
   .note-head { display: flex; align-items: center; justify-content: space-between; gap: 8px }
   .note-head small { color: var(--muted) }

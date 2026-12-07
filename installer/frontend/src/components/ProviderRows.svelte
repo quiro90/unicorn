@@ -14,6 +14,7 @@
 
   let editing = $state<ProviderState | null>(null)
   let key = $state('')
+  let reuseKey = $state(false)
   let error = $state('')
   let option = $state<Option>('recommended')
   let customModel = $state('')
@@ -46,6 +47,7 @@
     const selected = app.draft.providers.has(p.name)
     if (selected && app.draft.keys.has(p.name)) return { text: app.t('Clave nueva', 'New key'), neutral: false }
     if (selected && p.configured) return { text: app.t('Configurada', 'Configured'), neutral: false }
+    if (selected && !sibling(p)) return { text: app.t('Falta la clave', 'Key needed'), neutral: false, warn: true }
     if (selected) return { text: app.t(`Reutiliza ${sibling(p)?.label ?? ''}`, `Reuses ${sibling(p)?.label ?? ''}`), neutral: false }
     if (p.configured) return { text: app.t('Se quitará al aplicar', 'Removed on apply'), neutral: true }
     return { text: app.t('Opcional', 'Optional'), neutral: true }
@@ -55,10 +57,16 @@
     editing = p
     key = ''
     error = ''
+    reuseKey = app.draft.reuse.has(p.name)
     const c = app.draft.choices.get(p.name) ?? { model: '', url: '' }
     option = optionOf(p, c)
     customModel = option === 'custom' ? c.model : ''
     customUrl = option === 'custom' ? c.url : ''
+  }
+
+  function closeEditor() {
+    key = ''
+    editing = null
   }
 
   // chosen es la elección de la ventana; null si Personalizado quedó vacío.
@@ -78,14 +86,23 @@
       return
     }
     const value = key.trim()
-    if (value) app.draft.keys.set(p.name, value)
-    else if (!p.configured && !sibling(p)) {
-      error = app.t('Escribí la clave: sin ella el proveedor no funciona.', 'Type the key: the provider does not work without it.')
+    const previous = app.draft.choices.get(p.name)
+    const changed = choice.model !== (previous?.model ?? '') || choice.url !== (previous?.url ?? '')
+    const source = reuseKey ? sibling(p) : undefined
+    const hasKey = p.configured || app.draft.keys.has(p.name)
+    if (!value && !source && !(hasKey && changed)) {
+      error = app.t('Ingresá una clave o cancelá.', 'Enter a key or cancel.')
       return
+    }
+    if (value) {
+      app.draft.keys.set(p.name, value)
+      app.draft.reuse.delete(p.name)
+    } else if (source) {
+      app.draft.reuse.set(p.name, source.name)
     }
     app.draft.providers.add(p.name)
     app.draft.choices.set(p.name, choice)
-    editing = null
+    closeEditor()
   }
 
   // resetApis vuelve a lo recomendado en apis.toml (sin nombres, el archivo entero) en el acto.
@@ -108,7 +125,8 @@
     if (!editing) return
     app.draft.providers.delete(editing.name)
     app.draft.keys.delete(editing.name)
-    editing = null
+    app.draft.reuse.delete(editing.name)
+    closeEditor()
   }
 </script>
 
@@ -160,15 +178,21 @@
 {#if editing}
   {@const p = editing}
   {@const reuse = sibling(p)}
-  <Modal title={p.label} onclose={() => (editing = null)}>
+  <Modal title={p.label} onclose={closeEditor}>
     <p>{app.lang === 'en' ? p.helpEn : p.helpEs}</p>
     <form onsubmit={(e) => { e.preventDefault(); save() }}>
       <div class="field">
         <label for="key">{app.t('Clave de API', 'API key')}</label>
         <input id="key" type="password" autocomplete="off" spellcheck="false" bind:value={key}
-          placeholder={p.configured ? app.t('Vacío conserva la guardada', 'Empty keeps the saved one') : reuse ? app.t(`Vacío reutiliza la de ${reuse.label}`, `Empty reuses the ${reuse.label} one`) : ''} />
+          aria-describedby={error ? 'provider-error' : undefined}
+          placeholder={p.configured || app.draft.keys.has(p.name) ? app.t('Vacío conserva la clave al editar preferencias', 'Leave empty to keep the key when editing preferences') : ''} />
+        {#if reuse && !p.configured && !app.draft.keys.has(p.name) && !key.trim()}
+          <label class="check"><input type="checkbox" bind:checked={reuseKey} />{app.t(`Reutilizar la clave de ${reuse.label}`, `Reuse the key from ${reuse.label}`)}</label>
+        {/if}
+        {#if error}<div id="provider-error" class="notice error" role="alert">{error}</div>{/if}
       </div>
-      <small>{app.t('Se guarda solo en el almacén seguro del sistema; nunca se vuelve a mostrar.', 'Saved only in the system secure store; never shown again.')}</small>
+      <small>{app.setup ? app.t('La clave se guarda en el almacén seguro al pulsar Instalar.', 'The key is saved to the secure store when you select Install.')
+        : app.t('La clave se guarda en el almacén seguro al pulsar Aplicar cambios.', 'The key is saved to the secure store when you select Apply changes.')}</small>
       {#if selectable}
         <div class="field" style="margin-top:12px">
           <label for="choice">{connection(p) ? app.t('Conexión', 'Connection') : app.t('Modelo', 'Model')}</label>
@@ -193,7 +217,6 @@
         {/if}
         {#if p.problem}<div class="notice error" style="margin:12px 0 0">{app.t('Esta configuración no se reconoce y la API está apagada:', 'This setting is not recognized and the API is off:')} {p.problem}</div>{/if}
       {/if}
-      {#if error}<div class="notice error" style="margin:12px 0 0">{error}</div>{/if}
       <div class="foot">
         <div class="top-actions">
           {#if app.draft.providers.has(p.name)}
@@ -204,7 +227,7 @@
           {/if}
         </div>
         <div class="top-actions">
-          <button type="button" class="btn" onclick={() => (editing = null)}>{app.t('Cancelar', 'Cancel')}</button>
+          <button type="button" class="btn" onclick={closeEditor}>{app.t('Cancelar', 'Cancel')}</button>
           <button type="submit" class="btn primary"><Icon name="check" />{app.t('Guardar', 'Save')}</button>
         </div>
       </div>

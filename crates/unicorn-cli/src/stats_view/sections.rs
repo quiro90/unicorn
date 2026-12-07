@@ -7,7 +7,7 @@ use super::text::{Lang, date};
 type Metrics = fn(&Project, Lang) -> Vec<Line>;
 
 /// Las secciones, en orden: título en español, en inglés y sus métricas.
-const SECTIONS: [(&str, &str, Metrics); 7] = [
+const SECTIONS: [(&str, &str, Metrics); 8] = [
     ("Consultas", "Queries", queries),
     ("Tiempo", "Time", time),
     ("Por consulta", "Per query", per_query),
@@ -17,6 +17,7 @@ const SECTIONS: [(&str, &str, Metrics); 7] = [
         "Tokens avoided (estimate)",
         tokens_avoided,
     ),
+    ("Salidas achicadas", "Reduced outputs", reduced),
     ("Caché", "Cache", cache),
     ("Índice", "Index", index),
 ];
@@ -124,6 +125,19 @@ fn tokens_avoided(p: &Project, lang: Lang) -> Vec<Line> {
             "top file of each search not read in full",
         )),
     ]
+}
+
+/// Salidas de comandos que la IA corrió por su cuenta y el hook post-ejecución achicó.
+fn reduced(p: &Project, lang: Lang) -> Vec<Line> {
+    vec![metric(match p.reduced_runs {
+        0 => lang.t("ninguna todavía", "none yet").to_owned(),
+        n => format!(
+            "{} · ~{} {}",
+            lang.compact(n),
+            lang.compact(p.reduced_tokens),
+            lang.t("tokens ahorrados", "tokens saved")
+        ),
+    })]
 }
 
 fn cache(p: &Project, lang: Lang) -> Vec<Line> {

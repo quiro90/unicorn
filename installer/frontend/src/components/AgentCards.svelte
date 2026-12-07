@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Tarjetas de los agentes: interruptor por agente, filtro y perfiles de Claude Code y Codex.
+  // Tarjetas de los agentes: interruptor por agente, filtro y perfiles disponibles.
   // Las flechas mueven el foco entre los interruptores.
   import { app, monogram } from '../lib/app.svelte'
   import type { ClientState, ProfileState } from '../../bindings/github.com/quiro90/unicorn/installer'
@@ -24,6 +24,7 @@
   function profilesOf(name: string): { list: ProfileState[]; chosen: Set<string> } | null {
     if (name === 'Claude Code') return { list: app.state?.claudeProfiles ?? [], chosen: app.draft.claude }
     if (name === 'Codex') return { list: app.state?.codexProfiles ?? [], chosen: app.draft.codex }
+    if (name === 'MiniMax Code') return { list: app.state?.minimaxProfiles ?? [], chosen: app.draft.minimax }
     return null
   }
 

@@ -26,7 +26,7 @@
 
 <Heading eyebrow={app.t('Actividad local', 'Local activity')} title={app.t('Estadísticas', 'Statistics')}
   text={app.t('Lo que Unicorn anota en tu equipo, sin telemetría: solo números por proyecto.', 'What Unicorn records on your machine, no telemetry: only numbers per project.')}>
-  {#snippet action()}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Actualizar', 'Refresh')}</button>{/snippet}
+  {#snippet action()}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar datos', 'Reload data')}</button>{/snippet}
 </Heading>
 
 {#if stats && !stats.available}
@@ -67,6 +67,7 @@
         <div class="listrow"><div class="body"><h3>{app.t('Entregados', 'Delivered')}</h3></div><b>{fmt.num(total.tokensOut)}</b></div>
         <div class="listrow"><div class="body"><h3>{app.t('Archivos', 'Files')}</h3></div><b>{fmt.num(total.files)}</b></div>
         <div class="listrow"><div class="body"><h3>{app.t('Indexaciones', 'Index runs')}</h3></div><b>{fmt.num(total.indexRuns)}</b></div>
+        <div class="listrow"><div class="body"><h3>{app.t('Salidas achicadas', 'Reduced outputs')}</h3><p>{app.t('Comandos que la IA corrió por su cuenta', 'Commands the AI ran on its own')}</p></div><b>{fmt.num(total.reducedRuns)} · {fmt.num(total.reducedTokens)} tokens</b></div>
       </div>
     </div>
   </div>

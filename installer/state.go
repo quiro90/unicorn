@@ -14,14 +14,16 @@ type State struct {
 	Installed      bool   `json:"installed"`
 	ManagerVersion string `json:"managerVersion"`
 	// Foreign: hay instalación y este ejecutable no es el Manager instalado; solo puede
-	// actualizarla. InstalledVersion es la del unicorn instalado y Upgrade, si este es más nuevo.
+	// ofrecer el reemplazo que permita la comparación con la versión instalada. Sin versión
+	// legible (CLI roto o ausente) VersionOrder es 0: reinstalar es la forma de repararlo.
 	Foreign          bool            `json:"foreign"`
 	InstalledVersion string          `json:"installedVersion"`
-	Upgrade          bool            `json:"upgrade"`
+	VersionOrder     int             `json:"versionOrder"`
 	Language         string          `json:"language"`
 	Clients          []ClientState   `json:"clients"`
 	ClaudeProfiles   []ProfileState  `json:"claudeProfiles"`
 	CodexProfiles    []ProfileState  `json:"codexProfiles"`
+	MiniMaxProfiles  []ProfileState  `json:"minimaxProfiles"`
 	Providers        []ProviderState `json:"providers"`
 	// ApisError es por qué no se pudo leer apis.toml (vacío si se leyó o no existe).
 	ApisError   string   `json:"apisError"`
@@ -85,7 +87,9 @@ func currentState(env environment) State {
 	if installed && isForeign(env) {
 		out.Foreign = true
 		out.InstalledVersion = versionNumber(env.version(unicornBin(env.home)))
-		out.Upgrade = compareVersions(version, out.InstalledVersion) > 0
+		if out.InstalledVersion != "" {
+			out.VersionOrder = compareVersions(version, out.InstalledVersion)
+		}
 	}
 	for _, client := range clients {
 		out.Clients = append(out.Clients, ClientState{
@@ -96,6 +100,7 @@ func currentState(env environment) State {
 	registered, _ := readRegistry(env.home)
 	out.ClaudeProfiles = profileStates(env.claudeProfiles(), registered, installed)
 	out.CodexProfiles = profileStates(env.codexProfiles(), registered, installed)
+	out.MiniMaxProfiles = profileStates(env.minimaxProfiles(), registered, installed)
 	apis, _ := readApis(env)
 	out.ApisError = apis.FileError
 	for _, p := range providers {
@@ -122,14 +127,25 @@ func currentState(env environment) State {
 	return out
 }
 
-// clientDetected dice si la carpeta del cliente (la primera de su carpeta de skills) está en el
-// home del usuario.
+// La detección usa la raíz efectiva cuando el cliente puede moverla.
 func clientDetected(env environment, client Client) bool {
 	if client.UserSkills == "" {
 		return false
 	}
+	if client.profile == minimaxProfile {
+		for _, dir := range env.minimaxProfiles() {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				return true
+			}
+		}
+		return false
+	}
 	folder, _, _ := strings.Cut(client.UserSkills, "/")
-	info, err := os.Stat(filepath.Join(env.userHome, folder))
+	root := filepath.Join(env.userHome, folder)
+	if client.ConfigDir != "" {
+		root = filepath.Dir(env.userPath(client, client.UserSkills))
+	}
+	info, err := os.Stat(root)
 	return err == nil && info.IsDir()
 }
 

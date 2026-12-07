@@ -10,9 +10,10 @@
   import { onMount } from 'svelte'
   import { app } from '../lib/app.svelte'
   import Icon from './Icon.svelte'
-  let { title, subtitle = '', size = 'normal', closable = true, onclose, children, actions }: {
+  // `tools` va en la cabecera, entre el título y la cruz: un buscador queda fijo mientras la lista scrollea
+  let { title, subtitle = '', size = 'normal', closable = true, onclose, children, actions, tools }: {
     title: string; subtitle?: string; size?: 'normal' | 'wide' | 'large'; closable?: boolean
-    onclose: () => void; children: Snippet; actions?: Snippet
+    onclose: () => void; children: Snippet; actions?: Snippet; tools?: Snippet
   } = $props()
   let box: HTMLDivElement
   // los diálogos se pueden encimar (un tema sobre la lista de temas): cada título con su id
@@ -23,7 +24,7 @@
     const previous = document.activeElement as HTMLElement | null
     // como antes de la cruz: primero un campo, si no el primer control del contenido o del pie
     const content = [...box.querySelectorAll<HTMLElement>(focusable)].filter((el) => !el.closest('.modal-head'))
-    const first = box.querySelector<HTMLElement>('.modal-body input, .modal-body select') ?? content[0] ?? box.querySelector<HTMLElement>(focusable)
+    const first = box.querySelector<HTMLElement>('.modal-tools input, .modal-body input, .modal-body select') ?? content[0] ?? box.querySelector<HTMLElement>(focusable)
     first?.focus()
     return () => previous?.focus()
   })
@@ -57,8 +58,9 @@
     <div class="modal-head">
       <div class="modal-title">
         <h2 id={titleId}>{title}</h2>
-        {#if subtitle}<p class="mono">{subtitle}</p>{/if}
+        {#if subtitle}<p class="mono" title={subtitle}>{subtitle}</p>{/if}
       </div>
+      {#if tools}<div class="modal-tools">{@render tools()}</div>{/if}
       {#if closable}<button type="button" class="windowbtn" onclick={onclose} aria-label={app.t('Cerrar', 'Close')} title={app.t('Cerrar', 'Close')}><Icon name="close" /></button>{/if}
     </div>
     <div class="modal-body">{@render children()}</div>

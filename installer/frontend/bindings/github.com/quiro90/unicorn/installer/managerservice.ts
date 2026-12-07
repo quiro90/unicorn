@@ -120,8 +120,12 @@ export function MemoryStatus(): $CancellablePromise<$models.MemoryStatus> {
 }
 
 /**
- * Reapply vuelve a instalar con lo que ya está configurado (binario, skill, hooks, modelos).
+ * OpenInstalled devuelve si lanzó otro proceso. Desde la propia copia basta abrir Resumen.
  */
+export function OpenInstalled(): $CancellablePromise<boolean> {
+    return $Call.ByID(452222016);
+}
+
 export function Reapply(): $CancellablePromise<void> {
     return $Call.ByID(3251962401);
 }
@@ -271,13 +275,6 @@ export function SetLanguage(lang: string): $CancellablePromise<void> {
 }
 
 /**
- * SetMemoryBudget guarda el tope de la memoria en unicorn.toml ([memory] relations_mb).
- */
-export function SetMemoryBudget(mb: number): $CancellablePromise<void> {
-    return $Call.ByID(3628632672, mb);
-}
-
-/**
  * SetUnsaved lo llama la ventana cada vez que cambia si hay algo sin aplicar o sin guardar.
  */
 export function SetUnsaved(on: boolean): $CancellablePromise<void> {
@@ -301,10 +298,9 @@ export function Uninstall(): $CancellablePromise<void> {
 }
 
 /**
- * Update la llama un Manager que no es el instalado: pisa el binario y la copia del Manager con
- * los suyos (Reapply, con lo ya elegido) y abre el Manager instalado; la ventana se cierra sola.
+ * Update usa el binario de este archivo. La apertura se puede reintentar por separado.
  */
-export function Update(): $CancellablePromise<void> {
+export function Update(): $CancellablePromise<string[] | null> {
     return $Call.ByID(2288183259);
 }
 

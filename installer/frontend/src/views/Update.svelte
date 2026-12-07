@@ -11,37 +11,62 @@
   const s = $derived(app.state)
   const op = $derived(app.op)
 
+  let installed = $state(false)
+  let resetFiles = $state<string[]>([])
+  const order = $derived(s?.versionOrder ?? 0)
+  const blocked = $derived(order < 0)
+  const unknown = $derived(!s?.installedVersion)
+
   async function update() {
-    const title = s?.upgrade ? app.t('Actualizando Unicorn', 'Updating Unicorn') : app.t('Reinstalando Unicorn', 'Reinstalling Unicorn')
-    if (await app.run(title, () => ManagerService.Update(), 'home')) app.closeNow()
+    if (installed || blocked || op?.running) return
+    const title = order > 0 ? app.t('Actualizando Unicorn', 'Updating Unicorn') : app.t('Reinstalando Unicorn', 'Reinstalling Unicorn')
+    const ok = await app.run(title, async () => { resetFiles = await ManagerService.Update() ?? [] }, 'home')
+    if (ok) {
+      installed = true
+      if (!resetFiles.length) await app.openInstalled()
+    } else {
+      // La versión instalada pudo cambiar después de abrir la ventana.
+      await app.load(true).catch(() => {})
+    }
   }
 </script>
 
 <section class="glass intro update">
   <div class="hero-art"><Logo /></div>
-  <h1>{s?.upgrade ? app.t('Hay una versión nueva para instalar', 'There is a new version to install') : app.t('Unicorn ya está instalado', 'Unicorn is already installed')}</h1>
-  <p>{app.t('Este Manager no es el instalado. El que se usa es el de', 'This Manager is not the installed one. The one in use is')} <span class="mono">{s?.bin}</span>.</p>
+  <h1>{installed ? app.t('Unicorn está instalado', 'Unicorn is installed')
+    : blocked ? app.t('Ya tenés una versión más reciente instalada', 'A newer version is already installed')
+    : op?.error ? app.t('La instalación se interrumpió', 'Installation interrupted')
+    : order > 0 ? app.t('Actualizar Unicorn', 'Update Unicorn') : app.t('Reinstalar Unicorn', 'Reinstall Unicorn')}</h1>
   <div class="versions">
     <div><small>{app.t('Instalada', 'Installed')}</small><b class="mono">{s?.installedVersion || '—'}</b></div>
     <Icon name="arrow" />
     <div><small>{app.t('Este Manager', 'This Manager')}</small><b class="mono">{s?.managerVersion}</b></div>
   </div>
-  {#if !s?.upgrade}
-    <div class="notice"><Icon name="info" /><span>{app.t('Es la misma versión o una anterior: reinstalar la reemplaza por esta.', 'It is the same version or an older one: reinstalling replaces it with this one.')}</span></div>
+  {#if installed}
+    {#if resetFiles.length}<p>{app.t('Se restableció la configuración predeterminada de', 'Restored default settings for')} {resetFiles.join(', ')}.</p>{/if}
+    {#if op && resetFiles.length}<OperationLog />{/if}
+    {#if app.openError}<div class="notice error" role="alert">{app.openError}</div>{/if}
+    <button type="button" class="btn primary" disabled={app.opening} onclick={() => app.openInstalled()}>
+      {app.openError ? app.t('Volver a abrir el administrador', 'Retry opening the manager') : app.t('Abrir administrador', 'Open manager')}
+    </button>
+  {:else}
+    {#if unknown}
+      <div class="notice"><Icon name="info" /><span>{app.t('No se pudo comprobar la versión instalada. Reinstalar la reemplaza por esta.', 'Could not check the installed version. Reinstalling replaces it with this one.')}</span></div>
+    {/if}
+    {#if !blocked}
+      <p>{app.t('Se usarán los archivos de este Manager. Si el Manager instalado está abierto, cerralo antes de continuar.', 'This Manager contains the files to install. Close the installed Manager before continuing.')}</p>
+    {/if}
+    {#if op?.place === 'home'}<OperationLog />{/if}
+    {#if !blocked}
+      <button type="button" class="btn primary" disabled={op?.running} onclick={update}>
+        <Icon name={order > 0 ? 'download' : 'refresh'} />{op?.running ? app.t('Trabajando…', 'Working…') : op?.error ? app.t('Reintentar la instalación', 'Retry installation') : order > 0 ? app.t('Actualizar', 'Update') : app.t('Reinstalar', 'Reinstall')}
+      </button>
+    {/if}
   {/if}
-  <p class="small">{app.t('Se reemplazan unicorn y el Manager instalados, se vuelve a aplicar lo que ya elegiste (agentes, hooks, servicios) y se abre el Manager instalado. Si está abierto, cerralo antes.', 'The installed unicorn and Manager are replaced, what you already chose (agents, hooks, services) is applied again and the installed Manager opens. If it is open, close it first.')}</p>
-  {#if op?.place === 'home'}
-    <div class="log"><OperationLog /></div>
-  {/if}
-  <button type="button" class="btn primary" disabled={op?.running} onclick={update}>
-    <Icon name={s?.upgrade ? 'download' : 'refresh'} />{op?.running ? app.t('Trabajando…', 'Working…') : s?.upgrade ? app.t('Actualizar', 'Update') : app.t('Reinstalar', 'Reinstall')}
-  </button>
 </section>
 
 <style>
   .versions { display: flex; align-items: center; gap: 18px; margin: 6px 0 16px }
   .versions div { display: grid; gap: 2px }
   .versions small { color: var(--muted) }
-  .small { font-size: 12px; color: var(--muted) }
-  .log { max-height: 240px; overflow: auto; margin: 0 0 14px; text-align: left }
 </style>

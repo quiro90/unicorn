@@ -72,6 +72,18 @@ var providers = []provider{
 		url:    "https://api-dashboard.search.brave.com/app/keys",
 	},
 	{
+		name: "tavily", keyID: "UNICORN_KEY_TAVILY", label: "Tavily", stage: stageSearch,
+		helpES: "Creá una cuenta y copiá la clave del panel. Trae 1.000 búsquedas gratis por mes, sin tarjeta.",
+		helpEN: "Create an account and copy the key from the dashboard. It includes 1,000 free searches a month, no card needed.",
+		url:    "https://app.tavily.com/home",
+	},
+	{
+		name: "exa", keyID: "UNICORN_KEY_EXA", label: "Exa", stage: stageSearch,
+		helpES: "Creá una cuenta y generá la clave en el panel. Trae crédito gratis cada mes, sin tarjeta.",
+		helpEN: "Create an account and generate the key in the dashboard. It includes free credit every month, no card needed.",
+		url:    "https://dashboard.exa.ai/api-keys",
+	},
+	{
 		name: "perplexity-search", keyID: "UNICORN_KEY_PERPLEXITY_SEARCH", label: "Perplexity Search", stage: stageSearch, account: "perplexity",
 		helpES: "La misma clave de Perplexity sirve para la búsqueda.",
 		helpEN: "The same Perplexity key works for search.",
@@ -112,12 +124,13 @@ type choice struct {
 }
 
 // ProviderRequest es un proveedor marcado en la ventana. Key vacía conserva la clave guardada o
-// reutiliza la de la otra etapa de la misma cuenta. Model y URL vacíos son lo recomendado.
+// reutiliza la fuente indicada en ReuseFrom, dentro de la misma cuenta. Model y URL vacíos son lo recomendado.
 type ProviderRequest struct {
-	Name  string `json:"name"`
-	Key   string `json:"key"`
-	Model string `json:"model"`
-	URL   string `json:"url"`
+	Name      string `json:"name"`
+	ReuseFrom string `json:"reuseFrom"`
+	Key       string `json:"key"`
+	Model     string `json:"model"`
+	URL       string `json:"url"`
 }
 
 // resolveProviders convierte lo marcado en la ventana en las elecciones del plan, en el orden
@@ -133,20 +146,16 @@ func resolveProviders(requested []ProviderRequest, stored func(id string) string
 		keys[r.Name] = strings.TrimSpace(r.Key)
 		picked[r.Name] = r
 	}
-	// accountKey es una clave de la misma cuenta, nueva o guardada, para reutilizarla.
-	accountKey := func(p provider) string {
-		for _, q := range providers {
-			if q.name == p.name || q.account == "" || q.account != p.account {
-				continue
-			}
-			if key, ok := keys[q.name]; ok && key != "" {
-				return key
-			}
-			if key := stored(q.keyID); key != "" {
-				return key
-			}
+	// Solo se copia la credencial de la cuenta que la persona eligió expresamente.
+	accountKey := func(p provider, source string) string {
+		q, ok := providerNamed(source)
+		if !ok || q.name == p.name || q.account == "" || q.account != p.account {
+			return ""
 		}
-		return ""
+		if key := keys[q.name]; key != "" {
+			return key
+		}
+		return stored(q.keyID)
 	}
 	var out []choice
 	for _, p := range providers {
@@ -159,8 +168,11 @@ func resolveProviders(requested []ProviderRequest, stored func(id string) string
 		case key != "":
 			c.key = sensitive(key)
 		case stored(p.keyID) != "":
-		case accountKey(p) != "":
-			c.key = sensitive(accountKey(p))
+		case picked[p.name].ReuseFrom != "":
+			c.key = sensitive(accountKey(p, picked[p.name].ReuseFrom))
+			if c.key == "" {
+				return nil, fmt.Errorf(lang.text("la clave elegida para %s no está disponible", "the key selected for %s is unavailable"), p.label)
+			}
 		default:
 			return nil, fmt.Errorf(lang.text("%s necesita su clave", "%s needs its key"), p.label)
 		}

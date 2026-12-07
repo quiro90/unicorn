@@ -10,12 +10,16 @@
 //! y llenaba la memoria de notas duplicadas en otro idioma), `isSidechain` en subagentes; `assistant` con partes `text`, `thinking` y
 //! `tool_use`. Codex: `response_item` `message` con `role` y partes `input_text`/`output_text`;
 //! el contexto del entorno y las instrucciones llegan como mensajes `user` con etiquetas.
-use std::path::PathBuf;
+//!
+//! Los demás agentes (Qoder usa el formato de Claude Code) se leen en `agents.rs` y OpenCode,
+//! que guarda en SQLite, en `opencode.rs`.
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value;
 
 use super::super::history::{Agent, Source, read_lines};
+use super::agents;
 
 /// Quién habla.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -62,16 +66,24 @@ const UNICORN_LINES: [&str; 4] = [
 /// Lee `source` desde `offset` (solo líneas completas) y devuelve sus mensajes con texto y el
 /// offset nuevo. Las respuestas seguidas de la IA en un mismo turno se unen en un mensaje.
 pub fn read(source: &Source, offset: u64) -> std::io::Result<(Vec<Message>, u64)> {
+    if source.agent == Agent::OpenCode {
+        return super::opencode::read(source, offset);
+    }
     let chunk = read_lines(source, offset)?;
-    let mut cwd = chunk.cwd.unwrap_or_default();
+    // los agentes que no anotan la carpeta en cada línea la guardan aparte
+    let mut cwd = chunk
+        .cwd
+        .or_else(|| agents::start_cwd(source))
+        .unwrap_or_default();
     let mut out: Vec<Message> = Vec::new();
     for (line_offset, raw) in &chunk.lines {
         let Ok(v) = serde_json::from_str::<Value>(raw) else {
             continue;
         };
         let parsed = match source.agent {
-            Agent::Claude => claude_line(&v),
+            Agent::Claude | Agent::Qoder => claude_line(&v),
             Agent::Codex => codex_line(&v),
+            other => agents::line(other, &v),
         };
         if let Some(dir) = parsed.cwd {
             cwd = dir;
@@ -79,30 +91,73 @@ pub fn read(source: &Source, offset: u64) -> std::io::Result<(Vec<Message>, u64)
         let Some((role, text)) = parsed.message else {
             continue;
         };
-        let text = clean(&text);
-        if text.is_empty() {
-            continue;
-        }
-        let at = v
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        match out.last_mut() {
-            Some(last) if role == Role::Assistant && last.role == Role::Assistant => {
-                last.text.push_str("\n\n");
-                last.text.push_str(&text);
-            }
-            _ => out.push(Message {
-                role,
-                text,
-                at,
-                cwd: cwd.clone(),
-                offset: *line_offset,
-            }),
-        }
+        let at = parsed.at.unwrap_or_else(|| agents::timestamp(&v));
+        push(&mut out, role, &text, at, &cwd, *line_offset);
     }
     Ok((out, chunk.end))
+}
+
+/// Lo último que escribió el usuario en un historial con el formato de Claude Code. Lee solo el
+/// final: un historial pesa megas y el hook post-ejecución corre después de cada comando.
+pub(crate) fn last_user_text(path: &Path) -> Option<String> {
+    const TAIL: u64 = 256 * 1024;
+    let len = std::fs::metadata(path).ok()?.len();
+    let source = Source {
+        agent: Agent::Claude,
+        path: path.to_path_buf(),
+    };
+    // desde la mitad de una línea: esa primera línea no es JSON y se saltea
+    let (messages, _) = read(&source, len.saturating_sub(TAIL)).ok()?;
+    messages
+        .into_iter()
+        .rev()
+        .find(|m| m.role == Role::User)
+        .map(|m| m.text)
+}
+
+/// Suma un mensaje limpio; las respuestas seguidas de la IA se unen en uno.
+pub(super) fn push(
+    out: &mut Vec<Message>,
+    role: Role,
+    text: &str,
+    at: String,
+    cwd: &Path,
+    offset: u64,
+) {
+    let text = clean(text);
+    if text.is_empty() {
+        return;
+    }
+    match out.last_mut() {
+        Some(last) if role == Role::Assistant && last.role == Role::Assistant => {
+            last.text.push_str("\n\n");
+            last.text.push_str(&text);
+        }
+        _ => out.push(Message {
+            role,
+            text,
+            at,
+            cwd: cwd.to_path_buf(),
+            offset,
+        }),
+    }
+}
+
+/// Tamaño y fecha de un historial, para saber si cambió; `None` si ya no está.
+pub fn stamp(source: &Source) -> Option<(u64, u64)> {
+    if source.agent == Agent::OpenCode {
+        return super::opencode::stamp(source);
+    }
+    let meta = std::fs::metadata(&source.path).ok()?;
+    Some((meta.len(), super::super::explore::modified(&source.path)))
+}
+
+/// Huella del comienzo del historial: si cambia, se reemplazó y se relee entero.
+pub fn head_hash(source: &Source) -> u64 {
+    if source.agent == Agent::OpenCode {
+        return super::opencode::head_hash(source);
+    }
+    super::super::history::head_hash(&source.path)
 }
 
 impl Message {
@@ -129,9 +184,11 @@ pub(super) fn strip_tagged(text: &str, tag: &str) -> String {
 
 /// Lo que aporta una línea del historial.
 #[derive(Default)]
-struct Parsed {
-    cwd: Option<PathBuf>,
-    message: Option<(Role, String)>,
+pub(super) struct Parsed {
+    pub cwd: Option<PathBuf>,
+    pub message: Option<(Role, String)>,
+    /// Fecha ISO si el formato no la guarda en `timestamp` como texto.
+    pub at: Option<String>,
 }
 
 fn claude_line(v: &Value) -> Parsed {
@@ -184,7 +241,7 @@ fn codex_line(v: &Value) -> Parsed {
 }
 
 /// Texto de un contenido: la cadena entera, o sus partes del tipo `kind` unidas.
-fn texts(content: &Value, kind: &str) -> String {
+pub(super) fn texts(content: &Value, kind: &str) -> String {
     if let Some(s) = content.as_str() {
         return s.to_owned();
     }
@@ -311,5 +368,28 @@ mod tests {
         let (messages, end) = read(&source, 0).unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(end, full.len() as u64 + 1);
+    }
+
+    #[test]
+    fn last_user_text_reads_only_the_tail() {
+        let tmp = TempPath::new("sess-transcript-last-user");
+        std::fs::create_dir_all(&*tmp).unwrap();
+        let path = tmp.join("s.jsonl");
+        let user = |text: &str| json!({"type":"user","message":{"content":text}}).to_string();
+        let ai = json!({"type":"assistant","message":{"content":[{"type":"text","text":"listo"}]}});
+        // relleno de más de 256 KB antes: el comienzo no se lee
+        let filler = user(&"x".repeat(300 * 1024));
+        let lines = [
+            user("viejo"),
+            filler,
+            user("dónde está opencode"),
+            ai.to_string(),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            last_user_text(&path).as_deref(),
+            Some("dónde está opencode")
+        );
+        assert!(last_user_text(&tmp.join("no.jsonl")).is_none());
     }
 }

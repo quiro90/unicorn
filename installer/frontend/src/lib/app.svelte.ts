@@ -24,7 +24,9 @@ export interface Draft {
   clients: SvelteSet<string>
   claude: SvelteSet<string>
   codex: SvelteSet<string>
+  minimax: SvelteSet<string>
   providers: SvelteSet<string>
+  reuse: SvelteMap<string, string>
   keys: SvelteMap<string, string>
   choices: SvelteMap<string, Choice>
 }
@@ -63,6 +65,27 @@ class AppState {
   uninstalled = $state(false)
   // setup muestra el asistente: sin instalación al abrir, hasta que la persona lo cierra
   setup = $state(false)
+  opening = $state(false)
+  openError = $state('')
+
+  async openInstalled() {
+    if (this.opening) return
+    this.opening = true
+    this.openError = ''
+    try {
+      if (await ManagerService.OpenInstalled()) {
+        await this.closeNow()
+        return
+      }
+      await this.load()
+      this.op = null
+      this.page = 'home'
+      this.setup = false
+    } catch (err) {
+      this.openError = errorText(err)
+    }
+    this.opening = false
+  }
   guard = $state<Guard | null>(null)
   leaving = $state<Leaving | null>(null)
   // draftDirty: lo marcado en Agentes o Servicios API difiere de lo aplicado
@@ -91,6 +114,7 @@ class AppState {
     if (differs(d.clients, (s.clients ?? []).filter((c) => c.selected).map((c) => c.name))) return true
     if (differs(d.claude, (s.claudeProfiles ?? []).filter((p) => p.selected).map((p) => p.path))) return true
     if (differs(d.codex, (s.codexProfiles ?? []).filter((p) => p.selected).map((p) => p.path))) return true
+    if (differs(d.minimax, (s.minimaxProfiles ?? []).filter((p) => p.selected).map((p) => p.path))) return true
     if (differs(d.providers, (s.providers ?? []).filter((p) => p.configured).map((p) => p.name))) return true
     if ([...d.keys.values()].some((k) => k.trim() !== '')) return true
     return (s.providers ?? []).some((p) => {
@@ -122,7 +146,9 @@ class AppState {
       clients: new SvelteSet((s.clients ?? []).filter((c) => c.selected).map((c) => c.name)),
       claude: new SvelteSet((s.claudeProfiles ?? []).filter((p) => p.selected).map((p) => p.path)),
       codex: new SvelteSet((s.codexProfiles ?? []).filter((p) => p.selected).map((p) => p.path)),
+      minimax: new SvelteSet((s.minimaxProfiles ?? []).filter((p) => p.selected).map((p) => p.path)),
       providers: new SvelteSet((s.providers ?? []).filter((p) => p.configured).map((p) => p.name)),
+      reuse: new SvelteMap(),
       keys: new SvelteMap(),
       choices: new SvelteMap((s.providers ?? []).map((p) => [p.name, { model: p.model, url: p.url }])),
     }
@@ -135,9 +161,10 @@ class AppState {
       clients: [...d.clients],
       claudeProfiles: [...d.claude],
       codexProfiles: [...d.codex],
+      minimaxProfiles: [...d.minimax],
       providers: [...d.providers].map((name) => {
         const choice = d.choices.get(name) ?? { model: '', url: '' }
-        return { name, key: d.keys.get(name) ?? '', model: choice.model, url: choice.url }
+        return { name, reuseFrom: d.reuse.get(name) ?? '', key: d.keys.get(name) ?? '', model: choice.model, url: choice.url }
       }),
     }
   }
@@ -153,7 +180,6 @@ class AppState {
     try {
       await call()
       this.op.running = false
-      this.draft.keys.clear() // ya están en el almacén: no se quedan en memoria
       return true
     } catch (err) {
       this.op.running = false
@@ -179,7 +205,12 @@ class AppState {
   }
 
   listen() {
-    Events.On(ManagerLog, (ev) => this.op?.log.push(ev.data))
+    Events.On(ManagerLog, (ev) => {
+      if (this.op) {
+        this.op.log.push(ev.data)
+        this.op.progress = null
+      }
+    })
     Events.On(ManagerProgress, (ev) => {
       if (this.op) this.op.progress = ev.data
     })
@@ -204,13 +235,13 @@ class AppState {
   closeNow = async () => {
     this.leaving = null
     await ManagerService.SetUnsaved(false)
-    Window.Close()
+    await Window.Close()
   }
 
 }
 
 function emptyDraft(): Draft {
-  return { clients: new SvelteSet(), claude: new SvelteSet(), codex: new SvelteSet(), providers: new SvelteSet(), keys: new SvelteMap(), choices: new SvelteMap() }
+  return { clients: new SvelteSet(), claude: new SvelteSet(), codex: new SvelteSet(), minimax: new SvelteSet(), providers: new SvelteSet(), reuse: new SvelteMap(), keys: new SvelteMap(), choices: new SvelteMap() }
 }
 
 export function errorText(err: unknown): string {

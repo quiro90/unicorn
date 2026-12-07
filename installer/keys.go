@@ -34,7 +34,7 @@ func keyStored(id string) bool { return readKey(id) != "" }
 
 // installKeys guarda en el almacén seguro la clave de cada proveedor elegido (bajo su id; el
 // registro anota solo el id) y borra las de los que ya no están elegidos. Si el almacén no está
-// disponible lo avisa y no guarda la clave en ningún otro lado.
+// disponible, falla la operación para que la ventana conserve el borrador.
 func installKeys(plan Plan, env environment, ui UI) error {
 	text := ui.Lang().text
 	chosen := map[string]bool{}
@@ -44,10 +44,8 @@ func installKeys(plan Plan, env environment, ui UI) error {
 			continue
 		}
 		if err := storeKey(c.provider.keyID, string(c.key)); err != nil {
-			ui.Warn(fmt.Sprintf(text(
-				"No se pudo usar el almacén seguro del sistema: define la variable de entorno %s.",
-				"The system secure store is not available: set the %s environment variable."), c.provider.keyID))
-			continue
+			return fmt.Errorf(text("No se pudo guardar la clave de %s. Sigue pendiente en esta ventana. Revisá el almacén seguro y volvé a aplicar.",
+				"Could not save the key for %s. It is still pending in this window. Check the secure store and apply again."), c.provider.label)
 		}
 		ui.Info(fmt.Sprintf(text("Clave de %s guardada en el almacén seguro (%s)", "%s key saved in the secure store (%s)"),
 			c.provider.label, c.provider.keyID))

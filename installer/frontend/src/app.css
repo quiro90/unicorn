@@ -176,8 +176,11 @@ select.inline { width: auto; padding: 7px 10px }
 .modal.large { width: min(80vw, 1100px); max-height: 80vh }
 .modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 9px; flex: none }
 .modal-head .windowbtn { flex: none; margin: -6px -10px 0 0 }
-.modal-title { min-width: 0 }
-.modal-title p { font-size: 12px; color: var(--muted); word-break: break-all; margin-top: 3px }
+.modal-title { min-width: 0; flex: 1 }
+/* una sola línea: una ruta larga no empuja a los controles de la cabecera; el title muestra el resto */
+.modal-title p { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px }
+.modal-tools { flex: none; display: flex; align-items: center; gap: 8px; margin-top: -3px }
+.modal-tools .search { width: 220px; padding: 5px 10px; font-size: 12px; border-radius: 8px }
 /* el relleno evita que el scroll recorte el borde de foco de los controles */
 .modal-body { overflow: auto; min-height: 0; padding: 3px; margin: -3px }
 .modal .foot { flex: none; margin-top: 20px }

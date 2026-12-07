@@ -74,7 +74,12 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 		launch:      func(string) error { return nil },
 		version:     func(string) string { return "unicorn 0.0.0-test" },
 		// sin binario real: `unicorn apis` no responde y la ventana ofrece solo la clave
-		memory: memoryRunner{run: func(string, ...string) ([]byte, error) { return nil, errors.New("sin binario") }},
+		memory: memoryRunner{run: func(_ string, args ...string) ([]byte, error) {
+			if len(args) == 4 && args[3] == "--compatible" {
+				return []byte("true"), nil
+			}
+			return nil, errors.New("sin binario")
+		}},
 		// sin comandos del sistema: una tarea programada nunca se crea de verdad
 		schedule: scheduler{goos: "linux", system: func(string, ...string) error { return nil }},
 	}, paths

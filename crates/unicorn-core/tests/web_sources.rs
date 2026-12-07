@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use unicorn_core::config::{Config, WebConfig};
+use unicorn_core::config::{Config, Output, WebConfig};
 use unicorn_core::sources::answers::{AnswerClient, PROVIDERS, configured, first_answer};
 use unicorn_core::sources::apis::Apis;
 use unicorn_core::sources::{
@@ -355,6 +355,8 @@ fn the_presets_are_the_free_engines_and_brave() {
             "hackernews",
             "ddg",
             "brave",
+            "tavily",
+            "exa",
             "perplexity-search"
         ]
     );
@@ -483,6 +485,43 @@ fn apis_toml_points_an_engine_elsewhere_or_turns_it_off() {
 }
 
 #[test]
+fn the_registered_chain_goes_brave_tavily_exa_perplexity() {
+    // Brave y Tavily sin crédito: responde Exa y Perplexity ni se consulta
+    let (brave, tavily, exa, perplexity) = (
+        Server::rejecting(402),
+        Server::rejecting(432),
+        Server::start(&[("/search", "exa.json")]),
+        Server::start(&[("/search", "perplexity.json")]),
+    );
+    let keys = MemoryKeyStore::default()
+        .with(BRAVE_ID, "b")
+        .with("UNICORN_KEY_TAVILY", "t")
+        .with("UNICORN_KEY_EXA", "e")
+        .with("UNICORN_KEY_PERPLEXITY_SEARCH", "p");
+    let apis = Apis::parse(&format!(
+        "[brave]
+url = \"{}\"
+[tavily]
+url = \"{}\"
+[exa]
+url = \"{}\"
+[perplexity-search]
+url = \"{}\"",
+        brave.base, tavily.base, exa.base, perplexity.base
+    ));
+    let store = store();
+    let mut registry = Registry::new();
+    let client = Client::with_loopback(Arc::clone(&store), true);
+    register_web(&mut registry, &client, store, &config(), &keys, &apis).unwrap();
+    let mut q = Query::new("rust async");
+    (q.paths, q.web) = (vec![], vec![PAID_CHAIN.to_owned()]);
+    let found = registry.retrieve(&q, Arc::new(NoLocal)).unwrap();
+    assert!(!found.ranked.is_empty());
+    let calls = [&brave, &tavily, &exa, &perplexity].map(|s| s.requests().len());
+    assert_eq!(calls, [1, 1, 1, 0]);
+}
+
+#[test]
 fn brave_reads_web_results_and_sends_the_key_only_in_the_header() {
     const KEY: &str = "test-key-12345";
     let server = Server::start(&[("/res/v1/web/search", "brave.json")]);
@@ -575,6 +614,69 @@ fn perplexity_posts_the_query_with_a_bearer_key() {
 }
 
 #[test]
+fn tavily_posts_a_basic_search_with_a_bearer_key() {
+    let server = Server::start(&[("/search", "tavily.json")]);
+    let found = search(&paid("tavily", &server, store()), "rust async").unwrap();
+    assert_eq!(
+        found,
+        [
+            (
+                "Async in depth".into(),
+                "https://tokio.rs/tokio/tutorial/async".into(),
+                "How async works in Rust & Tokio.".into()
+            ),
+            (
+                "No content".into(),
+                "https://example.com/no-content".into(),
+                String::new()
+            ),
+        ]
+    );
+    let head = &server.heads()[0];
+    assert!(head.starts_with("post /search "), "{head}");
+    assert!(head.contains("authorization: bearer k-123"), "{head}");
+    assert!(head.contains("content-type: application/json"), "{head}");
+    assert!(
+        head.contains(
+            r#"{"auto_parameters":false,"max_results":10,"query":"rust async","search_depth":"basic"}"#
+        ),
+        "{head}"
+    );
+}
+
+#[test]
+fn exa_posts_a_lite_search_and_joins_the_highlights() {
+    let server = Server::start(&[("/search", "exa.json")]);
+    let found = search(&paid("exa", &server, store()), "rust async").unwrap();
+    assert_eq!(
+        found,
+        [
+            (
+                "Async in depth".into(),
+                "https://tokio.rs/tokio/tutorial/async".into(),
+                "How async works in Rust. … Tokio runs futures.".into()
+            ),
+            (
+                "No highlights".into(),
+                "https://example.com/no-highlights".into(),
+                String::new()
+            ),
+        ]
+    );
+    let head = &server.heads()[0];
+    assert!(head.starts_with("post /search "), "{head}");
+    assert!(head.contains("x-api-key: k-123"), "{head}");
+    assert!(!head.contains("authorization:"), "{head}");
+    // el servidor de prueba guarda la petición en minúsculas (`numResults` → `numresults`)
+    assert!(
+        head.contains(
+            r#"{"contents":{"highlights":true},"numresults":10,"query":"rust async","type":"lite"}"#
+        ),
+        "{head}"
+    );
+}
+
+#[test]
 fn the_paid_chain_tries_one_engine_at_a_time() {
     // Brave sin crédito (402): se usa Perplexity
     let (brave, perplexity) = (
@@ -627,7 +729,7 @@ fn the_answer_chain_stops_at_the_first_useful_answer() {
     let gemini = Server::start(&[("/v1beta/models/", "answer_gemini.json")]);
     let openai = Server::start(&[("/v1/responses", "answer_openai.json")]);
     let chain = [answering("gemini", &gemini), answering("openai", &openai)];
-    let a = first_answer(&chain, "who won euro 2024", 1000).unwrap();
+    let a = first_answer(&chain, "who won euro 2024", 1000, &Output::default()).unwrap();
     assert_eq!(a.provider, "gemini");
     assert_eq!(a.text, "Spain won Euro 2024.");
     assert_eq!(
@@ -653,8 +755,20 @@ fn the_default_models_are_the_lightest() {
         Server::start(&[("/v1/responses", "answer_openai.json")]),
         Server::start(&[("/v1/responses", "answer_openai.json")]),
     );
-    first_answer(&[answering("openai", &openai)], "x", 100).unwrap();
-    first_answer(&[answering("perplexity", &perplexity)], "x", 100).unwrap();
+    first_answer(
+        &[answering("openai", &openai)],
+        "x",
+        100,
+        &Output::default(),
+    )
+    .unwrap();
+    first_answer(
+        &[answering("perplexity", &perplexity)],
+        "x",
+        100,
+        &Output::default(),
+    )
+    .unwrap();
     let head = &openai.heads()[0];
     assert!(head.contains(r#""model":"gpt-6-luna""#), "{head}");
     let head = &perplexity.heads()[0];
@@ -677,7 +791,7 @@ fn apis_toml_chooses_the_model_and_url_or_turns_an_api_off() {
     // grok quedó apagado por su entrada inválida
     let names: Vec<_> = chain.iter().map(AnswerClient::name).collect();
     assert_eq!(names, ["openai"]);
-    let a = first_answer(&chain, "latest tokio", 1000).unwrap();
+    let a = first_answer(&chain, "latest tokio", 1000, &Output::default()).unwrap();
     assert_eq!(a.provider, "openai");
     let head = &server.heads()[0];
     assert!(head.contains(r#""model":"gpt-6.1-terra""#), "{head}");
@@ -689,7 +803,13 @@ fn apis_toml_chooses_the_model_and_url_or_turns_an_api_off() {
         server.base
     ));
     let keys = MemoryKeyStore::default().with("UNICORN_KEY_PERPLEXITY", "k");
-    first_answer(&configured(&client, &keys, &apis), "x", 100).unwrap();
+    first_answer(
+        &configured(&client, &keys, &apis),
+        "x",
+        100,
+        &Output::default(),
+    )
+    .unwrap();
     let head = &server.heads()[0];
     assert!(head.contains(r#""model":"openai/gpt-6-luna""#) && !head.contains("effort"));
 }
@@ -706,7 +826,7 @@ fn a_failing_answer_api_passes_to_the_next_and_the_rest_wait() {
         answering("openai", &openai),
         answering("grok", &grok),
     ];
-    let a = first_answer(&chain, "latest tokio", 1000).unwrap();
+    let a = first_answer(&chain, "latest tokio", 1000, &Output::default()).unwrap();
     assert_eq!(a.provider, "openai");
     assert_eq!(brave.requests().len(), 1);
     assert_eq!(openai.requests().len(), 1);
@@ -719,10 +839,11 @@ fn a_failing_answer_api_passes_to_the_next_and_the_rest_wait() {
         first_answer(
             &[answering("gemini", &a), answering("perplexity", &b)],
             "x",
-            100
+            100,
+            &Output::default()
         )
         .is_none()
     );
     // sin ninguna configurada, tampoco
-    assert!(first_answer(&[], "x", 100).is_none());
+    assert!(first_answer(&[], "x", 100, &Output::default()).is_none());
 }

@@ -37,8 +37,11 @@
     {#if open}
       <div class="detail"><OperationLog /></div>
     {:else}
-      <div class="progress-track"><div class="progress-fill" class:busy={op.running && !op.progress} style="width:{op.running ? percent : 100}%"></div></div>
-      {#if op.error}<div class="notice error" role="alert">{op.error}</div>{/if}
+      {#if op.error}
+        <div class="notice error" role="alert">{op.error}</div>
+      {:else}
+        <div class="progress-track"><div class="progress-fill" class:busy={op.running && !op.progress} style="width:{op.running ? percent : 100}%"></div></div>
+      {/if}
     {/if}
   </div>
 {/if}

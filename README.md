@@ -8,17 +8,17 @@ English | [Español](README.ES.md)
 
 Agents explore a project with familiar tools such as `rg`, `find`, and `cat`. Unicorn ranks the results and returns the code and definitions that help explain them, within a token budget. On the web, it finds sources and selects the passages that answer the question.
 
-Unicorn keeps two local memories for each project. **File memory** learns which files change together or are used together and suggests other files to check. Optional **session memory** turns Claude Code and Codex conversations into notes by topic. With `unicorn recall "topic"`, an agent can pick up decisions, proposals, and open items when it resumes work.
+Unicorn keeps two local memories for each project. **File memory** learns which files change together or are used together and suggests other files to check. Optional **session memory** turns conversations from your coding agents (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, GitHub Copilot CLI, Cursor, Antigravity, OpenCode and MiniMax Code) into notes by topic. With `unicorn recall "topic"`, an agent can pick up decisions, proposals, and open items when it resumes work.
 
 - **The usual tools, ranked:** Unicorn runs the real tool with your arguments (no shell), then ranks its output with BM25F, symbols (tree-sitter for 68 languages, from C, Python and TypeScript to Pascal, F#, Visual Basic and Fortran, plus a universal heuristic for any other code), a definition bonus and term proximity. If the tool is not installed, a built-in engine answers the same way.
 - **Stages within a budget:** `-- high relevance` with the best hits and their code (~700 tokens), `-- low relevance` with the rest in the tool's own format (~1 000 tokens in total), `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls. When file memory finds a relevant relationship, `-- often used with:` suggests other files to check.
 - **`--words` and `--weight`:** the only additions. They say what you are looking for, so Unicorn can rank; with `--words` alone Unicorn builds the search itself.
 - **Documents and archives:** `.docx`, `.xlsx` and `.pptx` (and LibreOffice's `.odt`, `.ods`, `.odp`) are read and searched as Markdown; `.zip`, `.7z` and `.tar.gz` work like folders (`unicorn cat backup.zip/src/a.rs`), read in memory with nothing extracted.
-- **Web:** `unicorn web "question"` runs its own search engine (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, plus Brave Search or Perplexity Search with a key) and, if you set one up, asks a smart API (Brave Answers, Gemini, Perplexity, OpenAI or Grok) at the same time: you get a short answer with sources and the best pages. `unicorn web URL`, `unicorn curl` and `Invoke-WebRequest` return only the parts of a page that answer; downloads and sends run the real tool as-is.
+- **Web:** `unicorn web "question"` runs its own search engine (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, plus Brave Search, Tavily, Exa or Perplexity Search with a key) and, if you set one up, asks a smart API (Brave Answers, Gemini, Perplexity, OpenAI or Grok) at the same time: you get a short answer with sources and the best pages. `unicorn web URL`, `unicorn curl` and `Invoke-WebRequest` return only the parts of a page that answer; downloads and sends run the real tool as-is.
 - **Agent integration:** every client (14 in total) gets a short skill, and those that allow it also get a **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… go through Unicorn on their own, the agent's own web search (WebSearch, WebFetch) is sent to `unicorn web`, and each session starts with the short usage guide (plus, with session memory on, the project's open topics).
 - **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, `.env*` files, keys and certificates never appear in results, and session memory masks secrets (API keys, tokens, `Bearer …`, passwords, private keys) before the local model reads a conversation. Unicorn only goes online when the agent runs `unicorn web`, `curl`, `wget` or `Invoke-WebRequest`; local search and both memories never leave your machine.
 
-> **Experimental (v0.5.3).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.5.5).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## How Unicorn uses models
 
@@ -37,8 +37,8 @@ The web reader selects passages from each source and preserves their wording and
 1. Download the package for your system from [GitHub Releases](https://github.com/quiro90/unicorn/releases): `unicorn-<version>-<os>-<arch>.zip` (Windows) or `.tar.gz` (Linux, macOS). `darwin` is macOS, `amd64` is x64 and `arm64` is ARM64, including Apple Silicon. Check the download against `SHA256SUMS.txt`.
 2. Close the agents you want to configure, then open `unicorn-manager`. Everything is installed for your user only, without admin rights. The wizard (mouse or keyboard: Enter next, Alt+←/→ change step, Space toggles, Esc closes dialogs) asks for:
    1. language;
-   2. agents, and which Claude Code and Codex profiles if you have more than one (`~/.claude*`, `~/.codex*`);
-   3. web services (optional): smart APIs (Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, tried one at a time in that order) and paid search engines (Brave Search, Perplexity Search). Each shows where to get the key; for the same account, an empty key reuses the other one;
+   2. agents, and which Claude Code, Codex and MiniMax Code profiles if you have more than one (`~/.claude*`, `~/.codex*`, `~/.minimax-*`);
+   3. web services (optional): smart APIs (Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, tried one at a time in that order) and search engines with a key (Brave Search, Tavily, Exa, Perplexity Search; Tavily and Exa have a free monthly quota). Each shows where to get the key; for the same account, an empty key reuses the other one;
    4. a summary to confirm. The user PATH and a shortcut to the Manager (desktop and system menu) are always added.
 3. Open a new terminal and check the install with `unicorn admin status`.
 
@@ -114,7 +114,7 @@ Sample output:
 - `unicorn web "question"` runs, in parallel, Unicorn's own search engine and, if you added a key, the chain of smart APIs (Brave Answers → Gemini → Perplexity → OpenAI → Grok, one at a time: if one fails or comes back empty, the next).
   - **With an answer:** `-- answer (provider):` with ~1 000 tokens and numbered sources, then `-- more from the web` with the best page summarized and 4 more links.
   - **Without an API:** `-- high relevance` with the 3 best pages summarized and `-- low relevance` with 5 more links.
-- **Own search engine:** DuckDuckGo, Wikipedia, Stack Overflow and Hacker News always, plus Brave Search or Perplexity Search if you have their key (one at a time). Results are merged, ranked by the question with the multilingual model, and the unrelated ones are dropped. No extra service to install.
+- **Own search engine:** DuckDuckGo, Wikipedia, Stack Overflow and Hacker News always, plus Brave Search, Tavily, Exa or Perplexity Search if you have their key (one at a time, in that order: when one runs out of credit or fails, the next one answers). Results are merged, ranked by the question with the multilingual model, and the unrelated ones are dropped. No extra service to install.
 - **Faithful summaries without an LLM:** menus, cookie banners, reference sections and link lists are removed; the blocks that answer are picked by words, meaning and how central they are, kept in their original order and wording, and come with the context they need (the sentence before "This…", the definition of an acronym, the sentence that introduces a code block). Each section shows its path and anchor (`## Variants › Eager execution (#Eager_execution)`): `unicorn web URL#anchor` reads just that section. Without a question you get an outline of the page's sections.
 - `unicorn web URL "question"`, `unicorn curl URL` and `unicorn Invoke-WebRequest URL` return only the parts of the page that answer (~600 tokens), plus a footer: `-- omitted: N images, tables, code blocks` and `-- related:` up to 3 links of the same site. JSON returns one field per line, only the ones named in the question.
 - **Downloads:** if the URL or the flags ask to save a file (`-o`, `-O`, `-OutFile`, an extension such as `.zip`, or a binary `Content-Type`), Unicorn runs the real tool, checks the file and answers `downloaded: path (size, type)`. Office and LibreOffice documents are read like a page instead.
@@ -131,7 +131,7 @@ total_tokens = 1000      # both stages
 max_candidates = 10
 related_tokens = 120     # code: `-- related:` definitions the shown code calls, and callers (0 = off)
 [run]
-max_lines = 5000         # lines read from the tool
+max_lines = 15000        # lines of tool output analyzed before ranking
 timeout_secs = 20
 [strikes]
 empty = 2
@@ -140,11 +140,11 @@ weak = 3
 language = "es"          # default: the OS language
 candidates = 10          # per search engine
 timeout_secs = 5
-content_tokens = 600     # page text, or the excerpts of a search without API
+content_tokens = 700     # page text, or the excerpts of a search without API
 footer_tokens = 50       # what was omitted and related links
 top = 3                  # search without API: pages summarized
 suggestions = 5          # search without API: one-line links
-answer_tokens = 800      # answer of a smart API
+answer_tokens = 900      # answer of a smart API
 answer_top = 1           # with an answer: pages summarized
 answer_suggestions = 4
 answer_content_tokens = 300
@@ -166,18 +166,19 @@ language = "en"          # language of `unicorn stats` (written by the Manager; 
 
 Keys live in the system secure store (Credential Manager, Keychain, Secret Service) under each provider's id (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); an environment variable with the same name takes priority.
 
-Each smart API uses its lightest recent model by default (OpenAI `gpt-6-luna`, Gemini `gemini-3.5-flash-lite`, Perplexity effort `fast`, Grok `grok-4.7`). In the Manager, the window of each provider lets you pick the recommended one, an alternative, or a custom model and base URL (also for Brave Search and Perplexity Search). The choice goes to `~/.unicorn/apis.toml`, which you can also edit by hand; an entry Unicorn does not recognize turns off only that API, and the Manager offers **Reset**.
+Each smart API uses its lightest recent model by default (OpenAI `gpt-6-luna`, Gemini `gemini-3.5-flash-lite`, Perplexity effort `fast`, Grok `grok-4.7`). In the Manager, the window of each provider lets you pick the recommended one, an alternative, or a custom model and base URL (only the URL for the search engines). The choice goes to `~/.unicorn/apis.toml`, which you can also edit by hand; an entry Unicorn does not recognize turns off only that API, and the Manager offers **Reset**.
 
 **Hook by hand** (without the Manager), Claude Code in `~/.claude/settings.json`:
 
 ```json
 {"hooks": {
   "PreToolUse": [{"matcher": "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": "unicorn hook pre-tool --agent claude"}]}],
+  "PostToolUse": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": "unicorn hook post-tool --agent claude"}]}],
   "SessionStart": [{"hooks": [{"type": "command", "command": "unicorn hook session-start --agent claude"}]}]
 }}
 ```
 
-`--agent` is `claude`, `codex`, `qwen`, `qoder`, `devin` or `gemini`. Only a simple read is rewritten (no writes; besides `cd DIR &&`, a trailing `2>/dev/null` and one `| head`, no pipes, `&&` or redirections); the hook never blocks a command, and in Claude Code your permission rules still apply. In Claude Code, `Grep` and `Glob` are refused with the `unicorn rg` command that replaces them, and `WebSearch`/`WebFetch` with the matching `unicorn web` command (in Gemini CLI, `google_web_search` and `web_fetch`). `Read` of a document or an archive, which it cannot open, is refused with `unicorn cat FILE` or `unicorn ls FILE`; any other `Read` does not even launch the hook. `Edit`, `Write`, `MultiEdit` and `NotebookEdit` pass unchanged: the hook only notes the edited files for file memory.
+`--agent` is `claude`, `codex`, `qwen`, `qoder`, `devin`, `gemini` or `copilot` (`copilot` only for `post-tool`). `post-tool` runs after a terminal command that the agent ran on its own (a script, a loop, a pipe): if the output is large and is made of paths or `file:line:text` lines, Unicorn hides dependency folders, ranks or groups the rest, and keeps the full output for `unicorn cat`; otherwise the agent gets the original output. Only Claude Code and Copilot CLI let a hook replace a command's output. Only a simple read is rewritten (no writes; besides `cd DIR &&`, a trailing `2>/dev/null` and one `| head`, no pipes, `&&` or redirections); the hook never blocks a command, and in Claude Code your permission rules still apply. In Claude Code, `Grep` and `Glob` are refused with the `unicorn rg` command that replaces them, and `WebSearch`/`WebFetch` with the matching `unicorn web` command (in Gemini CLI, `google_web_search` and `web_fetch`). `Read` of a document or an archive, which it cannot open, is refused with `unicorn cat FILE` or `unicorn ls FILE`; any other `Read` does not even launch the hook. `Edit`, `Write`, `MultiEdit` and `NotebookEdit` pass unchanged: the hook only notes the edited files for file memory.
 
 **Skill by hand:** copy `skills/unicorn/SKILL.md` to `.claude/skills/unicorn/`, or to your client's skills folder.
 

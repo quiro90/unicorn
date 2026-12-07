@@ -1,0 +1,4 @@
+{"query": "rust async", "response_time": 0.4, "results": [
+  {"title": "Async in depth", "url": "https://tokio.rs/tokio/tutorial/async", "content": "How async works in Rust & Tokio.", "score": 0.93},
+  {"title": "No content", "url": "https://example.com/no-content", "score": 0.4}
+]}

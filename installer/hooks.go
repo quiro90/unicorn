@@ -13,9 +13,11 @@ import (
 
 // Hooks: antes de cada comando de terminal el cliente le pregunta a `unicorn hook pre-tool`,
 // que devuelve el comando con `unicorn` delante (y cambia la búsqueda web nativa por `unicorn
-// web`); al iniciar la sesión, `unicorn hook session-start` le da la guía de uso. Todos los
-// clientes reciben además la skill. Formatos confirmados en la documentación oficial (paso 00
-// de unicorn-hooks y de unicorn-web).
+// web`); después de un comando que corrió tal cual, `unicorn hook post-tool` achica su salida si
+// es grande (solo los clientes que permiten reemplazarla); al iniciar la sesión, `unicorn hook
+// session-start` le da la guía de uso. Todos los clientes reciben además la skill. Formatos
+// confirmados en la documentación oficial (paso 00 de unicorn-hooks, unicorn-web y
+// salida-post-ejecucion).
 
 // hookEvent es una entrada a registrar: el evento del cliente, su matcher (vacío: todos), el
 // evento de `unicorn hook` y, si las hay, las condiciones `if` (una regla de permisos por
@@ -34,10 +36,18 @@ type hookSpec struct {
 	userFile    string // relativo al home del usuario
 	root        []string
 	events      []hookEvent
+	// ownFile: el archivo es solo de unicorn (Copilot CLI lee cada `hooks/*.json`). Se escribe
+	// entero, con `version`, sus entradas son los handlers mismos (sin grupo) y desinstalar lo
+	// borra.
+	ownFile bool
 }
 
 func preTool(name, matcher string) hookEvent {
 	return hookEvent{name: name, matcher: matcher, arg: "pre-tool"}
+}
+
+func postTool(name, matcher string) hookEvent {
+	return hookEvent{name: name, matcher: matcher, arg: "post-tool"}
 }
 
 var sessionStart = hookEvent{name: "SessionStart", arg: "session-start"}
@@ -97,6 +107,14 @@ func hookCommand(binPath string, spec hookSpec, event hookEvent) string {
 // hookGroup es el elemento del arreglo del evento: matcher y el comando (uno por condición
 // `if`, si las hay).
 func hookGroup(binPath string, spec hookSpec, event hookEvent) jsonObject {
+	if spec.ownFile {
+		// Copilot CLI: `command` vale para bash y PowerShell; `matcher` filtra por herramienta
+		handler := jsonObject{{"type", "command"}}
+		if event.matcher != "" {
+			handler = append(handler, jsonField{"matcher", event.matcher})
+		}
+		return append(handler, jsonField{"command", hookCommand(binPath, spec, event)})
+	}
 	var group jsonObject
 	if event.matcher != "" {
 		group = append(group, jsonField{"matcher", event.matcher})
@@ -114,15 +132,18 @@ func hookGroup(binPath string, spec hookSpec, event hookEvent) jsonObject {
 
 // isUnicornGroup reconoce un elemento escrito por el instalador: un comando `… hook …` de unicorn.
 func isUnicornGroup(raw []byte) bool {
+	type handler struct {
+		Command string `json:"command"`
+	}
 	var group struct {
-		Hooks []struct {
-			Command string `json:"command"`
-		} `json:"hooks"`
+		handler
+		Hooks []handler `json:"hooks"`
 	}
 	if json.Unmarshal(raw, &group) != nil {
 		return false
 	}
-	for _, hook := range group.Hooks {
+	// un grupo con sus handlers, o un handler suelto (Copilot CLI)
+	for _, hook := range append(group.Hooks, group.handler) {
 		if strings.Contains(hook.Command, "unicorn") && strings.Contains(hook.Command, " hook ") {
 			return true
 		}
@@ -133,6 +154,9 @@ func isUnicornGroup(raw []byte) bool {
 // mergeHooks devuelve data con los grupos de unicorn de cada evento: quita los anteriores y
 // agrega los nuevos (un evento puede tener varios, como el `PreToolUse` de Claude Code).
 func mergeHooks(data []byte, root []string, binPath string, spec hookSpec) ([]byte, error) {
+	if spec.ownFile {
+		return ownHooksFile(root, binPath, spec)
+	}
 	var err error
 	if data, err = removeHooks(data, root, spec); err != nil {
 		return nil, err
@@ -145,6 +169,25 @@ func mergeHooks(data []byte, root []string, binPath string, spec hookSpec) ([]by
 		}
 	}
 	return data, nil
+}
+
+// ownHooksFile es el archivo entero de un cliente con archivo propio: `version` y los hooks de
+// unicorn bajo root.
+func ownHooksFile(root []string, binPath string, spec hookSpec) ([]byte, error) {
+	events := jsonObject{}
+	for _, event := range spec.events {
+		events = append(events, jsonField{event.name, []any{hookGroup(binPath, spec, event)}})
+	}
+	var doc any = events
+	for i := len(root) - 1; i >= 0; i-- {
+		doc = jsonObject{{root[i], doc}}
+	}
+	doc = append(jsonObject{{"version", 1}}, doc.(jsonObject)...)
+	data, err := encodeJSON(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 // removeHooks devuelve data sin los grupos de unicorn; el resto queda igual.
@@ -227,6 +270,13 @@ func removeHookEntries(item installation, lang language) error {
 		return nil
 	}
 	spec := *client.hook
+	if spec.ownFile {
+		if err := os.Remove(item.File); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf(lang.text("no se pudo borrar %s: %w (bórralo a mano)",
+				"could not delete %s: %w (delete it by hand)"), item.File, err)
+		}
+		return nil
+	}
 	_, err := editJSONFile(item.File, lang, func(current []byte) ([]byte, error) {
 		return removeHooks(current, spec.root, spec)
 	})

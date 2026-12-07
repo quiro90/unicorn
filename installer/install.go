@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 )
 
@@ -9,7 +10,21 @@ import (
 // modelos Blink, claves, apis.toml y, por cliente, la skill (installSkills) y el hook (installHooks). Al
 // final quita la skill y los hooks registrados que no se volvieron a escribir (lo desmarcado).
 func install(plan Plan, env environment, ui UI) error {
+	if err := installPrograms(plan, env, ui); err != nil {
+		return err
+	}
+	return configureInstall(plan, env, ui, true)
+}
+
+func installPrograms(plan Plan, env environment, ui UI) error {
 	text := ui.Lang().text
+	if installedBefore(env) && isForeign(env) {
+		installed := versionNumber(env.version(unicornBin(env.home)))
+		// Una versión ilegible no bloquea: reinstalar repara un CLI roto o ausente.
+		if installed != "" && compareVersions(version, installed) < 0 {
+			return fmt.Errorf(text("no se puede reemplazar la versión instalada (%s) con %s", "cannot replace the installed version (%s) with %s"), installed, version)
+		}
+	}
 	if err := ensureLayout(env.home); err != nil {
 		return err
 	}
@@ -23,10 +38,12 @@ func install(plan Plan, env environment, ui UI) error {
 		return err
 	}
 	ui.Info(fmt.Sprintf(text("Binario instalado en %s", "Binary installed at %s"), binPath))
-	manager, err := copySelf(env.home, env.self, plan.Lang)
-	if err != nil {
-		return err
-	}
+	_, err = copySelf(env.home, env.self, plan.Lang)
+	return err
+}
+
+func configureInstall(plan Plan, env environment, ui UI, applyProviders bool) error {
+	text := ui.Lang().text
 
 	configFile, err := writeUnicornConfig(env.home, plan.Lang)
 	if err != nil {
@@ -39,23 +56,25 @@ func install(plan Plan, env environment, ui UI) error {
 	if err := addToUserPath(env, ui); err != nil {
 		return err
 	}
-	if err := createShortcut(env, manager, ui); err != nil {
+	if err := createShortcut(env, filepath.Join(binDir(env.home), managerName()), ui); err != nil {
 		return err
 	}
 	if err := env.models(env.home, ui); err != nil {
 		return err
 	}
-	if err := installKeys(plan, env, ui); err != nil {
-		return err
-	}
-	if err := writeApis(plan, env, ui); err != nil {
-		return err
+	if applyProviders {
+		if err := installKeys(plan, env, ui); err != nil {
+			return err
+		}
+		if err := writeApis(plan, env, ui); err != nil {
+			return err
+		}
 	}
 	skills, err := installSkills(plan, env, ui)
 	if err != nil {
 		return err
 	}
-	hooked, err := installHooks(plan, binPath, env, ui)
+	hooked, err := installHooks(plan, unicornBin(env.home), env, ui)
 	if err != nil {
 		return err
 	}

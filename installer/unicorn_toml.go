@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -18,22 +19,45 @@ import (
 // el almacén seguro bajo su id por defecto.
 func unicornConfigPath(home string) string { return filepath.Join(home, "unicorn.toml") }
 
+// El CLI entrante distingue un formato inválido de un fallo al leer o ejecutar el validador.
+// Un archivo vacío representa los predeterminados del catálogo vigente.
+func resetIncompatible(env environment, ui UI) ([]string, error) {
+	var reset []string
+	for _, file := range []struct{ command, path string }{
+		{"settings", unicornConfigPath(env.home)}, {"apis", apisPath(env.home)},
+	} {
+		if _, err := os.Stat(file.path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return reset, err
+		}
+		out, err := env.memory.run(env.home, file.command, "--check", file.path, "--compatible")
+		if err != nil {
+			return reset, err
+		}
+		switch strings.TrimSpace(string(out)) {
+		case "true":
+			continue
+		case "false":
+			if err := writeFile(file.path, nil); err != nil {
+				return reset, err
+			}
+			name := filepath.Base(file.path)
+			reset = append(reset, name)
+			ui.Warn(fmt.Sprintf(ui.Lang().text("Se restableció %s a sus valores predeterminados.", "Reset %s to its defaults."), name))
+		default:
+			return reset, fmt.Errorf(ui.Lang().text("respuesta inválida al verificar %s", "invalid response while checking %s"), file.path)
+		}
+	}
+	return reset, nil
+}
+
 // writeUnicornConfig anota el idioma en <home>/unicorn.toml, conserva lo demás y devuelve su ruta.
 func writeUnicornConfig(home string, lang language) (string, error) {
 	err := updateUnicornConfig(home, func(cfg map[string]any) {
 		section(cfg, "ui")["language"] = string(lang)
 	})
 	return unicornConfigPath(home), err
-}
-
-// writeMemoryBudget anota el tope de la memoria de archivos ([memory] relations_mb).
-func writeMemoryBudget(home string, mb int, lang language) error {
-	if mb < memoryMinMB || mb > memoryMaxMB {
-		return fmt.Errorf(lang.text("relations_mb debe estar entre %d y %d", "relations_mb must be between %d and %d"), memoryMinMB, memoryMaxMB)
-	}
-	return updateUnicornConfig(home, func(cfg map[string]any) {
-		section(cfg, "memory")["relations_mb"] = mb
-	})
 }
 
 // updateUnicornConfig lee unicorn.toml, aplica change y lo vuelve a escribir conservando el resto.

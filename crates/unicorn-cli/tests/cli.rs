@@ -2,6 +2,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use assert_cmd::cargo::cargo_bin;
 use serde_json::{Value, json};
@@ -89,11 +90,20 @@ impl Home {
         self.run_in(&fixture(), args)
     }
 
+    /// Cada llamada es otro agente: la memoria corta no mezcla búsquedas de tests distintos.
     fn run_in(&self, dir: &Path, args: &[&str]) -> String {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let session = format!("test-{}", CALLS.fetch_add(1, Ordering::Relaxed));
+        self.run_as(dir, &session, args)
+    }
+
+    /// Como `session` (la variable de sesión que exporta Claude Code).
+    fn run_as(&self, dir: &Path, session: &str, args: &[&str]) -> String {
         let out = Command::new(cargo_bin("unicorn"))
             .args(args)
             .current_dir(dir)
             .env("UNICORN_HOME", &self.0)
+            .env("CLAUDE_CODE_SESSION_ID", session)
             .output()
             .unwrap();
         assert!(
@@ -236,6 +246,80 @@ fn the_hook_rewrites_reads_and_never_fails() {
     assert_eq!(hook(&["--bad"], ""), "");
 }
 
+/// `unicorn hook post-tool` con su carpeta de usuario, como lo llama el agente.
+fn post_tool(home: &Home, agent: &str, input: &Value) -> String {
+    let mut child = Command::new(cargo_bin("unicorn"))
+        .args(["hook", "post-tool", "--agent", agent])
+        .env("UNICORN_HOME", &home.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_large_listing_that_already_ran_comes_back_reduced() {
+    let home = Home::new("post-tool");
+    let project = home.0.join("project");
+    let mut listing = String::new();
+    for dir in ["src/a", "src/b"] {
+        std::fs::create_dir_all(project.join(dir)).unwrap();
+        for i in 0..800 {
+            let path = format!("{dir}/file_{i:04}.rs");
+            std::fs::write(project.join(&path), "x").unwrap();
+            listing.push_str(&path);
+            listing.push('\n');
+        }
+    }
+    let cwd = project.to_string_lossy().into_owned();
+    let claude = json!({"hook_event_name": "PostToolUse", "tool_name": "PowerShell", "cwd": cwd,
+        "tool_input": {"command": "Get-ChildItem -Recurse -Name | ForEach-Object { $_ }"},
+        "tool_response": {"stdout": listing, "stderr": "aviso", "interrupted": false, "isImage": false}});
+    let out: Value = serde_json::from_str(&post_tool(&home, "claude", &claude)).unwrap();
+    let replaced = &out["hookSpecificOutput"]["updatedToolOutput"];
+    let stdout = replaced["stdout"].as_str().unwrap();
+    assert!(
+        stdout.starts_with("-- 1600 paths reduced by unicorn"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("src/a/ (800)"), "{stdout}");
+    // la forma de la respuesta original se conserva
+    assert_eq!(replaced["stderr"], "aviso");
+    assert_eq!(replaced["isImage"], false);
+    let stats = std::fs::read_to_string(home.0.join("stats.json")).unwrap();
+    assert!(stats.contains("\"reduced_runs\":1"), "{stats}");
+
+    // Copilot CLI: `toolArgs` como texto JSON y `modifiedResult`
+    let copilot = json!({"cwd": cwd, "toolName": "bash",
+        "toolArgs": json!({"command": "find . -type f"}).to_string(),
+        "toolResult": {"resultType": "success", "textResultForLlm": listing}});
+    let out: Value = serde_json::from_str(&post_tool(&home, "copilot", &copilot)).unwrap();
+    assert_eq!(out["modifiedResult"]["resultType"], "success");
+    assert!(
+        out["modifiedResult"]["textResultForLlm"]
+            .as_str()
+            .unwrap()
+            .contains("grouped by folder")
+    );
+
+    // salida chica, otro agente o una herramienta que no es la terminal: nada
+    let small = json!({"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": "ls"},
+        "tool_response": {"stdout": "src/a/file_0000.rs\n", "stderr": ""}});
+    assert_eq!(post_tool(&home, "claude", &small), "");
+    assert_eq!(post_tool(&home, "codex", &claude), "");
+    let edit = json!({"tool_name": "Edit", "cwd": cwd, "tool_input": {}, "tool_response": {}});
+    assert_eq!(post_tool(&home, "claude", &edit), "");
+}
+
 #[test]
 fn searches_leave_memory_events_without_their_text_and_forget_all_empties_them() {
     let home = Home::new("memory-events");
@@ -251,4 +335,85 @@ fn searches_leave_memory_events_without_their_text_and_forget_all_empties_them()
     assert!(status.contains("\"running\":null"), "{status}");
     home.run(&["memory", "forget", "--all"]);
     assert!(!home.0.join("memory/events.jsonl").exists());
+}
+
+/// Un proyecto con `n` archivos de nombre largo, para que no entren todos en una página.
+fn many_files(home: &Home, n: usize) -> PathBuf {
+    let root = home.0.join("proj");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    for i in 0..n {
+        std::fs::write(
+            root.join(format!("src/module_{i:03}_request_handler_impl.rs")),
+            "fn handle() {}\n",
+        )
+        .unwrap();
+    }
+    root
+}
+
+/// Las rutas listadas de una página de `find` (sin las líneas `--`).
+fn listed(page: &str) -> Vec<&str> {
+    page.lines()
+        .filter(|l| l.ends_with(".rs") && !l.starts_with("--"))
+        .collect()
+}
+
+#[test]
+fn a_repeated_search_shows_first_what_the_agent_did_not_see() {
+    let home = Home::new("recent-repeat");
+    let root = many_files(&home, 300);
+    let find = ["find", ".", "-name", "*.rs"];
+    let first = home.run_as(&root, "a", &find);
+    assert!(!first.contains("already shown"), "{first}");
+    let second = home.run_as(&root, "a", &find);
+    assert!(second.starts_with("-- 56 files already shown "), "{second}");
+    let (one, two) = (listed(&first), listed(&second));
+    assert!(!one.is_empty() && !two.is_empty());
+    assert!(
+        !one.contains(&two[0]),
+        "la segunda empieza por algo nuevo: {second}"
+    );
+    // otro agente en el mismo proyecto recibe la página de siempre
+    let other = home.run_as(&root, "b", &find);
+    assert_eq!(listed(&other), one);
+    assert!(!other.contains("already shown"));
+}
+
+#[test]
+fn when_everything_was_shown_it_says_there_is_nothing_new_and_reads_are_untouched() {
+    let home = Home::new("recent-nothing-new");
+    let root = many_files(&home, 3);
+    let find = ["find", ".", "-name", "*.rs"];
+    let first = home.run_as(&root, "a", &find);
+    let second = home.run_as(&root, "a", &find);
+    assert!(
+        second.starts_with("-- no other results than those shown"),
+        "{second}"
+    );
+    assert_eq!(listed(&second), listed(&first));
+    let file = "src/module_000_request_handler_impl.rs";
+    let read = home.run_as(&root, "a", &["cat", file]);
+    assert!(
+        !read.contains("already shown") && read.contains("fn handle"),
+        "{read}"
+    );
+}
+
+#[test]
+fn the_window_comes_from_unicorn_toml() {
+    let home = Home::new("recent-window");
+    let root = many_files(&home, 3);
+    std::fs::write(home.0.join("unicorn.toml"), "[memory]\nrecent_secs = 30\n").unwrap();
+    let find = ["find", ".", "-name", "*.rs"];
+    home.run_as(&root, "a", &find);
+    let recent = std::fs::read_to_string(home.0.join("tmp/recent.json")).unwrap();
+    assert!(
+        recent.contains("\"agent\":\"env:CLAUDE_CODE_SESSION_ID:a\""),
+        "{recent}"
+    );
+    assert!(
+        !recent.contains("proj/src"),
+        "rutas relativas a la raíz: {recent}"
+    );
 }

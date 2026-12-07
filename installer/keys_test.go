@@ -20,7 +20,7 @@ func TestProvidersTable(t *testing.T) {
 			t.Errorf("%s incompleto: %+v", p.name, p)
 		}
 	}
-	if got := strings.Join(names, ","); got != "brave-answers,gemini,perplexity,openai,grok,brave,perplexity-search" {
+	if got := strings.Join(names, ","); got != "brave-answers,gemini,perplexity,openai,grok,brave,tavily,exa,perplexity-search" {
 		t.Errorf("orden de los proveedores: %s", got)
 	}
 }
@@ -43,18 +43,15 @@ func TestDeselectedProviderLosesItsKey(t *testing.T) {
 	}
 }
 
-func TestMissingStoreWarnsAndWritesNoKey(t *testing.T) {
+func TestMissingStoreFailsAndWritesNoKey(t *testing.T) {
 	const secret = "no-store-key-1"
 	env, _ := testEnvironment(t)
 	keyring.MockInitWithError(errors.New("sin almacén"))
 	ui := &recordingUI{}
 	openai, _ := providerNamed("openai")
 	plan := Plan{Lang: spanish, Providers: []choice{{provider: openai, key: secret}}}
-	if err := install(plan, env, ui); err != nil {
-		t.Fatal(err)
-	}
-	if !ui.contains("variable de entorno UNICORN_KEY_OPENAI") {
-		t.Errorf("falta el aviso: %v", ui.messages)
+	if err := install(plan, env, ui); err == nil || !strings.Contains(err.Error(), "pendiente") || strings.Contains(err.Error(), secret) {
+		t.Fatalf("se esperaba un error sin la clave: %v", err)
 	}
 	assertNoFileContains(t, secret, env.home, env.userHome)
 }

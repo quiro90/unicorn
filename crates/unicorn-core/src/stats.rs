@@ -50,6 +50,9 @@ pub struct Project {
     pub cache_miss: u64,
     pub index_runs: u64,
     pub index_ms: u64,
+    /// Salidas de comandos que la IA corrió por su cuenta y Unicorn achicó (hook post-ejecución).
+    pub reduced_runs: u64,
+    pub reduced_tokens: u64,
 }
 
 /// El menor de dos valores donde 0 es "sin dato" (primera consulta, mínimo de intentos).
@@ -116,6 +119,8 @@ impl Project {
         self.cache_miss += other.cache_miss;
         self.index_runs += other.index_runs;
         self.index_ms += other.index_ms;
+        self.reduced_runs += other.reduced_runs;
+        self.reduced_tokens += other.reduced_tokens;
     }
 }
 
@@ -433,6 +438,20 @@ pub fn record_index(root: &Path, ms: u64) {
             let p = s.project(root, crate::walk::unix_now());
             p.index_runs += 1;
             p.index_ms += ms;
+        });
+    }
+}
+
+/// Registra una salida achicada después de ejecutarse y los tokens que ahorró.
+pub fn record_reduced(root: &Path, saved_tokens: u64) {
+    if !enabled() {
+        return;
+    }
+    if let Some(path) = file() {
+        update_in(&path, |s| {
+            let p = s.project(root, crate::walk::unix_now());
+            p.reduced_runs += 1;
+            p.reduced_tokens += saved_tokens;
         });
     }
 }

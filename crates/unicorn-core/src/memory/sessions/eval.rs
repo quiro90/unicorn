@@ -14,7 +14,7 @@ use super::block;
 use super::llm::Chat;
 use super::pipeline::{self, Embed, Origin};
 use super::redact::redact;
-use super::run::{BLOCK_WORDS, agent_name, session_id};
+use super::run::{BLOCK_WORDS, session_id};
 use super::store::{self, Store};
 use super::topics;
 use super::transcript::{self, Message, Role};
@@ -109,7 +109,7 @@ pub fn evaluate(
         summary.sessions.push(session.clone());
         let blocks = block::split(messages, BLOCK_WORDS);
         let origin = Origin {
-            agent: agent_name(source.agent),
+            agent: source.agent.name(),
             session: &session,
         };
         for (n, block) in blocks.iter().enumerate() {
@@ -295,7 +295,7 @@ fn csv_cell(text: &str) -> String {
 
 /// Historiales elegidos con sus mensajes (ya censurados), en orden cronológico.
 fn choose_sessions(opts: &Options) -> Result<Vec<(Source, Vec<Message>)>> {
-    let mut sources = history::discover(&opts.home);
+    let mut sources = history::discover(&opts.home, &history::real_env);
     // las más recientes primero: sin lista explícita se leen solo hasta juntar `last`
     sources.sort_by_key(|s| std::cmp::Reverse(super::super::explore::modified(&s.path)));
     let root = opts.project.as_deref().map(crate::stats::project_root);

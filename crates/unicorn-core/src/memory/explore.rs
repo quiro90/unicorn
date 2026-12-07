@@ -120,7 +120,7 @@ fn learn_agents(
     report: &mut Report,
     summary: &mut Summary,
 ) -> Result<BTreeSet<PathBuf>> {
-    let sources = history::discover(home);
+    let sources = history::discover_for_files(home);
     report.phase(Phase::Agents, sources.len());
     let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
     for (i, source) in sources.iter().enumerate() {

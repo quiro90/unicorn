@@ -1,6 +1,6 @@
 # Unicorn · Modelos y URL de cada API
 
-Estado del cambio: **implemented**. Iniciado el 2026-12-06. Explore confirmado el 2026-12-06. Implementación autorizada por el usuario el 2026-12-06 («Sí, aplicalo»: pasos 01–05). El archivo no está autorizado.
+Estado del cambio: **done** (2026-12-07). Iniciado el 2026-12-06. Explore confirmado el 2026-12-06. Implementación autorizada por el usuario el 2026-12-06 («Sí, aplicalo»: pasos 01–05). Archivo autorizado el 2026-12-07 («el spec está perfecto, archivalo»).
 
 ## Objetivo
 
