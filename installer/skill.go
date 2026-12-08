@@ -15,24 +15,29 @@ const skillFileName = "SKILL.md"
 // skillFolder es la carpeta de la skill dentro de la carpeta de skills del cliente.
 const skillFolder = "unicorn"
 
-// skillTarget es una carpeta de skills y el primer cliente que la usa.
-type skillTarget struct{ root, client string }
+// skillTarget es una carpeta de skills y los clientes del plan que la usan.
+type skillTarget struct {
+	root    string
+	clients []string
+}
 
 // skillTargets devuelve las carpetas de skills de usuario de los clientes del plan (todos la
 // reciben, tengan o no hook), sin repetir las que comparten varios clientes, y los clientes
 // sin una carpeta de usuario documentada.
 func skillTargets(plan Plan, env environment) (targets []skillTarget, unsupported []string) {
-	seen := map[string]bool{}
+	index := map[string]int{}
 	for _, client := range plan.Clients {
 		roots := env.userSkillRoots(client, plan.profiles())
 		if len(roots) == 0 {
 			unsupported = append(unsupported, client.Name)
 		}
 		for _, root := range roots {
-			if !seen[root] {
-				seen[root] = true
-				targets = append(targets, skillTarget{root, client.Name})
+			if i, ok := index[root]; ok {
+				targets[i].clients = append(targets[i].clients, client.Name)
+				continue
 			}
+			index[root] = len(targets)
+			targets = append(targets, skillTarget{root, []string{client.Name}})
 		}
 	}
 	return targets, unsupported
@@ -61,8 +66,11 @@ func installSkills(plan Plan, env environment, ui UI) ([]string, error) {
 		}
 		ui.Info(fmt.Sprintf(text("Skill instalada en %s", "Skill installed at %s"), path))
 		installed = append(installed, path)
-		if err := recordInstallation(env, target.client, kindSkill, path); err != nil {
-			return installed, err
+		// una entrada por cliente: si no, al reabrir la ventana solo el primero se vería elegido
+		for _, client := range target.clients {
+			if err := recordInstallation(env, client, kindSkill, path); err != nil {
+				return installed, err
+			}
 		}
 	}
 	return installed, nil

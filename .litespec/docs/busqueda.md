@@ -29,7 +29,7 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
 - **Escrituras sin espacios:** chino, japonés, tailandés, laosiano, jemer y birmano se parten con ICU4X (`tokenize::segment`). Un kanji suelto es palabra; lo que es solo hiragana no. `--words` sin patrón usa esas palabras desde 2 caracteres (`run/mod.rs::words_search`).
   - Stopwords en una sola lista, sin detectar idioma: inglés, español, chino, tailandés, coreano, italiano, alemán, ruso, árabe e hindi.
   - `fold` (`tokenize.rs`, con `fold_tokens` y `squeeze`): NFKC, quita acentos solo en latín, griego y cirílico; en árabe saca harakat, tatweel y variantes de alef. El índice y `retrieve` no lo usan (el regex de candidatos corre sobre el texto crudo).
-  - No se usan (miden peor): bigramas, coincidencia parcial, cortar oraciones en `。！？؟।` y los stemmers de `rust-stemmers` ([bench/dev/multilingue.md](../../bench/dev/multilingue.md)).
+  - No se usan (miden peor): bigramas, coincidencia parcial, cortar oraciones en `。！？؟।` y los stemmers de `rust-stemmers` ([bench/archive/dev/multilingue.md](../../bench/archive/dev/multilingue.md)).
 - **Scoring:**
   - BM25F por campos (name 3, signature 2, doc 1.5, body 1, path 0.5; k1 1.2, b 0.75), más cobertura IDF (0.70) y bonos de nombre (0.15) y ruta (0.05).
   - Bono de definición (0.3) o declaración (0.1) si el fragmento define un identificador de la consulta y ya es de relevancia media.

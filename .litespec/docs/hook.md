@@ -1,6 +1,6 @@
 # Hook
 
-El agente llama a `unicorn hook pre-tool|session-start --agent claude|codex|qwen|qoder|devin|gemini` (oculto) con el JSON del evento por stdin. El CLI lo atiende sin clap (`unicorn-cli/src/hook.rs`, `run/wrap.rs`) y el Manager lo escribe en la configuración de cada cliente (`installer/hooks.go`).
+El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|codex|qwen|qoder|devin|gemini|copilot|pi` (oculto) con el JSON del evento por stdin. El CLI lo atiende sin clap (`unicorn-cli/src/hook.rs`, `run/wrap.rs`) y el Manager lo escribe en la configuración de cada cliente (`installer/hooks.go`).
 
 ## Qué responde (`hook.rs`)
 
@@ -11,7 +11,7 @@ El agente llama a `unicorn hook pre-tool|session-start --agent claude|codex|qwen
   - Comprimidos (`run/archives.rs::translate`, en todas las shells): `unzip -l/-v/-Z1`, `zipinfo`, `tar -t…f` y `7z l` se envuelven y Unicorn los responde como `find ARCHIVO`; `unzip -p/-c ARCHIVO m…` y `tar -x…Of ARCHIVO m…`, como `cat ARCHIVO/m`. Extraer o crear (`unzip x.zip`, `tar -xf`, `7z x`, `Expand-Archive`) no se toca.
   - Los nombres dependen de la shell: `ls`, `cat`, `find`, `curl`, `wget`, `tree` solo en bash; `dir`, `type`, `gc` solo en PowerShell; `findstr` en PowerShell y con shell desconocida (Git Bash convierte `/S` en una ruta); `fd`, `git grep` en todas. Con shell desconocida (agentes que no son Claude, en Windows; Codex manda `command` como string sin la shell), solo los que no son alias de otra cosa.
   - En PowerShell, `ls` y `cat` se reescriben con su cmdlet (`unicorn Get-ChildItem …`, `unicorn Get-Content …`); `curl` no se toca (es `Invoke-WebRequest` o `curl.exe` según la versión).
-  - Respuesta por agente: Claude y los de su formato **sin decisión** de permiso (las reglas del agente siguen valiendo); Codex con `permissionDecision: "allow"` (lo exige); Gemini en `hookSpecificOutput.tool_input` (`BeforeTool`).
+  - Respuesta por agente: Claude y los de su formato **sin decisión** de permiso (las reglas del agente siguen valiendo); Codex con `permissionDecision: "allow"` (lo exige); Pi en el formato de Claude, con sus nombres de herramienta (`bash`, que es bash también en Windows, y `powershell`); Gemini en `hookSpecificOutput.tool_input` (`BeforeTool`).
 - **Búsqueda y listado nativos** (`hook.rs::native_search`): se niegan con el comando de Unicorn que los reemplaza. La lectura nativa (`Read`, `read_file`) no se toca, salvo el `Read` de Claude Code sobre un documento o un comprimido (`hook.rs::opaque_read`), que no sabe abrirlos: se niega con `unicorn cat ARCHIVO --words "<key terms>"` o `unicorn ls ARCHIVO`. Lo demás: los agentes la exigen antes de editar.
 
   | Agente | Herramienta | Reemplazo |
@@ -22,6 +22,7 @@ El agente llama a `unicorn hook pre-tool|session-start --agent claude|codex|qwen
   | Gemini | `glob`, `list_directory` | `unicorn rg --files -g …`, `unicorn ls …` |
   | Qwen | `grep_search` (`pattern`, `path`, `glob`) | `unicorn rg -n …` |
   | Qwen | `glob`, `list_directory` | `unicorn rg --files -g …`, `unicorn ls …` |
+  | Pi | `grep` (`pattern`, `path`, `glob`), `find`, `ls` (apagadas por defecto en Pi) | `unicorn rg -n …`, `unicorn rg --files -g …`, `unicorn ls …` |
 
   - El motivo de la búsqueda de contenido sugiere `--words` sin escribir un valor de ejemplo (la IA copia el `"..."` de un ejemplo).
   - Sin patrón: nada.
@@ -35,6 +36,7 @@ El agente llama a `unicorn hook pre-tool|session-start --agent claude|codex|qwen
 - **`post-tool`** (`hook.rs::shell_run`, `run/after.rs`): el comando de terminal ya corrió tal cual (un script, un bucle, un pipe que `pre-tool` no reescribe). Si la salida es grande, Unicorn la reemplaza por una versión achicada; si no, no imprime nada y la IA recibe la original.
   - Agentes (paso 00 de [salida-post-ejecucion](../archived/2612071513-salida-post-ejecucion/00-agentes.md)):
     - Claude Code (`PostToolUse`, `Bash|PowerShell`): `tool_response.stdout`. Con más de ~30.000 caracteres, Claude Code guarda la salida en su archivo y el hook recibe `stdout` cortado, con `persistedOutputPath` y `persistedOutputSize`: Unicorn lee ese archivo (hasta 32 MB). Responde `updatedToolOutput` con la respuesta original, solo `stdout` cambiado y sin los dos campos de salida guardada.
+    - Pi (`tool_result` de `bash`/`powershell`, desde su extensión): `tool_response.stdout` con lo que Pi dejó y `persistedOutputPath` con su archivo de salida completa (`details.fullOutputPath`); responde `updatedToolOutput` como Claude Code y la extensión cambia el texto de `content`.
     - Copilot CLI (`postToolUse`, `bash|powershell`): `toolArgs` es texto JSON y la salida está en `toolResult.textResultForLlm`. Responde `modifiedResult`.
     - Quedan afuera los que no pueden reemplazar la salida: Codex, Qwen y Cursor (solo agregan contexto, que suma tokens), Gemini (el reemplazo le llega a la IA como `Tool result blocked`, un error) y OpenCode (plugin JS con una API que cambió entre v1 y v2).
   - Cuándo interviene (`after::reduce`):
@@ -58,6 +60,7 @@ El agente llama a `unicorn hook pre-tool|session-start --agent claude|codex|qwen
 ## Qué escribe el Manager (`hooks.go`, `clients.go`)
 
 - **Por cliente** (los perfiles de Claude Code y Codex, en [instalador.md](instalador.md)): Claude Code (`PreToolUse`, matcher `Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit`, más un grupo `Read` con un handler por extensión de documento o comprimido y `"if": "Read(*.docx)"`…: el hook solo se lanza para esos archivos; y `PostToolUse` con `Bash|PowerShell`), GitHub Copilot (solo `postToolUse`, `bash|powershell`, en un archivo propio `~/.copilot/hooks/unicorn.json` o `$COPILOT_HOME/hooks/unicorn.json`, con `version: 1` y handlers sueltos; desinstalar lo borra), Codex (`PreToolUse` `Bash`), Qwen Code (`~/.qwen/settings.json`, `run_shell_command|grep_search|glob|list_directory|web_search|web_fetch`), Qoder CLI (`~/.qoder/settings.json`, `Bash`), Devin Local (`%APPDATA%\devin\config.json` en Windows, `~/.config/devin/config.json` en los demás; `exec`) y Gemini CLI (`~/.gemini/settings.json`, `BeforeTool`, `run_shell_command|grep_search|search_file_content|glob|list_directory|google_web_search|web_fetch`); todos con `SessionStart`. Formatos: paso 00 de [unicorn-hooks](../archived/2612031030-unicorn-hooks/00-formatos.md), [unicorn-web](../archived/2612031700-unicorn-web/00-formatos.md) y [unicorn-captar-herramientas](../archived/2612050527-unicorn-captar-herramientas/00-formatos.md); el campo `if` de Claude Code, en [unicorn-documentos-mejoras](../archived/2612060459-unicorn-documentos-mejoras/spec.md).
+- **Pi** no tiene hooks en JSON: el Manager escribe la extensión `<agent-dir>/extensions/unicorn.ts` (`~/.pi/agent` o `PI_CODING_AGENT_DIR`; plantilla `installer/pi_extension.ts`, en inglés). Arma el evento al estilo Claude Code con los nombres de Pi, llama a `unicorn hook` sin shell (la ruta del binario va tal cual, con espacios) y aplica la respuesta: `tool_call` cambia `input.command` o bloquea `grep`/`find`/`ls`, `tool_result` reemplaza la salida de `bash`/`powershell` sin error, y la guía de `session-start` se pide una vez y se agrega igual al `systemPrompt` en cada `before_agent_start` (no rompe la caché; un mensaje quedaría en cada sesión). Falla abierta: error, JSON inválido o más de 5 s dejan la herramienta igual; Esc corta la llamada. La primera línea es la marca: reinstalar la reemplaza, desmarcar o desinstalar la borra, y un `unicorn.ts` sin la marca no se toca (paso manual). Aviso: reiniciar Pi o `/reload`. Formatos: paso 00 de [hook-pi](../archived/2612081530-hook-pi/00-formatos.md).
 - Por evento, un grupo `{"matcher", "hooks": [{"type": "command", "command": "<bin> hook <evento> --agent <cliente>"}]}`. `<bin>` es la ruta del binario con `/`; si tiene espacios, `unicorn` del PATH, y si además no está en el PATH, avisa.
 - Reinstalar reemplaza el grupo de unicorn (`isUnicornGroup`, que también reconoce el handler suelto de Copilot), no lo duplica. Avisos: Codex pide aprobarlo con `/hooks`; Qoder necesita reiniciar el IDE; Copilot CLI, reiniciar la CLI.
 
@@ -66,4 +69,5 @@ El agente llama a `unicorn hook pre-tool|session-start --agent claude|codex|qwen
 - Prueba a mano en cada cliente instalado, después de reinstalar los hooks: una búsqueda nativa, un `rg … | head` y una búsqueda web pasan por Unicorn.
 - `fd` con el programa real; en la PC de desarrollo no está instalado y solo se probó el error.
 - Qoder y Devin: campos de sus herramientas de búsqueda y web sin confirmar, por eso quedan solo con la skill.
+- Pi real: la extensión se probó con un Pi simulado en Node 26 y el binario de debug (reescritura, bloqueo de `grep`, achique de 386 KB a 3 KB, binario ausente); falta en un Pi instalado.
 - `post-tool` en un Claude Code y un Copilot CLI reales (la forma de la respuesta se probó con eventos armados según la documentación). Latencia medida en build de depuración: ~20–80 ms con salidas chicas o medianas; 5–8 s con 4 MB (44k rutas) o con el ranking de 2.300 coincidencias. Falta medir en release.

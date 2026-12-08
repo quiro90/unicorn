@@ -33,7 +33,7 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 - **Memoria de sesiones:** primera versión cerrada; mejoras posibles y lo que falta verificar (semana de uso real) en [memoria.md](memoria.md#mejoras-posibles). Agentes nuevos: probar «Procesar ahora» con MiniMax y OpenCode en el Manager, y confirmar con sesiones reales Qoder, Qwen, Copilot CLI, Gemini CLI, Cursor y Antigravity ([memoria.md](memoria.md#sin-verificar), [spec](../archived/2612070550-sesiones-orden-y-agentes/spec.md)).
 - **Memoria corta por agente:** probar en Linux y macOS (solo se probó en Windows con Claude Code) y con Codex u otro agente sin variable de sesión ([memoria.md](memoria.md#memoria-corta-memoryrecentrs-agentrs)).
 - **Tests que escriben en `~/.unicorn/tmp`:** una corrida de `cargo test` dejó `tmp/strikes.json` en la carpeta real (rutas `unicorn-run-*` de los fixtures de `run/`). Los tests no tienen que tocar el estado real.
-- **Medición semántica:** `admin eval` con Blink y la prueba con opencode y un modelo chico; formato en [bench/dev/BENCHMARKS.md](../../bench/dev/BENCHMARKS.md).
+- **Medición semántica:** `admin eval` con Blink y la prueba con opencode y un modelo chico; formato en [bench/archive/dev/BENCHMARKS.md](../../bench/archive/dev/BENCHMARKS.md).
 - **Recall semántico:** índice de vectores incremental con Blink para lo que el léxico no trae en el top 30 ([semantica.md](semantica.md)); medir antes el tiempo de indexar un repo mediano.
 - **Línea `often used with`:** verificar los candidatos también con Blink, no solo por palabras ([memoria.md](memoria.md)).
 - **Bench con agentes y trazas:** feature de Cargo `trace` (solo a pedido) con tiempos por etapa en JSONL; ahí entra lo no medido de la memoria de archivos y del Manager.
@@ -43,4 +43,5 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 - **Binarios, documentos y web** (en espera de medir el ahorro real): extensiones como sinónimos, metadatos en `find`/`ls`, aviso de binarios en texto, PDF con `pdftotext`/`rga`, `alt`/`figcaption` y `/llms.txt` en la web.
 - **Gemma para documentos largos:** comparar con el extractor si el LLM local de la memoria de sesiones resume mejor páginas y documentos, y a qué costo de tiempo.
 - **Otros motores para la memoria de sesiones:** un proveedor online u otros modelos locales además de Gemma con `llama-server`.
-- **Prueba a mano en Windows** del Manager y de los hooks en cada cliente (ver "Sin verificar" en cada nota).
+- **Prueba a mano en Windows** del Manager y de los hooks en cada cliente (ver "Sin verificar" en cada nota). Incluye activar y desmarcar Zed, DAEX y Pi en la ventana, que comparten `~/.agents/skills` ([instalador.md](instalador.md), [spec](../archived/2612081400-agentes-zed-daex-pi/spec.md)).
+- **Hook de Pi:** probarlo en un Pi instalado ([hook.md](hook.md), [spec archivado](../archived/2612081530-hook-pi/spec.md)).

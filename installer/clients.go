@@ -15,6 +15,10 @@ type Client struct {
 	// UserSkills es la carpeta de skills relativa al home del usuario; vacía si el cliente no
 	// tiene una confirmada.
 	UserSkills string
+	// detectDir es la carpeta que delata al cliente cuando la de sus skills es compartida
+	// (~/.agents): sin ella, todos los que la comparten se verían instalados. Los clientes con
+	// perfiles no la necesitan: se detectan por sus perfiles.
+	detectDir func(env environment, client Client) string
 
 	// ConfigEnv es la variable de entorno documentada que mueve la carpeta de
 	// configuración de usuario del cliente (vacía si no hay una). Con la
@@ -54,8 +58,8 @@ const (
 
 // clients son los agentes que conoce el manager, en el orden de la ventana. Las carpetas de
 // usuario, las variables de directorio y los formatos de hooks salen de la documentación
-// oficial de cada cliente (2026-11-28); Devin Local, ADE y Zed no tienen carpeta
-// de skills confirmada.
+// oficial de cada cliente (2026-11-28; Zed, DAEX y Pi, 2026-12-08); Devin Local no tiene
+// carpeta de skills confirmada. Codex, Zed, DAEX y Pi comparten ~/.agents/skills.
 var clients = []Client{
 	{Name: codexName, UserSkills: ".agents/skills", profile: codexProfile, // CODEX_HOME: codexProfiles
 		hook: &hookSpec{agent: "codex", profileFile: "hooks.json", root: hooksRoot,
@@ -67,7 +71,7 @@ var clients = []Client{
 				postTool("PostToolUse", "Bash|PowerShell"), sessionStart}}},
 	// Copilot CLI: solo el hook post-ejecución (reemplaza la salida con `modifiedResult`)
 	{Name: "GitHub Copilot", UserSkills: ".copilot/skills", ConfigEnv: "COPILOT_HOME", ConfigDir: ".copilot",
-		hook: &hookSpec{agent: "copilot", userFile: ".copilot/hooks/unicorn.json", root: hooksRoot, ownFile: true,
+		hook: &hookSpec{agent: "copilot", userFile: ".copilot/hooks/unicorn.json", root: hooksRoot, file: ownJSON,
 			events: []hookEvent{postTool("postToolUse", "bash|powershell")}},
 		note: [2]string{"Copilot CLI: reinicia la CLI para que lea el hook.", "Copilot CLI: restart the CLI so it loads the hook."}},
 	{Name: "Cursor", UserSkills: ".cursor/skills"},
@@ -87,9 +91,22 @@ var clients = []Client{
 	{Name: "Devin Local",
 		hook: &hookSpec{agent: "devin", appConfig: "devin/config.json", root: hooksRoot,
 			events: []hookEvent{preTool("PreToolUse", "exec"), sessionStart}}},
-	{Name: "ADE"},
-	{Name: "Zed"},
+	// DAEX (antes ADE) guarda sus datos en ~/.daex; Zed, su configuración en la de aplicaciones.
+	{Name: "DAEX", UserSkills: ".agents/skills", detectDir: inHome(".daex")},
+	{Name: "Zed", UserSkills: ".agents/skills", detectDir: func(env environment, _ Client) string { return env.appConfigPath("zed") }},
+	// Pi también lee ~/.pi/agent/skills; la compartida evita una copia más. Su hook es una
+	// extensión TypeScript (pi.go); PI_CODING_AGENT_DIR mueve ~/.pi/agent.
+	{Name: "Pi", UserSkills: ".agents/skills", detectDir: inHome(".pi/agent"),
+		ConfigEnv: "PI_CODING_AGENT_DIR", ConfigDir: ".pi/agent",
+		hook: &hookSpec{agent: "pi", userFile: ".pi/agent/extensions/unicorn.ts", file: tsExtension},
+		note: [2]string{"Pi: reinicia Pi o usa /reload para cargar la extensión.", "Pi: restart Pi or run /reload to load the extension."}},
 	{Name: minimaxName, UserSkills: ".minimax/skills", profile: minimaxProfile, profileSkills: "skills"},
+}
+
+// inHome es una carpeta de detección relativa al home; la variable del cliente la mueve como a
+// sus demás rutas de usuario.
+func inHome(rel string) func(env environment, client Client) string {
+	return func(env environment, client Client) string { return env.userPath(client, rel) }
 }
 
 func indexOfClient(name string) int {
@@ -136,8 +153,9 @@ func defaultClients(env environment) []Client {
 func (env environment) userPath(client Client, rel string) string {
 	if client.ConfigEnv != "" {
 		if base := env.getenv(client.ConfigEnv); base != "" {
-			if rest, ok := strings.CutPrefix(rel, client.ConfigDir+"/"); ok {
-				return filepath.Join(base, client.EnvSubdir, filepath.FromSlash(rest))
+			// la carpeta de configuración misma o algo adentro
+			if rest, ok := strings.CutPrefix(rel+"/", client.ConfigDir+"/"); ok {
+				return filepath.Join(base, client.EnvSubdir, filepath.FromSlash(strings.TrimSuffix(rest, "/")))
 			}
 		}
 	}
@@ -208,6 +226,19 @@ func (env environment) minimaxProfiles() []string {
 // allProfiles son todas las carpetas que hay en el equipo (para desinstalar).
 func (env environment) allProfiles() profiles {
 	return profiles{env.claudeProfiles(), env.codexProfiles(), env.minimaxProfiles()}
+}
+
+// profilesOf son las carpetas de una familia de perfiles que hay en el equipo.
+func (env environment) profilesOf(kind profileKind) []string {
+	switch kind {
+	case claudeProfile:
+		return env.claudeProfiles()
+	case codexProfile:
+		return env.codexProfiles()
+	case minimaxProfile:
+		return env.minimaxProfiles()
+	}
+	return nil
 }
 
 // of son los perfiles elegidos de una familia.

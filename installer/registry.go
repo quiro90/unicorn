@@ -25,8 +25,8 @@ type installRegistry struct {
 	Items       []installation `json:"items"`
 }
 
-// installation es la skill o los hooks de un cliente, o el acceso directo. File es la clave del
-// registro.
+// installation es la skill o los hooks de un cliente, o el acceso directo. La clave del registro
+// es Client y File: una carpeta de skills compartida tiene una entrada por cliente.
 type installation struct {
 	Client      string    `json:"client"`
 	Kind        string    `json:"kind"`
@@ -87,8 +87,8 @@ func readRegistry(home string) ([]installation, error) {
 	return slices.DeleteFunc(reg.Items, func(entry installation) bool { return !entry.stillInstalled() }), nil
 }
 
-// recordInstallation agrega o actualiza (por File) la entrada del archivo que el instalador
-// acaba de escribir.
+// recordInstallation agrega o actualiza (por cliente y archivo) la entrada del archivo que el
+// instalador acaba de escribir.
 func recordInstallation(env environment, client, kind, file string) error {
 	entry := installation{Client: client, Kind: kind, File: file, InstalledAt: time.Now().UTC()}
 	reg, err := loadRegistry(env.home)
@@ -96,11 +96,24 @@ func recordInstallation(env environment, client, kind, file string) error {
 		return err
 	}
 	reg.Items = slices.DeleteFunc(reg.Items, func(old installation) bool { return !old.stillInstalled() })
-	if i := slices.IndexFunc(reg.Items, func(old installation) bool { return old.File == file }); i >= 0 {
+	if i := slices.IndexFunc(reg.Items, func(old installation) bool { return old.Client == client && old.File == file }); i >= 0 {
 		reg.Items[i] = entry
 	} else {
 		reg.Items = append(reg.Items, entry)
 	}
+	return saveRegistry(env.home, reg)
+}
+
+// forgetClientsExcept quita del registro las skills y hooks de los clientes que no están en
+// chosen. Los archivos no se tocan: una carpeta compartida sigue para los clientes elegidos.
+func forgetClientsExcept(env environment, chosen []Client) error {
+	reg, err := loadRegistry(env.home)
+	if err != nil {
+		return err
+	}
+	reg.Items = slices.DeleteFunc(reg.Items, func(entry installation) bool {
+		return entry.Kind != kindShortcut && !slices.ContainsFunc(chosen, func(c Client) bool { return c.Name == entry.Client })
+	})
 	return saveRegistry(env.home, reg)
 }
 

@@ -18,7 +18,7 @@ Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** a
 - **Integración con agentes:** todos los clientes (14 en total) reciben una skill breve, y los que lo permiten también un **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… pasan por Unicorn solos, la búsqueda web propia del agente (WebSearch, WebFetch) va a `unicorn web` y cada sesión empieza con la guía corta de uso (y, con la memoria de sesiones activada, los temas abiertos del proyecto).
 - **Seguro por defecto:** los argumentos nunca pasan por un shell, lo que no es lectura (`find -delete`, `sed -i`, `rg --pre`…) ejecuta la herramienta real tal cual para que valgan los permisos del propio agente, las claves de API viven solo en el almacén seguro del sistema, los archivos `.env*`, las claves y los certificados nunca aparecen en los resultados, y la memoria de sesiones tapa los secretos (claves de API, tokens, `Bearer …`, contraseñas, claves privadas) antes de que el modelo local lea una conversación. Unicorn solo sale a la red cuando el agente corre `unicorn web`, `curl`, `wget` o `Invoke-WebRequest`; la búsqueda local y las dos memorias nunca salen del equipo.
 
-> **Experimental (v0.5.6).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
+> **Experimental (v0.5.8).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
 
 ## Cómo usa los modelos
 
@@ -68,7 +68,7 @@ unicorn <comando que el agente ya conoce> ... [--words "..."] [--weight "..."]
 | Archivos | `unicorn find ...` · `unicorn fd ...` · `unicorn ls ...` · `unicorn tree ...` · PowerShell `unicorn Get-ChildItem ...` |
 | Lectura | `unicorn cat ...` · `head` · `tail` · `sed ...` · PowerShell `unicorn Get-Content ...`; también `ARCHIVO:A-B` (un rango) y `ARCHIVO#nombre` (una definición entera por nombre) |
 | Web | `unicorn web "pregunta"` · `unicorn web URL ["pregunta"]` · `unicorn curl ...` · `unicorn wget ...` · `unicorn Invoke-WebRequest ...` (`iwr`) |
-| Memoria de sesiones | `unicorn recall "tema"` (este proyecto) · `--project RUTA` · `--all` (todos los proyectos) · `--history` (también las líneas reemplazadas). [Referencia de la CLI](.litespec/docs/cli.md) |
+| Memoria de sesiones | `unicorn recall "tema"` (este proyecto) · `--project RUTA` · `--all` (todos los proyectos) · `--history` (también las líneas reemplazadas) · `--since 3d` / `--until 2026-12-01` (días enteros en UTC; sin tema, qué se trabajó). [Referencia de la CLI](.litespec/docs/cli.md) |
 
 ```
 unicorn rg -n -i "k1|bm25" crates/ --words "bm25 k1 b parameters"   # la herramienta encuentra las líneas, las palabras las ordenan
@@ -223,7 +223,7 @@ Todo queda en `out/` (no se versiona): `unicorn[.exe]` y `unicorn-manager[.exe]`
 | `crates/unicorn-cli` | Binario `unicorn` (CLI, `recall`, `stats`, `admin` y `hook`) |
 | `installer/` | Unicorn Manager: Go + Wails 3, frontend Svelte en `installer/frontend/` |
 | `skills/unicorn/SKILL.md` | Skill para agentes; el mismo texto es la guía que da el hook al iniciar sesión |
-| `bench/` | Kit portable de benchmark con agentes ([README](bench/README.md)) |
+| `bench/` | Suite de usos generales e histórico de benchmarks ([README](bench/README.md)) |
 | `.litespec/` | Specs y documentación viva ([índice](.litespec/docs/index.md)) |
 
 ## Licencia

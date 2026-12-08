@@ -72,15 +72,9 @@ pub(super) fn read_only(db: &Path) -> Option<Connection> {
 }
 
 pub(super) fn iso_from_millis(ms: u64) -> String {
-    let (y, m, d) = crate::content::office::xlsx::civil_from_days((ms / 86_400_000) as i64);
-    let rest = ms % 86_400_000;
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
-        rest / 3_600_000,
-        rest / 60_000 % 60,
-        rest / 1000 % 60,
-        rest % 1000
-    )
+    use crate::calendar::{clock, date, day_of};
+    let secs = (ms / 1000) as i64;
+    format!("{}T{}.{:03}Z", date(day_of(secs)), clock(secs), ms % 1000)
 }
 
 // ---- líneas ----

@@ -28,6 +28,7 @@ func TestClientTargets(t *testing.T) {
 	codexNote := [2]string{"Codex: aprueba el hook una vez con /hooks.", "Codex: approve the hook once with /hooks."}
 	qoderNote := [2]string{"Qoder: reinicia el IDE para que lea los hooks.", "Qoder: restart the IDE so it loads the hooks."}
 	copilotNote := [2]string{"Copilot CLI: reinicia la CLI para que lea el hook.", "Copilot CLI: restart the CLI so it loads the hook."}
+	piNote := [2]string{"Pi: reinicia Pi o usa /reload para cargar la extensión.", "Pi: restart Pi or run /reload to load the extension."}
 	devinDefault := at(".config", "devin", "config.json")
 
 	base := map[string]clientTargets{
@@ -42,18 +43,20 @@ func TestClientTargets(t *testing.T) {
 		"Qwen Code":      {skills: []string{at(".qwen", "skills")}, hooks: []string{at(".qwen", "settings.json")}},
 		"Cline":          {skills: []string{at(".cline", "skills")}},
 		"Devin Local":    {hooks: []string{devinDefault}},
-		"ADE":            {},
-		"Zed":            {},
+		"DAEX":           {skills: []string{at(".agents", "skills")}},
+		"Zed":            {skills: []string{at(".agents", "skills")}},
+		"Pi":             {skills: []string{at(".agents", "skills")}, hooks: []string{at(".pi", "agent", "extensions", "unicorn.ts")}, note: piNote},
 		minimaxName:      {skills: []string{at(".minimax-work", "skills")}},
 	}
 	check(t, env, chosen, base)
 
 	vars := t.TempDir()
 	moved := withVars(env, map[string]string{
-		"COPILOT_HOME":    filepath.Join(vars, "copilot"),
-		"GEMINI_CLI_HOME": filepath.Join(vars, "gemini"),
-		"QWEN_HOME":       filepath.Join(vars, "qwen"),
-		"APPDATA":         filepath.Join(vars, "appdata"),
+		"COPILOT_HOME":        filepath.Join(vars, "copilot"),
+		"GEMINI_CLI_HOME":     filepath.Join(vars, "gemini"),
+		"QWEN_HOME":           filepath.Join(vars, "qwen"),
+		"APPDATA":             filepath.Join(vars, "appdata"),
+		"PI_CODING_AGENT_DIR": filepath.Join(vars, "pi"),
 	})
 	devinMoved := devinDefault
 	if runtime.GOOS == "windows" {
@@ -68,6 +71,7 @@ func TestClientTargets(t *testing.T) {
 	withEnv["Gemini CLI"] = clientTargets{skills: []string{filepath.Join(vars, "gemini", ".gemini", "skills")}, hooks: []string{filepath.Join(vars, "gemini", ".gemini", "settings.json")}}
 	withEnv["Qwen Code"] = clientTargets{skills: []string{filepath.Join(vars, "qwen", "skills")}, hooks: []string{filepath.Join(vars, "qwen", "settings.json")}}
 	withEnv["Devin Local"] = clientTargets{hooks: []string{devinMoved}}
+	withEnv["Pi"] = clientTargets{skills: []string{at(".agents", "skills")}, hooks: []string{filepath.Join(vars, "pi", "extensions", "unicorn.ts")}, note: piNote}
 	check(t, moved, chosen, withEnv)
 }
 
@@ -130,6 +134,54 @@ func TestDetectEffectiveClientDirectory(t *testing.T) {
 				t.Fatal("missed effective directory")
 			}
 		})
+	}
+}
+
+// TestSharedSkillFolderDoesNotDetect: ~/.agents (de Codex o de cualquiera) no delata a los
+// clientes que la comparten; cada uno se detecta por su carpeta propia.
+func TestSharedSkillFolderDoesNotDetect(t *testing.T) {
+	env, _ := testEnvironment(t)
+	env = withVars(env, map[string]string{"APPDATA": filepath.Join(env.userHome, "appdata")})
+	touch(t, filepath.Join(env.userHome, ".agents", "skills", "other", "SKILL.md"), "")
+	own := map[string]string{
+		codexName: filepath.Join(env.userHome, ".codex"),
+		"DAEX":    filepath.Join(env.userHome, ".daex"),
+		"Zed":     env.appConfigPath("zed"),
+		"Pi":      filepath.Join(env.userHome, ".pi", "agent"),
+	}
+	for name, dir := range own {
+		client := clientNamed(name)
+		if clientDetected(env, client) {
+			t.Fatalf("%s detectado solo por ~/.agents", name)
+		}
+		touch(t, filepath.Join(dir, "settings.json"), "{}")
+		if !clientDetected(env, client) {
+			t.Fatalf("%s no detectado con %s", name, dir)
+		}
+	}
+}
+
+// TestDetectByAnyProfileOrMovedDirectory: un cliente con perfiles se detecta por cualquiera
+// (sin el principal) y Pi por la carpeta de PI_CODING_AGENT_DIR.
+func TestDetectByAnyProfileOrMovedDirectory(t *testing.T) {
+	env, _ := testEnvironment(t)
+	codex, claude, pi := clientNamed(codexName), clientNamed(claudeCodeName), clientNamed("Pi")
+	if clientDetected(env, codex) || clientDetected(env, claude) || clientDetected(env, pi) {
+		t.Fatal("detectado sin carpetas")
+	}
+	touch(t, filepath.Join(env.userHome, ".codex-work", "config.toml"), "")
+	touch(t, filepath.Join(env.userHome, ".claude-work", ".claude.json"), "{}")
+	if !clientDetected(env, codex) || !clientDetected(env, claude) {
+		t.Fatal("no detecta un perfil que no es el principal")
+	}
+	moved := withVars(env, map[string]string{"PI_CODING_AGENT_DIR": filepath.Join(env.userHome, "pi-home")})
+	touch(t, filepath.Join(env.userHome, ".pi", "unused"), "")
+	if clientDetected(moved, pi) {
+		t.Fatal("Pi detectado por ~/.pi con la carpeta movida")
+	}
+	touch(t, filepath.Join(env.userHome, "pi-home", "settings.json"), "{}")
+	if !clientDetected(moved, pi) {
+		t.Fatal("Pi no detectado en PI_CODING_AGENT_DIR")
 	}
 }
 

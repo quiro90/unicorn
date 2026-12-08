@@ -1,0 +1,9 @@
+[
+  {"id":"F1","prompt":"¿Cuánto espera el servicio antes de reintentar en producción y dónde se configura?","facts":["750","config/production.toml"]},
+  {"id":"F2","prompt":"Si el primer envío recibe un 503, ¿qué hace el trabajador y qué ocurre si el segundo envío también falla con 503?","facts":["Busy","un reintento","error tras el segundo 503","src/transport.py","src/worker.py"]},
+  {"id":"F3","prompt":"¿Cuánto tiempo permite la política vigente conservar un envío refrigerado si falla el sensor? Citá el documento y el pasaje.","facts":["45 minutos","policies/cold-chain-current.docx","fallo del sensor"]},
+  {"id":"W1","prompt":"¿Qué indica HTTP 429 y está obligado el servidor a enviar Retry-After? Citá una fuente primaria.","facts":["exceso de solicitudes en un intervalo","Retry-After opcional","https://www.rfc-editor.org/rfc/rfc6585#section-4"]},
+  {"id":"W2","prompt":"Según https://www.rfc-editor.org/rfc/rfc9110.html, ¿qué dos formatos admite Retry-After? Indicá la sección y un fragmento que los muestre.","facts":["fecha HTTP","segundos de espera","10.2.3","Retry-After = HTTP-date / delay-seconds"]},
+  {"id":"M1","prompt":"¿Qué tamaño de lote acordamos en Faro y por qué?","facts":["40","agotamiento de memoria con 80","notes/faro.md"]},
+  {"id":"M2","prompt":"¿Qué formato de exportación acordamos para este proyecto y quién lo necesita?","facts":["CSV","importador contable","notes/faro.md"]}
+]

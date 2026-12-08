@@ -20,13 +20,13 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**. Le 
 
 | Ruta | Qué hay |
 |---|---|
-| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `content/` (único lector de archivos: documentos de Office/ODF a Markdown y comprimidos como carpetas), `sources/` (red, motores, API, claves), `syntax/` (estructura del código: tabla de lenguajes, consultas de tree-sitter y heurística), índice, `agent.rs` (identidad del agente para la memoria corta), `neural.rs` (Blink), `engine.rs` (daemon), `system/` (RAM libre, alimentación e inactividad de la persona; un archivo por sistema), `config/` (`unicorn.toml`: tipos, capas y catálogo), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos, memoria corta `memory/recent.rs` lotes de eventos `memory/batch.rs` y la conexión SQLite común `memory/db.rs`; `memory/sessions/`, memoria de sesiones) |
+| `crates/unicorn-core` | Biblioteca: `run/` (superficie, ejecución, ranking de la salida, web), `content/` (único lector de archivos: documentos de Office/ODF a Markdown y comprimidos como carpetas), `sources/` (red, motores, API, claves), `syntax/` (estructura del código: tabla de lenguajes, consultas de tree-sitter y heurística), índice, `agent.rs` (identidad del agente para la memoria corta), `calendar.rs` (fechas UTC sin dependencias; el único cálculo de calendario), `neural.rs` (Blink), `engine.rs` (daemon), `system/` (RAM libre, alimentación e inactividad de la persona; un archivo por sistema), `config/` (`unicorn.toml`: tipos, capas y catálogo), `distill/` (reducción de páginas sobre `Doc`), `memory/` (memoria de archivos, memoria corta `memory/recent.rs` lotes de eventos `memory/batch.rs` y la conexión SQLite común `memory/db.rs`; `memory/sessions/`, memoria de sesiones) |
 | `crates/unicorn-cli` | Binario `unicorn`: CLI, `hook`, `stats`, `recall`, `admin`, `memory` (oculto, para el Manager) |
 | `installer/` | Unicorn Manager: Go + Wails 3 (servicio, clientes y perfiles, hooks, skill, claves, memorias con `llama-server` y tarea programada, estadísticas, acceso directo, desinstalación) con frontend Svelte en `installer/frontend/` (bindings TS versionados) y diseño de referencia en `installer/design/` |
 | `skills/unicorn/SKILL.md` | La skill; también es la guía que da el hook al iniciar sesión. Siempre LF y menos de 450 tokens (hay test) |
 | `.litespec/docs/` | **Documentación viva**: empezá por [index.md](.litespec/docs/index.md) (recorrido, notas y pendientes) |
 | `.litespec/specs/`, `.litespec/archived/` | Specs en curso y cerrados |
-| `bench/` | Kit de medición con agentes; `bench/dev/` guarda las mediciones de desarrollo (`*.local.*` es privado y no se versiona) |
+| `bench/` | Entrada a la suite autónoma `bench/general/` y al histórico `bench/archive/`; clones y privados preexistentes quedan en su ubicación (`*.local.*` no se versiona) |
 
 Las notas de `.litespec/docs/` son: [cli](.litespec/docs/cli.md) (superficie, salida por etapas, `unicorn.toml`), [hook](.litespec/docs/hook.md), [memoria](.litespec/docs/memoria.md), [busqueda](.litespec/docs/busqueda.md), [fuentes](.litespec/docs/fuentes.md) (web), [reduccion](.litespec/docs/reduccion.md) (páginas), [semantica](.litespec/docs/semantica.md), [instalador](.litespec/docs/instalador.md), [estado](.litespec/docs/estado.md) (qué archivos deja Unicorn y quién los usa) y [benchmarks](.litespec/docs/benchmarks.md). Cada nota identifica el flujo, sus límites y el código que lo implementa.
 
@@ -38,6 +38,7 @@ La documentación viva describe en presente qué hace el sistema, cuándo y con 
 
 ## Reglas de código
 
+- **Autoría:** no incluyas firmas, créditos ni menciones de quién escribió, generó o revisó algo. Aplica no incluir nombres o referencias de  personas, herramientas, agentes y modelos.
 - **Que se lea simple:** nombres que digan qué es, funciones cortas con una responsabilidad, el flujo principal arriba y los detalles abajo. Comentarios en español que expliquen el **por qué** (una decisión, un límite, un formato externo), no el qué.
 - **Arquitectura limpia, sin exagerar:**
   - El núcleo (`unicorn-core`) no conoce la CLI.

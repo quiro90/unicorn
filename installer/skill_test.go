@@ -64,7 +64,7 @@ func TestInstallSkillsForEveryClient(t *testing.T) {
 	env := skillEnvironment(t)
 	personal := filepath.Join(env.userHome, ".claude-personal")
 	plan := Plan{
-		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor"), clientNamed("Zed")},
+		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor"), clientNamed("Zed"), clientNamed("Devin Local")},
 		ClaudeProfiles: []string{filepath.Join(env.userHome, ".claude"), personal},
 	}
 	ui := &recordingUI{}
@@ -86,8 +86,43 @@ func TestInstallSkillsForEveryClient(t *testing.T) {
 			t.Errorf("%s no es la skill", file)
 		}
 	}
-	if !ui.contains("Zed") {
-		t.Errorf("falta el aviso de Zed sin carpeta de usuario: %v", ui.messages)
+	if !ui.contains("Devin Local") || ui.contains("Zed") {
+		t.Errorf("el aviso sin carpeta de usuario es solo para Devin Local: %v", ui.messages)
+	}
+}
+
+// TestSharedSkillFolderFollowsEachClient: DAEX y Zed comparten ~/.agents/skills. Los dos quedan
+// elegidos; desmarcar uno deja la skill al otro y desmarcar los dos la borra.
+func TestSharedSkillFolderFollowsEachClient(t *testing.T) {
+	service, _, _ := testService(t)
+	shared := filepath.Join(service.env.userHome, ".agents", "skills", "unicorn", "SKILL.md")
+	apply := func(clients ...string) {
+		t.Helper()
+		if _, err := service.Install(ApplyRequest{Language: "es", Clients: append([]string{"Cursor"}, clients...)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selected := func() []string {
+		var out []string
+		for _, c := range service.State().Clients {
+			if c.Selected && c.Name != "Cursor" {
+				out = append(out, c.Name)
+			}
+		}
+		return out
+	}
+
+	apply("DAEX", "Zed")
+	if got := strings.Join(selected(), ","); got != "DAEX,Zed" || !fileExists(shared) {
+		t.Fatalf("los dos elegidos: %s", got)
+	}
+	apply("Zed")
+	if got := strings.Join(selected(), ","); got != "Zed" || !fileExists(shared) {
+		t.Fatalf("sin DAEX la skill sigue para Zed: %s", got)
+	}
+	apply()
+	if got := selected(); len(got) != 0 || fileExists(shared) {
+		t.Fatalf("sin ninguno la skill se borra: %v", got)
 	}
 }
 

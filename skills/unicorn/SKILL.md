@@ -17,7 +17,7 @@ Web (not WebSearch/WebFetch):
   unicorn web URL#anchor        that section
   unicorn curl URL · Invoke-WebRequest URL
 
-Past sessions: unicorn recall "topic" (a hint: verify)
+Past sessions: unicorn recall "topic" [--since 3d|YYYY-MM-DD] [--until 1d] (UTC; a hint: verify)
 
 Output: high relevance, low relevance, omitted.
 --words "..."   key words (synonyms added); files with none are omitted.

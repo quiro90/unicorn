@@ -57,7 +57,7 @@ El Manager no abre la base: usa `unicorn memory status|list|forget|exclude` (JSO
 
 ## Medición
 
-`unicorn admin memory-eval [--days N]` (`memory::eval::evaluate` y `render`): aprende de los historiales anteriores al corte y, en cada turno posterior con 2 archivos o más, mira si lo que sugeriría a partir del primero incluye alguno de los siguientes (sin la verificación por contenido). Resultados en [bench/dev/memoria.md](../../bench/dev/memoria.md).
+`unicorn admin memory-eval [--days N]` (`memory::eval::evaluate` y `render`): aprende de los historiales anteriores al corte y, en cada turno posterior con 2 archivos o más, mira si lo que sugeriría a partir del primero incluye alguno de los siguientes (sin la verificación por contenido). Resultados en [bench/archive/dev/memoria.md](../../bench/archive/dev/memoria.md).
 
 # Memoria de sesiones
 
@@ -111,7 +111,7 @@ Hay una corrida a la vez (`sessions.lock` con PID; el Manager lo lee de `session
   - falla un bloque (lo reintenta la próxima corrida);
   - pasan 2 h desde el inicio (`AWAY_BUDGET`; la tarea de Windows corta a las 3 h).
 
-  `last_run` deja `status` (`off`, `disabled`, `idle`, `skipped` o `done`), `extra_rounds`, `load_ms` y `blocks_ms`; con `started` y `finished` separan carga, inferencia y espera. Medido en una GPU integrada ([bench/dev/sesiones.md](../../bench/dev/sesiones.md)): ~24 bloques/h con la PC inactiva, contra ~16 con solo la tarea programada. Al volver la persona, la corrida termina con el bloque en curso. Decisiones en el [spec archivado](../archived/2612072245-sesiones-inactividad/spec.md).
+  `last_run` deja `status` (`off`, `disabled`, `idle`, `skipped` o `done`), `extra_rounds`, `load_ms` y `blocks_ms`; con `started` y `finished` separan carga, inferencia y espera. Medido en una GPU integrada ([bench/archive/dev/sesiones.md](../../bench/archive/dev/sesiones.md)): ~24 bloques/h con la PC inactiva, contra ~16 con solo la tarea programada. Al volver la persona, la corrida termina con el bloque en curso. Decisiones en el [spec archivado](../archived/2612072245-sesiones-inactividad/spec.md).
 
 La prioridad no cambia: Below Normal en Windows; en Linux, `nice` 19 efectivo (`Nice=10` del servicio más `nice -n 10`), que sin privilegios no se puede volver a subir. **`llama-server` muere con su corrida** aunque esta termine de golpe (`server.rs` `tether`): en Windows, un job object con `KILL_ON_JOB_CLOSE`; en Linux, `PR_SET_PDEATHSIG`. En macOS no hay equivalente simple: queda solo el cierre normal y el del Manager.
 
@@ -129,7 +129,8 @@ SQLite como la de archivos, con la misma apertura (`memory/db.rs`). Tablas `proj
 
 ## En caliente
 
-- `unicorn recall "tema" [--project R | --all] [--history]` (`recall.rs`): puntúa cada línea vigente (0,7 · coseno Blink + 0,3 · palabras de la consulta en la línea; las que solo están en el título o los tags valen la mitad; sin Blink, solo palabras). Las palabras coinciden enteras o por sus 5 primeras letras, y las de pregunta (`cómo`, `quedó`, `what`…) no cuentan. Un tema vale su mejor línea: hasta `[recall] topics` (3) temas con ≥ 0,35 (léxico ≥ 0,5 sin Blink), de cada uno hasta 5 líneas que pasan el umbral, de la más nueva a la más vieja, con fecha y hora y marcas `(replaced)` y `(unverified)`, y cuántas quedaron afuera. Tope `[recall] tokens` (600), repartido para que entren varios temas. Los demás temas que coinciden van después, uno por línea (`-- N more topics (unicorn recall "<title>" for one):` con título, fecha y notas), mientras entren: si todo lo que coincide suma mucho (una pregunta amplia), el techo sube con `[output] massive_trigger` y `massive_factor` (hasta 1500 por defecto) y el espacio extra va a ese índice, no a más detalle. Es una pista: el agente verifica en el código.
+- `unicorn recall ["tema"] [--since DÍA] [--until DÍA] [--project R | --all] [--history]` (`recall.rs`): puntúa cada línea vigente (0,7 · coseno Blink + 0,3 · palabras de la consulta en la línea; las que solo están en el título o los tags valen la mitad; sin Blink, solo palabras). Las palabras coinciden enteras o por sus 5 primeras letras, y las de pregunta (`cómo`, `quedó`, `what`…) no cuentan. Un tema vale su mejor línea: hasta `[recall] topics` (3) temas con ≥ 0,35 (léxico ≥ 0,5 sin Blink), de cada uno hasta 5 líneas que pasan el umbral, de la más nueva a la más vieja, con fecha y hora y marcas `(replaced)` y `(unverified)`, y cuántas quedaron afuera. Tope `[recall] tokens` (600), repartido para que entren varios temas. Los demás temas que coinciden van después, uno por línea (`-- N more topics (unicorn recall "<title>" for one):` con título, fecha y notas), mientras entren: si todo lo que coincide suma mucho (una pregunta amplia), el techo sube con `[output] massive_trigger` y `massive_factor` (hasta 1500 por defecto) y el espacio extra va a ese índice, no a más detalle. Es una pista: el agente verifica en el código.
+- **Período** (`--since`, `--until`): días enteros en UTC, los dos incluidos; la CLI los lee con `calendar::parse_day` (`AAAA-MM-DD`, o `Nd`/`Nw` hacia atrás, `0d` es hoy) y el núcleo recibe días. Sin precisión de hora: dentro de esos días se busca el contenido. Filtra las **líneas** por el día de su nota en el SQL (`notes.at` empieza con la fecha UTC): un tema entra solo con líneas en el período y su puntaje sale de ellas; las notas sin fecha quedan afuera. Sin tema (`by_date`), lista los temas del período del más reciente al más viejo, con sus líneas más nuevas, en el mismo formato y presupuesto. Si no hay nada: `no session notes between <desde> and <hasta>`. Decisiones en el [spec archivado](../archived/2612081700-recall-fechas/spec.md).
 - **Línea de inicio** (hook, `SessionStart`): si está activada y alguno de los 50 temas más recientes del proyecto tiene algo **pendiente** (no basta lo decidido), hasta 3 títulos: `-- session memory: open items in "X"; run unicorn recall "<topic>"`.
 
 ## Manager y medición
@@ -138,7 +139,7 @@ El Manager usa `unicorn memory sessions-status|sessions-list|sessions-topic|sess
 
 ## Mejoras posibles
 
-La calidad está aceptada para la primera versión: útil, no perfecta. Mediciones en [bench/dev/sesiones.md](../../bench/dev/sesiones.md); diseño y decisiones en el [spec archivado](../archived/2612060229-unicorn-memoria-sesiones/spec.md).
+La calidad está aceptada para la primera versión: útil, no perfecta. Mediciones en [bench/archive/dev/sesiones.md](../../bench/archive/dev/sesiones.md); diseño y decisiones en el [spec archivado](../archived/2612060229-unicorn-memoria-sesiones/spec.md).
 
 - **Extracción:** Gemma usa «Decidido:» en cosas hechas, guarda algo de ruido (listas de pasos de un spec, comandos `git`) y a veces una opinión. Se ajusta el prompt (`extract::PROMPT`) y se valida con `sessions-eval`.
 - **Unión de temas:** `JOIN` 0,6 sale de una muestra chica (uniones correctas 0,60–0,77, ajenas 0,53–0,57). Un tema que crece se compara contra su promedio, que se vuelve genérico: con el uso puede volver un tema «cajón de sastre».

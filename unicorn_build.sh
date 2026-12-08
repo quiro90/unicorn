@@ -47,7 +47,7 @@ Ejemplos:
   ./unicorn_build.sh --clean             todo desde cero
   ./unicorn_build.sh --purge             compila y deja solo out/
   ./unicorn_build.sh --core --bench      núcleo y medición rápida
-  ./unicorn_build.sh --version v0.5.6 --package   paquete de release
+  ./unicorn_build.sh --version v0.5.8 --package   paquete de release
 EOF
 }
 

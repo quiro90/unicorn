@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -142,26 +141,24 @@ func currentState(env environment) State {
 	return out
 }
 
-// La detección usa la raíz efectiva cuando el cliente puede moverla.
+// clientDetected dice si el cliente está en el equipo, por la raíz efectiva cuando el cliente
+// puede moverla: un cliente con perfiles, por cualquiera de ellos; uno que comparte su carpeta
+// de skills, por la suya propia; los demás, por la carpeta de sus skills.
 func clientDetected(env environment, client Client) bool {
-	if client.UserSkills == "" {
+	switch {
+	case client.UserSkills == "":
 		return false
-	}
-	if client.profile == minimaxProfile {
-		for _, dir := range env.minimaxProfiles() {
-			if info, err := os.Stat(dir); err == nil && info.IsDir() {
-				return true
-			}
-		}
-		return false
+	case client.profile != noProfiles:
+		return slices.ContainsFunc(env.profilesOf(client.profile), dirExists)
+	case client.detectDir != nil:
+		return dirExists(client.detectDir(env, client))
 	}
 	folder, _, _ := strings.Cut(client.UserSkills, "/")
 	root := filepath.Join(env.userHome, folder)
 	if client.ConfigDir != "" {
 		root = filepath.Dir(env.userPath(client, client.UserSkills))
 	}
-	info, err := os.Stat(root)
-	return err == nil && info.IsDir()
+	return dirExists(root)
 }
 
 // profileStates marca los perfiles que tienen algo de unicorn según el registro; si ninguno lo

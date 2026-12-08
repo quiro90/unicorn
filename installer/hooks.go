@@ -36,11 +36,25 @@ type hookSpec struct {
 	userFile    string // relativo al home del usuario
 	root        []string
 	events      []hookEvent
-	// ownFile: el archivo es solo de unicorn (Copilot CLI lee cada `hooks/*.json`). Se escribe
-	// entero, con `version`, sus entradas son los handlers mismos (sin grupo) y desinstalar lo
-	// borra.
-	ownFile bool
+	file        hookFile
 }
+
+// hookFile es qué clase de archivo lleva el hook del cliente.
+type hookFile int
+
+const (
+	// mergedJSON: los grupos de unicorn se fusionan en el JSON del cliente; lo demás queda igual.
+	mergedJSON hookFile = iota
+	// ownJSON: el archivo es solo de unicorn (Copilot CLI lee cada `hooks/*.json`). Se escribe
+	// entero, con `version`, y sus entradas son los handlers mismos (sin grupo).
+	ownJSON
+	// tsExtension: la extensión TypeScript de Pi (pi.go). Se escribe entera y se reconoce por su
+	// primera línea; events queda vacío.
+	tsExtension
+)
+
+// ownsFile dice si el archivo es solo de unicorn: desinstalar lo borra en vez de editarlo.
+func (spec hookSpec) ownsFile() bool { return spec.file != mergedJSON }
 
 func preTool(name, matcher string) hookEvent {
 	return hookEvent{name: name, matcher: matcher, arg: "pre-tool"}
@@ -107,7 +121,7 @@ func hookCommand(binPath string, spec hookSpec, event hookEvent) string {
 // hookGroup es el elemento del arreglo del evento: matcher y el comando (uno por condición
 // `if`, si las hay).
 func hookGroup(binPath string, spec hookSpec, event hookEvent) jsonObject {
-	if spec.ownFile {
+	if spec.file == ownJSON {
 		// Copilot CLI: `command` vale para bash y PowerShell; `matcher` filtra por herramienta
 		handler := jsonObject{{"type", "command"}}
 		if event.matcher != "" {
@@ -154,7 +168,10 @@ func isUnicornGroup(raw []byte) bool {
 // mergeHooks devuelve data con los grupos de unicorn de cada evento: quita los anteriores y
 // agrega los nuevos (un evento puede tener varios, como el `PreToolUse` de Claude Code).
 func mergeHooks(data []byte, root []string, binPath string, spec hookSpec) ([]byte, error) {
-	if spec.ownFile {
+	switch spec.file {
+	case tsExtension:
+		return mergePiExtension(data, binPath)
+	case ownJSON:
 		return ownHooksFile(root, binPath, spec)
 	}
 	var err error
@@ -204,6 +221,9 @@ func removeHooks(data []byte, root []string, spec hookSpec) ([]byte, error) {
 
 // containsHooks dice si data tiene algún grupo de unicorn.
 func containsHooks(data []byte, root []string, spec hookSpec) bool {
+	if spec.file == tsExtension {
+		return isPiExtension(data)
+	}
 	for _, event := range spec.events {
 		for _, element := range elementsAt(data, append(append([]string{}, root...), event.name)) {
 			if isUnicornGroup(element) {
@@ -228,10 +248,11 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 			continue
 		}
 		spec := *client.hook
-		hooked = true
+		// la extensión de Pi lanza el binario sin shell: la ruta con espacios le sirve
+		hooked = hooked || spec.file != tsExtension
 		wrote := false
 		for _, target := range env.userHookFiles(client, plan.profiles()) {
-			changed, err := editJSONFile(target.path, ui.Lang(), func(current []byte) ([]byte, error) {
+			changed, err := editConfigFile(target.path, ui.Lang(), func(current []byte) ([]byte, error) {
 				return mergeHooks(current, target.root, binPath, spec)
 			})
 			switch {
@@ -240,8 +261,7 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 				ui.Warn(fmt.Sprintf(text("%s: no se modificó %s (%v); el bloque para agregar a mano está en Próximos pasos.",
 					"%s: %s was not modified (%v); the block to add by hand is in Next steps."), client.Name, target.path, err))
 				next = append(next, NextStep{Client: client.Name, Kind: "manual", File: target.path, Snippet: string(snippet),
-					Text: text("Agregá estos hooks a mano: el archivo tiene comentarios o una forma inesperada y no se tocó.",
-						"Add these hooks by hand: the file has comments or an unexpected shape and was left alone.")})
+					Text: manualHint(spec, ui.Lang())})
 				continue
 			case err != nil:
 				errs = append(errs, fmt.Errorf("%s: %w", client.Name, err))
@@ -268,6 +288,16 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 	return installed, next, errors.Join(errs...)
 }
 
+// manualHint es qué hacer con un archivo de hooks que no se tocó.
+func manualHint(spec hookSpec, lang language) string {
+	if spec.file == tsExtension {
+		return lang.text("Ya hay un unicorn.ts que no escribió Unicorn y no se tocó: renombrá el tuyo y volvé a aplicar, o guardá esta extensión con otro nombre en la misma carpeta.",
+			"There is already a unicorn.ts that Unicorn did not write and it was left alone: rename yours and apply again, or save this extension under another name in the same folder.")
+	}
+	return lang.text("Agregá estos hooks a mano: el archivo tiene comentarios o una forma inesperada y no se tocó.",
+		"Add these hooks by hand: the file has comments or an unexpected shape and was left alone.")
+}
+
 // removeHookEntries quita solo los hooks de unicorn del archivo, con respaldo.
 func removeHookEntries(item installation, lang language) error {
 	client, ok := lookupClient(item.Client)
@@ -275,14 +305,14 @@ func removeHookEntries(item installation, lang language) error {
 		return nil
 	}
 	spec := *client.hook
-	if spec.ownFile {
+	if spec.ownsFile() {
 		if err := os.Remove(item.File); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf(lang.text("no se pudo borrar %s: %w (bórralo a mano)",
 				"could not delete %s: %w (delete it by hand)"), item.File, err)
 		}
 		return nil
 	}
-	_, err := editJSONFile(item.File, lang, func(current []byte) ([]byte, error) {
+	_, err := editConfigFile(item.File, lang, func(current []byte) ([]byte, error) {
 		return removeHooks(current, spec.root, spec)
 	})
 	if err != nil {
@@ -292,9 +322,9 @@ func removeHookEntries(item installation, lang language) error {
 	return nil
 }
 
-// editJSONFile reescribe path con el resultado de edit, con respaldo del
-// archivo previo. Devuelve false si el archivo quedó igual.
-func editJSONFile(path string, lang language, edit func(current []byte) ([]byte, error)) (changed bool, err error) {
+// editConfigFile reescribe path (un JSON o la extensión de Pi) con el resultado de edit, con
+// respaldo del archivo previo. Devuelve false si el archivo quedó igual.
+func editConfigFile(path string, lang language, edit func(current []byte) ([]byte, error)) (changed bool, err error) {
 	current, err := os.ReadFile(path)
 	exists := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

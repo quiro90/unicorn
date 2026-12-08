@@ -44,7 +44,7 @@ Sin `~/.unicorn`, lo de `tmp/` va a la temporal del sistema (`<tmp>/unicorn`).
 ## En cada cliente
 
 - Skill: `<carpeta de skills>/unicorn/SKILL.md` (una vez por carpeta, aunque la compartan varios clientes).
-- Hooks: un grupo de unicorn por evento dentro del JSON del cliente, con respaldo `<archivo>.bak-unicorn` antes de cada cambio; Copilot CLI, en cambio, tiene su propio `hooks/unicorn.json`. Rutas por cliente en [instalador.md](instalador.md).
+- Hooks: un grupo de unicorn por evento dentro del JSON del cliente, con respaldo `<archivo>.bak-unicorn` antes de cada cambio; Copilot CLI, en cambio, tiene su propio `hooks/unicorn.json`, y Pi, la extensión `<agent-dir>/extensions/unicorn.ts` (`~/.pi/agent` o `PI_CODING_AGENT_DIR`), que el Manager escribe entera y borra al desmarcar Pi o desinstalar. Rutas por cliente en [instalador.md](instalador.md).
 - Historiales: solo lectura, nunca se escriben. La memoria de archivos lee Claude Code y Codex; la de sesiones, además, Qoder, Qwen Code, Copilot CLI, MiniMax Code (también su `runtime-state.sqlite`), Gemini CLI, Cursor, Antigravity y la base `opencode.db` de OpenCode (SQLite en modo solo lectura). Rutas en [memoria.md](memoria.md#agentes-historydiscover-sessionsagentsrs-sessionsopencoders).
 
 ## Fuera de archivos

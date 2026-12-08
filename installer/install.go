@@ -126,7 +126,7 @@ func installIntegrations(plan Plan, env environment, ui UI) ([]NextStep, error) 
 	if err != nil {
 		return next, err
 	}
-	return next, pruneDeselected(append(skills, hooked...), env, ui)
+	return next, pruneDeselected(plan, append(skills, hooked...), env, ui)
 }
 
 // finishInstall deja los modelos Blink verificados y anota la instalación como completa.
@@ -138,8 +138,9 @@ func finishInstall(env environment, ui UI) error {
 }
 
 // pruneDeselected quita la skill y los hooks registrados que esta instalación no volvió a
-// escribir: los de los clientes o perfiles que se desmarcaron.
-func pruneDeselected(kept []string, env environment, ui UI) error {
+// escribir (los de los clientes o perfiles que se desmarcaron) y olvida a los clientes que no
+// están en el plan: una carpeta compartida sigue si otro cliente elegido la usa.
+func pruneDeselected(plan Plan, kept []string, env environment, ui UI) error {
 	text := ui.Lang().text
 	entries, err := readRegistry(env.home)
 	if err != nil {
@@ -149,6 +150,7 @@ func pruneDeselected(kept []string, env environment, ui UI) error {
 		if slices.Contains(kept, entry.File) {
 			continue
 		}
+		kept = append(kept, entry.File) // otra entrada del mismo archivo no lo vuelve a quitar
 		switch entry.Kind {
 		case kindSkill:
 			err = removeSkill(entry.File, ui.Lang())
@@ -162,7 +164,7 @@ func pruneDeselected(kept []string, env environment, ui UI) error {
 		}
 		ui.Info(fmt.Sprintf(text("%s: quitado de %s", "%s: removed from %s"), entry.Client, entry.File))
 	}
-	return nil
+	return forgetClientsExcept(env, plan.Clients)
 }
 
 // addToUserPath agrega <home>/bin al PATH del usuario y lo avisa.

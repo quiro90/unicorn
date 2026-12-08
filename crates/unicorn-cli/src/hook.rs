@@ -11,7 +11,11 @@
 //! - `post-tool`: el comando de terminal ya corrió tal cual (un script, un bucle); si su salida
 //!   es grande y Unicorn la entiende, la reemplaza por la versión achicada
 //!   ([`unicorn_core::run::after`]). Solo los agentes que permiten reemplazar la salida de su
-//!   terminal: Claude Code (`updatedToolOutput`) y Copilot CLI (`modifiedResult`).
+//!   terminal: Claude Code y Pi (`updatedToolOutput`) y Copilot CLI (`modifiedResult`).
+//!
+//! Pi no tiene hooks de configuración: su extensión `unicorn.ts` (la escribe el Manager) arma
+//! el evento con la forma de Claude Code y los nombres de herramienta de Pi, y aplica la
+//! respuesta.
 //! - `session-start`: la guía de uso (la skill sin frontmatter) como contexto de la sesión.
 //!
 //! Nunca bloquea por un error propio: ante cualquier problema no imprime nada y sale con 0, así
@@ -39,6 +43,9 @@ enum Agent {
     Gemini,
     /// GitHub Copilot CLI: solo `post-tool` (campos en camelCase, `modifiedResult`).
     Copilot,
+    /// Pi: el formato de Claude Code con sus herramientas (`bash`, `powershell`, `grep`, `find`,
+    /// `ls`). Su `bash` es bash también en Windows (Git Bash).
+    Pi,
 }
 
 impl Agent {
@@ -50,6 +57,7 @@ impl Agent {
             "qoder" | "devin" => Agent::ClaudeLike,
             "gemini" => Agent::Gemini,
             "copilot" => Agent::Copilot,
+            "pi" => Agent::Pi,
             _ => return None,
         })
     }
@@ -190,9 +198,13 @@ impl ShellRun {
 fn shell_run(agent: Agent, event: &Value) -> Option<ShellRun> {
     let str_of = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
     match agent {
-        Agent::Claude => {
+        Agent::Claude | Agent::Pi => {
             let tool = event.get("tool_name")?.as_str()?;
-            if !matches!(tool, "Bash" | "PowerShell") {
+            let shells = match agent {
+                Agent::Pi => ["bash", "powershell"],
+                _ => ["Bash", "PowerShell"],
+            };
+            if !shells.contains(&tool) {
                 return None;
             }
             // si falló, `tool_response` es el texto del error, no un objeto
@@ -262,7 +274,7 @@ fn read_full(path: &Path) -> Option<String> {
 fn post_tool_answer(agent: Agent, ran: &ShellRun, text: &str) -> Option<Value> {
     let mut replaced = ran.response.clone();
     Some(match agent {
-        Agent::Claude => {
+        Agent::Claude | Agent::Pi => {
             replaced["stdout"] = Value::String(text.to_owned());
             // la salida achicada entra entera: ya no es una salida guardada aparte
             if let Some(fields) = replaced.as_object_mut() {
@@ -332,18 +344,20 @@ fn pre_tool(agent: Agent, event: &Value, unicorn: &str) -> Option<Value> {
     let command = input.get("command")?.as_str()?;
     let shell = match tool {
         "PowerShell" | "powershell" => Shell::PowerShell,
-        // Claude tiene `PowerShell` aparte: su `Bash` es bash (Git Bash en Windows)
-        _ if agent == Agent::Claude || !cfg!(windows) => Shell::Posix,
+        // Claude y Pi tienen `PowerShell` aparte: su `Bash` es bash (Git Bash en Windows)
+        _ if matches!(agent, Agent::Claude | Agent::Pi) || !cfg!(windows) => Shell::Posix,
         _ => Shell::Unknown,
     };
     let rewritten = rewrite(command, shell, unicorn)?;
     let mut updated = input.clone();
     updated.insert("command".into(), Value::String(rewritten));
     Some(match agent {
-        Agent::Claude | Agent::Qwen | Agent::ClaudeLike => json!({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "updatedInput": updated,
-        }}),
+        Agent::Claude | Agent::Qwen | Agent::ClaudeLike | Agent::Pi => {
+            json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": updated,
+            }})
+        }
         Agent::Codex => json!({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "allow",
@@ -437,6 +451,10 @@ fn native_search(agent: Agent, tool: &str) -> Option<NativeSearch> {
         (Agent::Qwen, "grep_search") => search(Grep, "pattern", "path", Some("glob")),
         (Agent::Qwen, "glob") => search(Glob, "pattern", "path", None),
         (Agent::Qwen, "list_directory") => search(List, "", "path", None),
+        // Pi: apagadas por defecto; los campos, en el paso 00 de `hook-pi`
+        (Agent::Pi, "grep") => search(Grep, "pattern", "path", Some("glob")),
+        (Agent::Pi, "find") => search(Glob, "pattern", "path", None),
+        (Agent::Pi, "ls") => search(List, "", "path", None),
         _ => None,
     }
 }
@@ -924,6 +942,71 @@ mod tests {
         }
         // Copilot solo tiene `post-tool`
         assert!(run("pre-tool", "copilot", bash("rg x")).is_none());
+    }
+
+    /// Pi: la extensión manda la forma de Claude Code con los nombres de herramienta de Pi.
+    #[test]
+    fn pi_uses_its_own_tool_names() {
+        let shell = |tool: &str, command: &str| json!({"tool_name": tool, "cwd": "/p", "tool_input": {"command": command, "timeout": 30}});
+        let out = run("pre-tool", "pi", shell("bash", "rg -n x | head -5")).unwrap();
+        let updated = &out["hookSpecificOutput"]["updatedInput"];
+        assert_eq!(updated["command"], "unicorn rg -n x");
+        assert_eq!(updated["timeout"], 30);
+        // su `bash` es bash también en Windows: `ls` y `cat` se envuelven
+        let out = run("pre-tool", "pi", shell("bash", "cat a.rs")).unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"]["updatedInput"]["command"],
+            "unicorn cat a.rs"
+        );
+        assert!(run("pre-tool", "pi", shell("powershell", "Get-Content a.rs")).is_some());
+        let grep =
+            json!({"tool_name": "grep", "tool_input": {"pattern": "decode", "glob": "*.rs"}});
+        let out = run("pre-tool", "pi", grep).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        let reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(
+            reason.contains("unicorn rg -n decode -g '*.rs'"),
+            "{reason}"
+        );
+        let find =
+            json!({"tool_name": "find", "tool_input": {"pattern": "**/*.md", "path": "docs"}});
+        assert!(
+            run("pre-tool", "pi", find).unwrap()["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .ends_with("unicorn rg --files -g '**/*.md' docs")
+        );
+        let ls = json!({"tool_name": "ls", "tool_input": {"path": "src"}});
+        assert!(
+            run("pre-tool", "pi", ls).unwrap()["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .ends_with("unicorn ls src")
+        );
+        // la lectura nativa no se toca
+        let read = json!({"tool_name": "read", "tool_input": {"path": "a.docx"}});
+        assert!(run("pre-tool", "pi", read).is_none());
+
+        // post-tool: la salida que Pi cortó se lee completa de su archivo
+        let dir = std::env::temp_dir().join(format!("unicorn-hook-pi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = dir.join("pi-bash.log");
+        std::fs::write(&saved, "all\nof\nit\n").unwrap();
+        let event = json!({"tool_name": "bash", "cwd": "/p", "tool_input": {"command": "ls -R"},
+                           "tool_response": {"stdout": "it\n", "persistedOutputPath": saved}});
+        let ran = shell_run(Agent::Pi, &event).unwrap();
+        assert_eq!(ran.output, "all\nof\nit\n");
+        let answer = post_tool_answer(Agent::Pi, &ran, "short").unwrap();
+        assert_eq!(
+            answer["hookSpecificOutput"]["updatedToolOutput"]["stdout"],
+            "short"
+        );
+        let claude_name = json!({"tool_name": "Bash", "cwd": "/p", "tool_input": {"command": "ls"},
+                                 "tool_response": {"stdout": "a\n"}});
+        assert!(shell_run(Agent::Pi, &claude_name).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

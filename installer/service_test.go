@@ -43,7 +43,7 @@ func TestStateWithoutInstallation(t *testing.T) {
 		}
 	}
 	if kinds["Codex"] != "hook=true skill=true" || kinds["Cursor"] != "hook=false skill=true" ||
-		kinds["Devin Local"] != "hook=true skill=false" || kinds["Zed"] != "hook=false skill=false" {
+		kinds["Devin Local"] != "hook=true skill=false" || kinds["Zed"] != "hook=false skill=true" {
 		t.Errorf("tipos: %v", kinds)
 	}
 	if len(state.ClaudeProfiles) != 1 || !state.ClaudeProfiles[0].Selected {

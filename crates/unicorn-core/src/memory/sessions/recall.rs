@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use super::run::{DB, EVENTS, Shown};
 use super::store::{Store, from_blob, tags_from};
 use super::topics::{self, OPEN_MARKERS};
+use crate::calendar;
 use crate::semantic::dot;
 use crate::tokenize::{fold, is_stopword, tokenize};
 use crate::tokens::estimate_tokens;
@@ -51,7 +52,12 @@ const START_TOPICS: usize = 3;
 
 /// Qué buscar.
 pub struct Query<'a> {
-    pub text: &'a str,
+    /// El tema; `None` = lo que se trabajó en el período, del tema más reciente al más viejo.
+    pub text: Option<&'a str>,
+    /// Período de las notas en días UTC desde 1970 ([`crate::calendar`]), los dos incluidos:
+    /// dentro de esos días se busca el contenido, sin precisión de hora.
+    pub since: Option<i64>,
+    pub until: Option<i64>,
     /// Raíz del proyecto; `None` = todos.
     pub project: Option<&'a str>,
     /// Con las líneas reemplazadas.
@@ -74,7 +80,7 @@ pub fn recall(dir: &Path, query: &Query, vector: QueryVector, now: u64) -> Strin
     };
     let found = search(store.conn(), query, vector).unwrap_or_default();
     if found.is_empty() {
-        return "no session memory for this\n".into();
+        return nothing_found(query);
     }
     let rendered: Vec<String> = found.iter().map(render).collect();
     // una pregunta amplia («qué recordás de unicorn») encuentra muchos temas: con un techo
@@ -96,6 +102,24 @@ pub fn recall(dir: &Path, query: &Query, vector: QueryVector, now: u64) -> Strin
     out.push_str(&index(&rest, budget.saturating_sub(estimate_tokens(&out))));
     log_shown(dir, &shown, query.session, now);
     out
+}
+
+/// Sin resultados: con período, lo dice, así la IA sabe que puede ampliarlo.
+fn nothing_found(query: &Query) -> String {
+    if query.since.is_none() && query.until.is_none() {
+        return "no session memory for this\n".into();
+    }
+    let what = if query.text.is_some() {
+        "no session memory for this"
+    } else {
+        "no session notes"
+    };
+    let day = |d: Option<i64>| d.map_or("…".into(), calendar::date);
+    format!(
+        "{what} between {} and {}\n",
+        day(query.since),
+        day(query.until)
+    )
 }
 
 /// Los temas que también coinciden y no se mostraron en detalle, uno por línea mientras entren
@@ -184,15 +208,85 @@ struct Line {
     score: f32,
 }
 
-/// Los temas que coinciden, del mejor al peor: cada uno vale lo que su línea más pertinente.
+/// Los temas que responden: por tema o, sin consulta, por fecha.
 fn search(c: &Connection, query: &Query, vector: QueryVector) -> rusqlite::Result<Vec<Found>> {
-    let words: Vec<String> = tokenize(query.text)
+    match query.text {
+        Some(text) => by_relevance(c, query, text, vector),
+        None => by_date(c, query),
+    }
+}
+
+/// Los temas que coinciden, del mejor al peor: cada uno vale lo que su línea más pertinente.
+fn by_relevance(
+    c: &Connection,
+    query: &Query,
+    text: &str,
+    vector: QueryVector,
+) -> rusqlite::Result<Vec<Found>> {
+    let words: Vec<String> = tokenize(text)
         .into_iter()
         .map(|t| fold(&t))
         .filter(|t| !is_stopword(t) && !QUESTION_WORDS.contains(&t.as_str()))
         .collect();
-    let qv = vector(query.text);
-    let (sql, filter) = match query.project {
+    let qv = vector(text);
+    let mut found = Vec::new();
+    for (id, title, tags) in topic_rows(c, query.project)? {
+        let mut lines = lines(c, id, query)?;
+        let topic_words = fold(&format!("{title} {}", tags.join(" ")));
+        let best = score(&mut lines, &words, qv.as_deref(), &topic_words);
+        let min = if qv.is_some() && lines.iter().any(|l| l.vector.is_some()) {
+            MIN_SCORE
+        } else {
+            MIN_LEXICAL
+        };
+        if best >= min {
+            found.push((best, topic(id, title, tags, lines, min)));
+        }
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(found.into_iter().map(|(_, f)| f).collect())
+}
+
+/// Lo que se trabajó en el período: los temas con líneas en él, del más reciente al más
+/// viejo, cada uno con sus líneas más nuevas.
+fn by_date(c: &Connection, query: &Query) -> rusqlite::Result<Vec<Found>> {
+    let mut found = Vec::new();
+    for (id, title, tags) in topic_rows(c, query.project)? {
+        let mut lines = lines(c, id, query)?;
+        if lines.is_empty() {
+            continue;
+        }
+        // todas valen igual: `topic` deja las más nuevas
+        lines.iter_mut().for_each(|l| l.score = 1.0);
+        found.push(topic(id, title, tags, lines, 1.0));
+    }
+    found.sort_by(|a, b| b.last.cmp(&a.last));
+    Ok(found)
+}
+
+/// Puntúa las líneas contra la consulta y devuelve la mejor.
+fn score(lines: &mut [Line], words: &[String], qv: Option<&[f32]>, topic_words: &str) -> f32 {
+    let mut best = 0.0f32;
+    for line in lines {
+        // lo que solo está en el título o los tags vale la mitad: si no, todas las líneas
+        // de un tema con muchos tags empatan
+        let lexical =
+            lexical(words, &fold(&line.text)).max(TOPIC_WORDS * lexical(words, topic_words));
+        line.score = match (qv, line.vector.as_deref()) {
+            (Some(a), Some(b)) => SEMANTIC_WEIGHT * dot(a, b) + (1.0 - SEMANTIC_WEIGHT) * lexical,
+            _ => lexical,
+        };
+        best = best.max(line.score);
+    }
+    best
+}
+
+/// Los temas del proyecto (o de todos): id, título y tags.
+fn topic_rows(
+    c: &Connection,
+    project: Option<&str>,
+) -> rusqlite::Result<Vec<(i64, String, Vec<String>)>> {
+    let (sql, filter) = match project {
         Some(root) => (
             "SELECT t.id, t.title, t.tags FROM topics t JOIN projects p ON t.project = p.id
              WHERE p.root = ?1",
@@ -204,52 +298,29 @@ fn search(c: &Connection, query: &Query, vector: QueryVector) -> rusqlite::Resul
         ),
     };
     let mut stmt = c.prepare(sql)?;
-    let rows: Vec<(i64, String, Vec<String>)> = stmt
-        .query_map([filter], |r| {
-            Ok((r.get(0)?, r.get(1)?, tags_from(&r.get::<_, String>(2)?)))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut found = Vec::new();
-    for (id, title, tags) in rows {
-        let mut lines = lines(c, id, query.history)?;
-        let topic_words = fold(&format!("{title} {}", tags.join(" ")));
-        let mut best = 0.0f32;
-        for line in &mut lines {
-            // lo que solo está en el título o los tags vale la mitad: si no, todas las líneas
-            // de un tema con muchos tags empatan
-            let lexical =
-                lexical(&words, &fold(&line.text)).max(TOPIC_WORDS * lexical(&words, &topic_words));
-            line.score = match (qv.as_deref(), line.vector.as_deref()) {
-                (Some(a), Some(b)) => {
-                    SEMANTIC_WEIGHT * dot(a, b) + (1.0 - SEMANTIC_WEIGHT) * lexical
-                }
-                _ => lexical,
-            };
-            best = best.max(line.score);
-        }
-        let min = if qv.is_some() && lines.iter().any(|l| l.vector.is_some()) {
-            MIN_SCORE
-        } else {
-            MIN_LEXICAL
-        };
-        if best < min {
-            continue;
-        }
-        found.push((best, topic(id, title, tags, lines, min)));
-    }
-    found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    Ok(found.into_iter().map(|(_, f)| f).collect())
+    stmt.query_map([filter], |r| {
+        Ok((r.get(0)?, r.get(1)?, tags_from(&r.get::<_, String>(2)?)))
+    })?
+    .collect()
 }
 
-/// Las líneas de un tema (las reemplazadas solo con `history`), de la nota más nueva a la más
-/// vieja: si dos líneas se contradicen, la de arriba es la vigente.
-fn lines(c: &Connection, topic: i64, history: bool) -> rusqlite::Result<Vec<Line>> {
+/// Las líneas de un tema (las reemplazadas solo con `history`) dentro del período, de la nota
+/// más nueva a la más vieja: si dos líneas se contradicen, la de arriba es la vigente. `notes.at`
+/// empieza con `AAAA-MM-DD` en UTC, así que el período se compara como texto contra días
+/// enteros: desde el inicio de `since` hasta antes del día siguiente a `until`. Con período, las
+/// notas sin fecha quedan afuera.
+fn lines(c: &Connection, topic: i64, query: &Query) -> rusqlite::Result<Vec<Line>> {
     let mut stmt = c.prepare(
         "SELECT l.text, l.vector, l.replaced_by IS NOT NULL, n.at, n.unverified, n.id
          FROM lines l JOIN notes n ON l.note = n.id
-         WHERE l.topic = ?1 AND (?2 OR l.replaced_by IS NULL) ORDER BY n.at DESC, l.id",
+         WHERE l.topic = ?1 AND (?2 OR l.replaced_by IS NULL)
+           AND (?3 IS NULL OR n.at >= ?3) AND (?4 IS NULL OR (n.at < ?4 AND n.at <> ''))
+         ORDER BY n.at DESC, l.id",
     )?;
-    let rows = stmt.query_map(rusqlite::params![topic, history], |r| {
+    let from = query.since.map(calendar::date);
+    let before = query.until.map(|d| calendar::date(d + 1));
+    let params = rusqlite::params![topic, query.history, from, before];
+    let rows = stmt.query_map(params, |r| {
         let text: String = r.get(0)?;
         let unverified = tags_from(&r.get::<_, String>(4)?);
         Ok(Line {
@@ -461,7 +532,9 @@ mod tests {
 
     fn ask<'a>(text: &'a str, history: bool) -> Query<'a> {
         Query {
-            text,
+            text: Some(text),
+            since: None,
+            until: None,
             project: Some("/r"),
             history,
             session: "agent",
@@ -632,6 +705,80 @@ mod tests {
         assert!(!out.contains("detalle número 3"), "{out}");
         assert!(out.contains("more lines in this topic"), "{out}");
         assert!(out.contains("topic: Tests"), "{out}");
+    }
+
+    /// El fixture tiene «Base de datos» el 4 (reemplazada) y el 5 a las 10:00, e «Interfaz» el
+    /// 5 a las 11:00.
+    fn between<'a>(text: Option<&'a str>, since: Option<&str>, until: Option<&str>) -> Query<'a> {
+        let day = |d: Option<&str>| d.map(|d| calendar::parse_date(d).unwrap());
+        Query {
+            text,
+            since: day(since),
+            until: day(until),
+            ..ask("", false)
+        }
+    }
+
+    #[test]
+    fn a_period_keeps_only_the_lines_of_its_days() {
+        let tmp = fixture("sess-recall-period");
+        let none = |_: &str| None;
+        let q = between(Some("base sqlite"), Some("2026-12-05"), None);
+        assert!(recall(&tmp, &q, &none, 1).contains("SQLite"));
+        // `until` cuenta el día entero, sin importar la hora
+        let q = between(Some("tema oscuro"), None, Some("2026-12-05"));
+        assert!(recall(&tmp, &q, &none, 1).contains("Interfaz"));
+        // el 4 solo tiene la línea reemplazada: sin historial no hay nada, y un tema sin líneas
+        // en el período no aparece ni en el índice
+        let mut q = between(Some("base tema oscuro"), None, Some("2026-12-04"));
+        assert_eq!(
+            recall(&tmp, &q, &none, 1),
+            "no session memory for this between … and 2026-12-04\n"
+        );
+        q.history = true;
+        q.text = Some("redis");
+        let old = recall(&tmp, &q, &none, 1);
+        assert!(old.contains("Se propuso `Redis`. (replaced)"), "{old}");
+        assert!(!old.contains("SQLite"), "{old}");
+    }
+
+    #[test]
+    fn without_a_query_the_period_lists_its_topics_newest_first() {
+        let tmp = fixture("sess-recall-by-date");
+        let none = |_: &str| None;
+        let q = between(None, Some("2026-12-05"), Some("2026-12-05"));
+        let out = recall(&tmp, &q, &none, 1);
+        let topics: Vec<&str> = out.lines().filter(|l| l.starts_with("topic: ")).collect();
+        assert_eq!(topics.len(), 2, "{out}");
+        assert!(topics[0].starts_with("topic: Interfaz"), "{out}");
+        assert!(!out.contains("(replaced)"), "{out}");
+        let empty = between(None, Some("2026-12-07"), None);
+        assert_eq!(
+            recall(&tmp, &empty, &none, 1),
+            "no session notes between 2026-12-07 and …\n"
+        );
+    }
+
+    #[test]
+    fn a_note_without_date_only_counts_without_a_period() {
+        let tmp = TempPath::new("sess-recall-undated");
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            save(
+                c,
+                p,
+                note("Caché", &["Se agregó una caché."], [1.0, 0.0], ""),
+                JOIN,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        let none = |_: &str| None;
+        assert!(recall(&tmp, &ask("caché", false), &none, 1).contains("Caché"));
+        let q = between(Some("caché"), None, Some("2026-12-06"));
+        assert!(recall(&tmp, &q, &none, 1).starts_with("no session memory for this between"));
     }
 
     #[test]
