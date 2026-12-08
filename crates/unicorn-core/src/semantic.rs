@@ -125,7 +125,7 @@ pub struct VectorCache {
 impl VectorCache {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)
-            .with_context(|| format!("no se pudo abrir la caché {}", path.display()))?;
+            .with_context(|| format!("cannot open the cache {}", path.display()))?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
@@ -142,7 +142,7 @@ impl VectorCache {
         let blob = row.get_ref(0)?.as_blob()?;
         ensure!(
             blob.len() == dim * 4,
-            "vector en caché con dimensión inválida"
+            "cached vector with an invalid dimension"
         );
         Ok(Some(
             blob.as_chunks::<4>()
@@ -230,7 +230,7 @@ pub fn score_texts(
         let computed = engine.embed_documents(&batch, deadline)?;
         ensure!(
             computed.len() <= batch.len() && computed.iter().all(|v| v.len() == dim),
-            "el motor devolvió vectores inválidos"
+            "the engine returned invalid vectors"
         );
         out.timed_out = computed.len() < batch.len();
         out.computed = computed.len();
@@ -266,7 +266,7 @@ pub fn score_texts(
     let query_norm = norm(&query);
     ensure!(
         query_norm.is_finite() && query_norm > 0.0,
-        "vector de consulta inválido"
+        "invalid query vector"
     );
     out.scores = digests
         .iter()

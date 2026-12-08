@@ -91,7 +91,7 @@ pub fn evaluate(
     mut progress: impl FnMut(&str),
 ) -> Result<Summary> {
     std::fs::create_dir_all(&opts.out)
-        .with_context(|| format!("no se pudo crear {}", opts.out.display()))?;
+        .with_context(|| format!("cannot create {}", opts.out.display()))?;
     let db = opts.out.join("sessions.db");
     let _ = crate::index::remove_db(&db);
     let mut store = Store::open(&db)?;

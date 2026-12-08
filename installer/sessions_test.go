@@ -306,9 +306,17 @@ func TestSchedulerCommandsPerSystem(t *testing.T) {
 	if err := win.install(15); err != nil {
 		t.Fatal(err)
 	}
-	create := strings.Join(calls[0], " ")
-	if !strings.Contains(create, "/MO 15") || !strings.Contains(create, sessionsFlag) || !strings.Contains(create, managerName()) {
-		t.Errorf("schtasks: %s", create)
+	if create := strings.Join(calls[0], " "); !strings.Contains(create, "/XML") || fileExists(calls[0][len(calls[0])-1]) {
+		t.Errorf("schtasks crea desde un XML que después se borra: %s", create)
+	}
+	task := windowsTask(filepath.Join(home, "bin", "unicorn-manager.exe"), 15)
+	for _, want := range []string{"<Interval>PT15M</Interval>", "<DisallowStartIfOnBatteries>false", "<StopIfGoingOnBatteries>false",
+		"<StartWhenAvailable>true", "<Arguments>" + sessionsFlag + "</Arguments>", "unicorn-manager.exe</Command>",
+		// más que la corrida más larga (30 min + 2 h con la PC inactiva + el bloque en curso)
+		"<ExecutionTimeLimit>PT3H</ExecutionTimeLimit>"} {
+		if !strings.Contains(task, want) {
+			t.Errorf("a la tarea de Windows le falta %s", want)
+		}
 	}
 	calls = nil
 	if err := win.remove(); err != nil || len(calls) != 1 {
@@ -330,6 +338,20 @@ func TestSchedulerCommandsPerSystem(t *testing.T) {
 	linux := scheduler{goos: "linux", home: home, userHome: user, system: record}
 	if err := linux.remove(); err != nil {
 		t.Errorf("quitar sin tarea no es error: %v", err)
+	}
+}
+
+func TestWhileAwayIsSavedWithoutTouchingTheRestOfSessions(t *testing.T) {
+	s, _, _, _ := sessionsEnv(t, "")
+	if err := writeSessions(s.env.home, func(t map[string]any) { t["budget_mb"] = 700 }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SessionsSetWhileAway(false); err != nil {
+		t.Fatal(err)
+	}
+	text := readText(t, unicornConfigPath(s.env.home))
+	if !strings.Contains(text, "while_away = false") || !strings.Contains(text, "budget_mb = 700") {
+		t.Fatalf("[sessions] debería tener while_away y conservar el resto:\n%s", text)
 	}
 }
 

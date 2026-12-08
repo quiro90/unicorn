@@ -41,6 +41,7 @@ use crate::memory::recent::{Kind, Recent};
 use crate::model::{Mode, Query};
 use crate::tokenize::{fold, fold_tokens};
 
+pub(crate) use builtin::split_target;
 pub use wrap::{Shell, rewrite};
 
 /// Cómo se usa Unicorn: lo mismo en la skill y en el hook de inicio de sesión. La skill del
@@ -103,8 +104,9 @@ pub fn execute_in_measured(argv: &[String], cwd: &Path) -> Result<(String, crate
     Ok((text, sample))
 }
 
-/// Archivos que lee una lectura (`cat`, `head`, `sed -n`…), sin `:línea` ni `#nombre`: la
-/// memoria de archivos los anota como abiertos.
+/// Archivos que lee una lectura (`cat`, `head`, `sed -n`…), con la misma interpretación de
+/// archivos, opciones y valores que la ejecución: la memoria de archivos los anota como
+/// abiertos.
 fn read_targets(argv: &[String], cwd: &Path) -> Vec<String> {
     let Some(tool) = argv.first().and_then(|first| Tool::recognize(first)) else {
         return vec![];
@@ -113,37 +115,25 @@ fn read_targets(argv: &[String], cwd: &Path) -> Vec<String> {
         return vec![];
     }
     let (rest, _, _) = tool::reserved(&argv[1..]);
-    rest.iter()
-        .filter(|a| !a.starts_with('-'))
-        .map(|a| {
-            let a = a.split('#').next().unwrap_or(a);
-            match a.rfind(':') {
-                Some(i) if i > 1 && a[i + 1..].chars().all(|c| c.is_ascii_digit() || c == '-') => {
-                    &a[..i]
-                }
-                _ => a,
-            }
-        })
-        .filter(|a| !a.is_empty() && content::is_file(&cwd.join(a)))
-        .map(str::to_owned)
+    builtin::read_slices(tool, &tool.scan(&rest), &mut vec![])
+        .into_iter()
+        .map(|slice| builtin::split_target(&slice.path).0.to_owned())
+        .filter(|path| content::is_file(&cwd.join(path)))
         .collect()
 }
 
-/// Huella de lo que busca la consulta: `--words`, `--weight` y lo que no es flag ni una ruta
-/// que existe (el patrón, la pregunta web).
+/// Huella de lo que busca la consulta: `--words`, `--weight` y los argumentos libres que no son
+/// una ruta que existe (el patrón, la pregunta web). Los valores de las opciones no cuentan.
 fn query_fingerprint(argv: &[String], cwd: &Path) -> Vec<u32> {
-    if argv
-        .first()
-        .and_then(|first| Tool::recognize(first))
-        .is_none()
-    {
+    let Some(tool) = argv.first().and_then(|first| Tool::recognize(first)) else {
         return vec![];
-    }
+    };
     let (rest, words, weight) = tool::reserved(&argv[1..]);
-    let free = rest
-        .iter()
-        .filter(|a| !a.starts_with('-') && !content::exists(&cwd.join(a.as_str())));
-    crate::stats::fingerprint(words.iter().chain(&weight).chain(free).map(String::as_str))
+    let parsed = tool.scan(&rest);
+    let free = args::positionals(&parsed)
+        .into_iter()
+        .filter(|a| !content::exists(&cwd.join(a)));
+    crate::stats::fingerprint(words.iter().chain(&weight).map(String::as_str).chain(free))
 }
 
 fn run_in(argv: &[String], cwd: &Path) -> Result<String> {
@@ -718,26 +708,20 @@ fn shortcut(tool: Tool, parsed: &[Arg], cwd: &Path) -> Result<Option<Output>> {
     if content::exists(&cwd.join(file)) {
         return Ok(None);
     }
-    if let Some((path, name)) = file.rsplit_once('#')
-        && content::is_file(&cwd.join(path))
-    {
-        return definition(path, name, cwd).map(Some);
-    }
-    let Some((path, range)) = file.rsplit_once(':') else {
-        return Ok(None);
-    };
-    let (a, b) = range.split_once('-').unwrap_or((range, range));
-    let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) else {
-        return Ok(None);
-    };
+    let (path, target) = builtin::split_target(file);
     if !content::is_file(&cwd.join(path)) {
         return Ok(None);
     }
+    let (from, to) = match target {
+        Some(builtin::Target::Symbol(name)) => return definition(path, name, cwd).map(Some),
+        Some(builtin::Target::Lines { from, to }) => (from, to),
+        None => return Ok(None),
+    };
     let file = content::read_text(&cwd.join(path))?;
     let slice = builtin::Slice {
         path: path.replace('\\', "/"),
-        from: a.min(b).max(1),
-        to: Some(a.max(b)),
+        from: from.max(1),
+        to: Some(to),
         last: None,
         matching: None,
         numbered: false,
@@ -782,6 +766,23 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_files_a_read_opens_count_as_opened() {
+        let tmp = crate::test_util::TempPath::new("run-opened");
+        std::fs::create_dir_all(&*tmp).unwrap();
+        for name in ["informe.txt", "10", "a.rs"] {
+            std::fs::write(tmp.join(name), "x\n").unwrap();
+        }
+        // el `10` de `-n 10` es un valor, aunque exista un archivo con ese nombre
+        assert_eq!(
+            read_targets(&s(&["head", "-n", "10", "informe.txt"]), &tmp),
+            ["informe.txt"]
+        );
+        assert_eq!(read_targets(&s(&["cat", "a.rs:3-9"]), &tmp), ["a.rs"]);
+        assert_eq!(read_targets(&s(&["cat", "a.rs#Foo"]), &tmp), ["a.rs"]);
+        assert!(read_targets(&s(&["rg", "x", "a.rs"]), &tmp).is_empty());
     }
 
     #[test]

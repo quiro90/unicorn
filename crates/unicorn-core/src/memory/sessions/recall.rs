@@ -3,7 +3,6 @@
 //! temas que tienen algo pendiente. Solo leen `sessions.db`, con una espera corta: si la base
 //! falta o está ocupada, no hay salida de memoria. Lo que se muestra es una pista, no una
 //! verdad: la etiqueta lo dice.
-use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -373,16 +372,6 @@ fn clip(text: &str, max: usize) -> String {
 /// Anota lo mostrado en el registro de solo agregar (la corrida lo integra; en caliente no se
 /// escribe la base).
 fn log_shown(dir: &Path, topics: &[i64], session: &str, now: u64) {
-    if topics.is_empty() {
-        return;
-    }
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(EVENTS))
-    else {
-        return;
-    };
     let mut text = String::new();
     for &topic in topics {
         let shown = Shown {
@@ -395,7 +384,7 @@ fn log_shown(dir: &Path, topics: &[i64], session: &str, now: u64) {
             text.push('\n');
         }
     }
-    let _ = file.write_all(text.as_bytes());
+    crate::memory::batch::append(&dir.join(EVENTS), &text);
 }
 
 #[cfg(test)]

@@ -33,20 +33,22 @@ pub struct Server {
     child: Child,
     pub base: String,
     log: PathBuf,
+    /// Lo cierra el sistema si esta corrida muere sin pasar por `Drop`.
+    _tether: Option<tether::Tether>,
 }
 
 impl Server {
     pub fn start(launch: &Launch) -> Result<Server> {
         if !launch.binary.is_file() {
-            bail!("no existe {}", launch.binary.display());
+            bail!("does not exist: {}", launch.binary.display());
         }
         if !launch.model.is_file() {
-            bail!("no existe {}", launch.model.display());
+            bail!("does not exist: {}", launch.model.display());
         }
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let threads = launch.threads.unwrap_or_else(half_the_cores);
         let log = std::fs::File::create(&launch.log)
-            .with_context(|| format!("no se pudo crear {}", launch.log.display()))?;
+            .with_context(|| format!("cannot create {}", launch.log.display()))?;
         let mut command = low_priority(&launch.binary);
         command
             .arg("-m")
@@ -65,10 +67,12 @@ impl Server {
         if !launch.extra.iter().any(|a| a == "-np" || a == "--parallel") {
             command.args(["-np", "1"]);
         }
+        tether::prepare(&mut command);
         let child = command
             .spawn()
-            .with_context(|| format!("no se pudo lanzar {}", launch.binary.display()))?;
+            .with_context(|| format!("cannot launch {}", launch.binary.display()))?;
         let mut server = Server {
+            _tether: tether::attach(&child),
             child,
             base: format!("http://127.0.0.1:{port}"),
             log: launch.log.clone(),
@@ -81,14 +85,14 @@ impl Server {
         let started = Instant::now();
         while started.elapsed() < START_TIMEOUT {
             if let Some(status) = self.child.try_wait()? {
-                bail!("llama-server terminó ({status}):\n{}", tail(&self.log));
+                bail!("llama-server exited ({status}):\n{}", tail(&self.log));
             }
             if healthy(&self.base) {
                 return Ok(());
             }
             std::thread::sleep(POLL);
         }
-        bail!("llama-server no respondió en {START_TIMEOUT:?}")
+        bail!("llama-server did not answer within {START_TIMEOUT:?}")
     }
 
     /// `false` si el proceso ya terminó (por ejemplo, la GPU se cayó).
@@ -171,6 +175,124 @@ fn low_priority(binary: &Path) -> Command {
     command
 }
 
+/// Ata `llama-server` a la corrida que lo lanzó. `Drop for Server` lo cierra al terminar bien,
+/// pero si la corrida muere de golpe (la corta el Programador de tareas, el Manager o un error
+/// fatal) el modelo quedaría cargado, con varios GB de RAM, hasta reiniciar. Es lo mejor que se
+/// puede: si no se logra atarlo, la corrida sigue igual.
+#[cfg(windows)]
+mod tether {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Child, Command};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    /// Un job object con `KILL_ON_JOB_CLOSE`: el sistema cierra el handle cuando muere la
+    /// corrida, y con él termina el hijo.
+    pub struct Tether(HANDLE);
+
+    pub fn prepare(_command: &mut Command) {}
+
+    pub fn attach(child: &Child) -> Option<Tether> {
+        // SAFETY: un job sin nombre y sin atributos de seguridad
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return None;
+        }
+        let tether = Tether(job);
+        // SAFETY: la estructura es de datos planos; ceros es un valor válido antes de llenarla
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        // SAFETY: `info` mide lo que dice `size`; el handle del hijo vive mientras dura la llamada
+        let tied = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size,
+            ) != 0
+                && AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) != 0
+        };
+        tied.then_some(tether)
+    }
+
+    impl Drop for Tether {
+        fn drop(&mut self) {
+            // SAFETY: el handle es propio y se cierra una sola vez
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        #[test]
+        fn closing_the_tether_ends_the_child() {
+            let mut child = Command::new("ping")
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let tether = attach(&child).expect("tied");
+            drop(tether);
+            let started = Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                assert!(started.elapsed() < Duration::from_secs(5), "still alive");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+/// En Linux, el kernel manda `SIGKILL` al hijo cuando muere el hilo que lo lanzó (la corrida es
+/// de un solo hilo). Se mantiene a través del `exec` de `nice` y de `llama-server`.
+#[cfg(target_os = "linux")]
+mod tether {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+
+    pub struct Tether;
+
+    pub fn prepare(command: &mut Command) {
+        // SAFETY: entre `fork` y `exec` solo se llama a `prctl`, que es seguro en ese punto
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+
+    pub fn attach(_child: &Child) -> Option<Tether> {
+        Some(Tether)
+    }
+}
+
+/// macOS no tiene un equivalente simple: queda solo `Drop` (y el Manager, que al Cancelar o
+/// Desinstalar termina la corrida junto con su `llama-server`).
+#[cfg(not(any(windows, target_os = "linux")))]
+mod tether {
+    use std::process::{Child, Command};
+
+    pub type Tether = ();
+
+    pub fn prepare(_command: &mut Command) {}
+
+    pub fn attach(_child: &Child) -> Option<Tether> {
+        None
+    }
+}
+
 fn half_the_cores() -> usize {
     std::thread::available_parallelism()
         .map_or(2, |n| n.get() / 2)
@@ -202,6 +324,6 @@ mod tests {
             log: std::env::temp_dir().join("unicorn-test-llama.log"),
         };
         let err = Server::start(&launch).err().unwrap().to_string();
-        assert!(err.contains("no existe"));
+        assert!(err.contains("does not exist"));
     }
 }

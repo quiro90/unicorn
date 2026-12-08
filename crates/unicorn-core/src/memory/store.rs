@@ -5,15 +5,12 @@
 //! nunca texto de conversaciones ni código. Las funciones reciben un `&Connection` para poder
 //! agruparse en una transacción corta (ver [`Store::write`]).
 use std::path::Path;
-use std::time::Duration;
 
-use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::Serialize;
 
-/// Versión del esquema (`PRAGMA user_version`). Un archivo de otra versión se descarta entero:
-/// sin migraciones.
-const SCHEMA_VERSION: i64 = 1;
+use super::db::{Db, Schema};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS projects(
@@ -66,84 +63,18 @@ pub const FLOOR: f64 = 0.05;
 const PRUNE_AT: f64 = 0.90;
 const PRUNE_TO: f64 = 0.75;
 
-/// Conexión abierta a la base de relaciones.
-pub struct Store {
-    conn: Connection,
+/// El esquema de `relations.db`.
+pub struct Relations;
+
+impl Schema for Relations {
+    const SQL: &'static str = SCHEMA;
+    const VERSION: i64 = 1;
 }
 
-impl Store {
-    /// Abre o crea la base (la usan la exploración y la integración). Un esquema de otra
-    /// versión se descarta y se empieza de cero.
-    pub fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        if version_of(path)?.is_some_and(|v| v != SCHEMA_VERSION) {
-            let _ = crate::index::remove_db(path);
-        }
-        let mut conn = Connection::open(path)
-            .with_context(|| format!("no se pudo abrir {}", path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        // antes de crear tablas: en una base nueva fija el modo; en una existente no cambia nada
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
-        Ok(Self { conn })
-    }
+/// Conexión abierta a la base de relaciones (la usan la exploración y la integración para
+/// escribir, y la búsqueda en caliente para leer).
+pub type Store = Db<Relations>;
 
-    /// Abre una base que ya existe, solo para leer en caliente, esperando como mucho `busy`.
-    /// Solo lectura a propósito: una conexión que puede escribir crea y borra los archivos del
-    /// WAL al abrir y cerrar, y eso costaba decenas de ms por consulta en Windows. `None` si no
-    /// existe o es de otra versión.
-    pub fn open_existing(path: &Path, busy: Duration) -> Option<Self> {
-        if !path.is_file() {
-            return None;
-        }
-        let conn = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()?;
-        conn.busy_timeout(busy).ok()?;
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .ok()?;
-        (version == SCHEMA_VERSION).then_some(Self { conn })
-    }
-
-    /// Para leer.
-    pub fn conn(&self) -> &Connection {
-        &self.conn
-    }
-
-    /// Corre `f` en una transacción corta: o se guarda todo o nada.
-    pub fn write<T>(&mut self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let out = f(&tx)?;
-        tx.commit()?;
-        Ok(out)
-    }
-}
-
-/// Versión de una base existente; `None` si no existe.
-fn version_of(path: &Path) -> Result<Option<i64>> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let conn = Connection::open(path)?;
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    // 0 es una base vacía (recién creada por otro proceso): no es de otra versión
-    Ok(Some(version).filter(|&v| v != 0))
-}
-
-/// Borra la base y sus archivos de WAL.
 /// Más archivos que esto juntos (un turno, un período) no relaciona nada: es un barrido del
 /// repo, no un tema.
 pub(super) const MAX_FILES_TOGETHER: usize = 20;
@@ -690,6 +621,8 @@ pub fn roots(c: &Connection) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::test_util::TempPath;
 
@@ -857,7 +790,8 @@ mod tests {
         .unwrap();
         let size = size_bytes(s.conn()).unwrap();
         enforce_budget(&mut s, size / 2).unwrap();
-        assert!(size_bytes(s.conn()).unwrap() as f64 <= (size / 2) as f64 * PRUNE_TO + 4096.0);
+        // margen de dos páginas: cada tabla ocupa al menos una aunque esté vacía (`batches`)
+        assert!(size_bytes(s.conn()).unwrap() as f64 <= (size / 2) as f64 * PRUNE_TO + 8192.0);
         assert_eq!(neighbors(s.conn(), &r, "f0", 1).unwrap()[0].path, "f1");
     }
 

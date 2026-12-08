@@ -214,12 +214,14 @@ func containsHooks(data []byte, root []string, spec hookSpec) bool {
 	return false
 }
 
-// installHooks registra los hooks de cada cliente del plan que los soporta y devuelve los
-// archivos que quedaron con ellos.
-func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, error) {
+// installHooks registra los hooks de cada cliente del plan que los soporta. Devuelve los
+// archivos que quedaron con ellos y lo que la persona tiene que hacer: la nota del cliente si su
+// hook se escribió ahora, o el bloque para agregar a mano si el archivo no se pudo fusionar.
+func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, []NextStep, error) {
 	text := ui.Lang().text
 	var errs []error
 	var installed []string
+	var next []NextStep
 	hooked := false
 	for _, client := range plan.Clients {
 		if !hasHook(client) {
@@ -227,6 +229,7 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 		}
 		spec := *client.hook
 		hooked = true
+		wrote := false
 		for _, target := range env.userHookFiles(client, plan.profiles()) {
 			changed, err := editJSONFile(target.path, ui.Lang(), func(current []byte) ([]byte, error) {
 				return mergeHooks(current, target.root, binPath, spec)
@@ -234,33 +237,35 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 			switch {
 			case errors.Is(err, errUnmergeable):
 				snippet, _ := mergeHooks(nil, target.root, binPath, spec)
-				ui.Warn(fmt.Sprintf(text(
-					"%s: no se modificó %s (%v). Agregá estos hooks a mano:\n%s",
-					"%s: %s was not modified (%v). Add these hooks by hand:\n%s"),
-					client.Name, target.path, err, snippet))
+				ui.Warn(fmt.Sprintf(text("%s: no se modificó %s (%v); el bloque para agregar a mano está en Próximos pasos.",
+					"%s: %s was not modified (%v); the block to add by hand is in Next steps."), client.Name, target.path, err))
+				next = append(next, NextStep{Client: client.Name, Kind: "manual", File: target.path, Snippet: string(snippet),
+					Text: text("Agregá estos hooks a mano: el archivo tiene comentarios o una forma inesperada y no se tocó.",
+						"Add these hooks by hand: the file has comments or an unexpected shape and was left alone.")})
 				continue
 			case err != nil:
 				errs = append(errs, fmt.Errorf("%s: %w", client.Name, err))
 				continue
 			case changed:
+				wrote = true
 				ui.Info(fmt.Sprintf(text("%s: hook instalado en %s", "%s: hook installed in %s"), client.Name, target.path))
 			default:
 				ui.Info(fmt.Sprintf(text("%s: el hook ya estaba en %s", "%s: hook already in %s"), client.Name, target.path))
 			}
 			installed = append(installed, target.path)
 			if err := recordInstallation(env, client.Name, kindHook, target.path); err != nil {
-				return installed, err
+				return installed, next, err
 			}
 		}
-		if note := client.hookNote(ui.Lang()); note != "" {
-			ui.Warn(note)
+		if note := client.hookNote(ui.Lang()); note != "" && wrote {
+			next = append(next, NextStep{Client: client.Name, Kind: "note", Text: note})
 		}
 	}
 	if hooked && strings.ContainsAny(binPath, " \t") && !onPath(env) {
 		ui.Warn(text("Los hooks llaman a `unicorn` del PATH (la ruta tiene espacios) y no está en el PATH: agrégalo o los hooks no harán nada.",
 			"The hooks call `unicorn` from the PATH (the path has spaces) and it is not on the PATH: add it or the hooks will do nothing."))
 	}
-	return installed, errors.Join(errs...)
+	return installed, next, errors.Join(errs...)
 }
 
 // removeHookEntries quita solo los hooks de unicorn del archivo, con respaldo.

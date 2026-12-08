@@ -76,6 +76,7 @@ type SessionsStatus struct {
 	Args      []string          `json:"args"`
 	Missing   *string           `json:"missing"`
 	BudgetMB  uint64            `json:"budget_mb"`
+	WhileAway bool              `json:"while_away"`
 	SizeBytes uint64            `json:"size_bytes"`
 	Projects  []SessionsProject `json:"projects"`
 	Running   *uint32           `json:"running"`
@@ -343,6 +344,12 @@ func (s *ManagerService) SessionsSetBudget(mb int) error {
 		return fmt.Errorf("budget_mb must be between %d and %d", sessionsMinMB, sessionsMaxMB)
 	}
 	return writeSessions(s.env.home, func(t map[string]any) { t["budget_mb"] = mb })
+}
+
+// SessionsSetWhileAway activa o apaga que la corrida siga con más tandas mientras la PC está
+// inactiva y enchufada (`sessions::pace` en el núcleo).
+func (s *ManagerService) SessionsSetWhileAway(on bool) error {
+	return writeSessions(s.env.home, func(t map[string]any) { t["while_away"] = on })
 }
 
 // ---- corridas y datos ----

@@ -1,24 +1,28 @@
 //! Una corrida de la memoria de sesiones (`unicorn memory sessions`, la lanza la tarea
 //! programada del Manager): verifica, explora los historiales, arma los bloques listos y, solo
-//! si hay alguno, levanta el modelo una vez, los procesa en lote y lo cierra. Es un proceso
-//! corto: no queda nada residente.
+//! si hay alguno, levanta el modelo una vez y los procesa por tandas (`pace`): la base y, si la
+//! persona no está, más tandas sin cerrar el modelo. Al terminar lo cierra: no queda nada
+//! residente.
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use super::super::batch;
 use super::super::explore::Lock;
 pub use super::super::history::real_env;
 use super::super::history::{self, Source};
 use super::block::{self, Block};
 use super::llm::Chat;
-use super::pipeline::{self, Embed, Origin};
+use super::pace::{self, Round, Signals};
+use super::pipeline::{self, Embed, Extracted, Origin};
 use super::redact::redact;
 use super::store::{self, SourceRow, Store};
 use super::topics::{self, Event};
 use super::transcript::{self, Message};
 use crate::config::Sessions;
+use crate::system::Power;
 
 /// Archivos de la memoria de sesiones dentro de `memory/`.
 pub const DB: &str = "sessions.db";
@@ -67,6 +71,12 @@ pub struct Summary {
     /// Flags del escalón al que bajó porque `llama-server` se cayó (también quedan en
     /// `[sessions] args` y en el estado `stepped_down`).
     pub stepped_down: Option<Vec<String>>,
+    /// Tandas que siguieron a la base porque la persona no estaba (`pace`).
+    pub extra_rounds: usize,
+    /// Milisegundos levantando el modelo (con los escalones) y procesando bloques: con
+    /// `started` y `finished` separan carga, inferencia y espera.
+    pub load_ms: u64,
+    pub blocks_ms: u64,
     pub started: u64,
     pub finished: u64,
 }
@@ -82,11 +92,21 @@ pub struct Deps<'a> {
     pub start: &'a dyn Fn(&Sessions, &Path) -> Result<Backend>,
     /// Guarda los flags de un escalón más bajo en `[sessions] args` del usuario.
     pub save_args: &'a dyn Fn(&[String]) -> Result<()>,
-    /// Segundos Unix de ahora.
+    /// Segundos Unix del inicio de la corrida.
     pub now: u64,
+    /// Tiempo desde el inicio de la corrida (monótono).
+    pub clock: &'a dyn Fn() -> Duration,
     pub free_ram: Option<u64>,
-    /// Porcentaje de batería si está sin cargador.
-    pub battery: Option<u8>,
+    /// Inactividad y alimentación, leídas en el momento.
+    pub signals: &'a dyn Fn() -> Signals,
+}
+
+impl Deps<'_> {
+    /// Segundos Unix de ahora: el inicio más lo transcurrido (en una tanda extra, «sesión quieta
+    /// 10 min» y la fecha de las notas no pueden quedar en la hora de inicio).
+    fn now(&self) -> u64 {
+        self.now + (self.clock)().as_secs()
+    }
 }
 
 /// El modelo levantado.
@@ -142,9 +162,9 @@ pub fn run(dir: &Path, cfg: &Sessions, deps: &Deps) -> Result<Summary> {
         return finish(&mut store, summary, deps.now);
     }
     integrate_events(dir, &mut store)?;
-    let ready = explore(&mut store, deps)?;
+    let ready = explore(&mut store, deps, deps.now)?;
     summary.sources = ready.len();
-    let total: usize = ready.iter().map(|r| r.blocks.len()).sum();
+    let total = blocks_in(&ready);
     if total == 0 {
         summary.status = "idle".into();
         return finish(&mut store, summary, deps.now);
@@ -155,10 +175,19 @@ pub fn run(dir: &Path, cfg: &Sessions, deps: &Deps) -> Result<Summary> {
         summary.pending = total;
         return finish(&mut store, summary, deps.now);
     }
-    let shape: Vec<(u64, usize)> = ready.iter().map(|r| (r.modified, r.blocks.len())).collect();
-    let order = plan(&shape, deps.now, cfg.max_blocks);
-    process(dir, cfg, deps, &mut store, &ready, &order, &mut summary)?;
-    summary.pending = total - summary.blocks - summary.failed;
+    pace::trace(
+        dir,
+        pace::Event::Start {
+            ready: total,
+            while_away: cfg.while_away,
+        },
+    );
+    let mut model = Model::start(dir, cfg, deps)?;
+    let stop = rounds(&mut store, &mut model, ready, &mut summary)?;
+    pace::trace(dir, pace::Event::Stop { reason: stop });
+    summary.stepped_down = model.stepped_down.take();
+    summary.load_ms = model.load.as_millis() as u64;
+    drop(model);
     summary.cleaned = store.write(|c| topics::cleanup(c, cfg.budget_mb << 20))?;
     if summary.cleaned > 0 {
         store.conn().execute_batch("PRAGMA incremental_vacuum")?;
@@ -182,6 +211,7 @@ pub struct Status {
     /// Qué falta para correr; `None` si está todo.
     pub missing: Option<String>,
     pub budget_mb: u64,
+    pub while_away: bool,
     pub size_bytes: u64,
     pub projects: Vec<store::ProjectInfo>,
     /// PID de la corrida en curso.
@@ -206,6 +236,7 @@ pub fn status(dir: &Path, cfg: &Sessions) -> Result<Status> {
         args: cfg.args.clone(),
         missing: missing(cfg),
         budget_mb: cfg.budget_mb,
+        while_away: cfg.while_away,
         size_bytes,
         projects,
         running: running(dir),
@@ -217,7 +248,7 @@ pub fn status(dir: &Path, cfg: &Sessions) -> Result<Status> {
 /// vuelve a procesar desde cero.
 pub fn forget_all(dir: &Path) {
     let _ = crate::index::remove_db(&dir.join(DB));
-    let _ = std::fs::remove_file(dir.join(EVENTS));
+    batch::forget(&dir.join(EVENTS));
 }
 
 /// PID de la corrida en curso, si hay una viva.
@@ -244,9 +275,58 @@ fn missing(cfg: &Sessions) -> Option<String> {
     None
 }
 
+/// Las tandas con el modelo ya levantado: la base y, mientras `pace` lo permita, las extra, cada
+/// una con su exploración y su plan. Deja en `summary` lo procesado y lo que quedó pendiente
+/// después de la última exploración; devuelve por qué terminó (para `pace::trace`).
+fn rounds(
+    store: &mut Store,
+    model: &mut Model,
+    mut ready: Vec<Ready>,
+    summary: &mut Summary,
+) -> Result<&'static str> {
+    let deps = model.deps;
+    let mut round = Round::Base;
+    loop {
+        let (blocks, failed) = (summary.blocks, summary.failed);
+        let now = deps.now();
+        process(store, model, &ready, now, round, summary)?;
+        pace::trace(
+            model.dir,
+            pace::Event::Round {
+                round,
+                blocks: summary.blocks - blocks,
+            },
+        );
+        summary.pending = blocks_in(&ready) - (summary.blocks - blocks) - (summary.failed - failed);
+        // un bloque fallido espera a la próxima corrida: no se insiste con más tandas
+        if summary.failed > 0 {
+            return Ok("failed");
+        }
+        if !pace::may_start(Round::Extra, (deps.clock)(), &model.cfg, deps.signals) {
+            return Ok(if summary.pending == 0 {
+                "done"
+            } else {
+                "paced"
+            });
+        }
+        ready = explore(store, deps, deps.now())?;
+        if ready.is_empty() {
+            summary.pending = 0;
+            return Ok("done");
+        }
+        round = Round::Extra;
+        summary.extra_rounds += 1;
+    }
+}
+
+/// Bloques listos en total.
+fn blocks_in(ready: &[Ready]) -> usize {
+    ready.iter().map(|r| r.blocks.len()).sum()
+}
+
 /// Por qué no conviene levantar el modelo ahora; `None` si se puede.
 fn no_resources(cfg: &Sessions, deps: &Deps) -> Option<String> {
-    if deps.battery.is_some_and(|b| b < LOW_BATTERY) {
+    if matches!((deps.signals)().power, Power::Battery(b) if b < LOW_BATTERY) {
         return Some("low battery".into());
     }
     let model = cfg
@@ -278,9 +358,9 @@ struct Ready {
     complete: bool,
 }
 
-/// Compara cada historial con lo guardado y arma los bloques listos. Lo que no tiene nada
-/// listo queda como estaba (o anotado, si solo cambió su fecha).
-fn explore(store: &mut Store, deps: &Deps) -> Result<Vec<Ready>> {
+/// Compara cada historial con lo guardado y arma los bloques listos a la hora `now`. Lo que no
+/// tiene nada listo queda como estaba (o anotado, si solo cambió su fecha).
+fn explore(store: &mut Store, deps: &Deps, now: u64) -> Result<Vec<Ready>> {
     let mut out = Vec::new();
     for source in history::discover(deps.home, deps.env) {
         let path = source.path.to_string_lossy().to_string();
@@ -324,9 +404,9 @@ fn explore(store: &mut Store, deps: &Deps) -> Result<Vec<Ready>> {
             store.write(|c| store::set_source(c, &path, unchanged))?;
             continue;
         }
-        let pending_since = pending_since(store, &path, deps.now)?;
-        let quiet = deps.now.saturating_sub(modified) >= IDLE;
-        let old = deps.now.saturating_sub(pending_since) >= MAX_PENDING_AGE;
+        let pending_since = pending_since(store, &path, now)?;
+        let quiet = now.saturating_sub(modified) >= IDLE;
+        let old = now.saturating_sub(pending_since) >= MAX_PENDING_AGE;
         let (blocks, complete) = ready_blocks(&messages, end, quiet || old);
         if blocks.is_empty() {
             // nada listo: se anota cuándo empezó a esperar, sin avanzar el offset
@@ -415,35 +495,31 @@ pub fn session_id(source: &Source) -> String {
 
 // ---- proceso ----
 
-/// Procesa los bloques en el orden de `order` (ver `plan`) hasta los topes, con el modelo
-/// levantado una sola vez. Si `llama-server` se cae, baja un escalón de la calibración y
-/// reintenta el bloque.
-#[allow(clippy::too_many_arguments)]
+/// Una tanda: los bloques de `ready` en el orden de `plan`, mientras `pace` deje empezar otro
+/// (la decisión se toma entre bloques: el que está en curso siempre termina y se guarda).
 fn process(
-    dir: &Path,
-    cfg: &Sessions,
-    deps: &Deps,
     store: &mut Store,
+    model: &mut Model,
     ready: &[Ready],
-    order: &[(usize, usize)],
+    now: u64,
+    round: Round,
     summary: &mut Summary,
 ) -> Result<()> {
-    let mut cfg = cfg.clone();
-    let mut backend = (deps.start)(&cfg, dir)?;
-    let started = Instant::now();
-    let deadline = Duration::from_secs(cfg.max_minutes * 60);
+    let deps = model.deps;
+    let shape: Vec<(u64, usize)> = ready.iter().map(|r| (r.modified, r.blocks.len())).collect();
+    let order = plan(&shape, now, model.cfg.max_blocks);
     let mut failed_in_a_row = 0;
     // un historial puede volver en el plan: sigue desde el bloque donde quedó
     let mut cursor = vec![0usize; ready.len()];
     // tras un fallo, el resto de ese historial espera: el offset tiene que avanzar en orden
     let mut stalled = vec![false; ready.len()];
-    'sources: for &(index, count) in order {
+    'sources: for (index, count) in order {
         let r = &ready[index];
         for _ in 0..count {
             if stalled[index] {
                 continue 'sources;
             }
-            if summary.blocks >= cfg.max_blocks || started.elapsed() >= deadline {
+            if !may_start(model, round) {
                 break 'sources;
             }
             let i = cursor[index];
@@ -453,27 +529,23 @@ fn process(
                 agent: r.source.agent.name(),
                 session: &r.session,
             };
-            let extracted = loop {
-                let chat = Chat::new(
-                    &backend.base,
-                    "local",
-                    pipeline::MAX_TOKENS,
-                    pipeline::TIMEOUT,
-                );
-                let extracted = pipeline::extract_block(block, &origin, &chat, deps.embed, true);
-                if extracted.error.is_none() || !backend.crashed() {
-                    break extracted;
-                }
-                // el proceso caído ya no tiene nada que cerrar: se reemplaza por el del escalón
-                match step_down(dir, &mut cfg, deps, store)? {
-                    Some(lower) => backend = lower,
-                    None => {
-                        // sin escalón más bajo, lo que queda espera a la próxima corrida
-                        summary.failed += 1;
-                        break 'sources;
-                    }
-                }
-                summary.stepped_down = Some(cfg.args.clone());
+            let started = (deps.clock)();
+            let extracted = model.extract(block, &origin, store)?;
+            let ms = (deps.clock)().saturating_sub(started).as_millis() as u64;
+            summary.blocks_ms += ms;
+            pace::trace(
+                model.dir,
+                pace::Event::Block {
+                    round,
+                    ms,
+                    ok: extracted.as_ref().is_some_and(|e| e.error.is_none()),
+                    notes: extracted.as_ref().map_or(0, |e| e.notes.len()),
+                },
+            );
+            let Some(extracted) = extracted else {
+                // `llama-server` se cayó y no hay escalón más bajo: lo que queda espera
+                summary.failed += 1;
+                break 'sources;
             };
             if extracted.error.is_some() {
                 summary.failed += 1;
@@ -495,7 +567,7 @@ fn process(
             };
             summary.notes += extracted.notes.len();
             store.write(|c| {
-                save_block(c, r, block, extracted.notes, row, deps.now)?;
+                save_block(c, r, block, extracted.notes, row, now)?;
                 if last && r.complete {
                     c.execute(
                         "DELETE FROM state WHERE key = ?1",
@@ -507,8 +579,21 @@ fn process(
             summary.blocks += 1;
         }
     }
-    drop(backend);
     Ok(())
+}
+
+/// Si la tanda puede empezar otro bloque (`pace::may_start`); en una tanda extra deja la
+/// lectura de las señales en el registro de `dev-pace`.
+fn may_start(model: &Model, round: Round) -> bool {
+    let deps = model.deps;
+    let elapsed = (deps.clock)();
+    if round == Round::Base {
+        return pace::may_start(round, elapsed, &model.cfg, deps.signals);
+    }
+    let signals = (deps.signals)();
+    let start = pace::may_start(round, elapsed, &model.cfg, || signals);
+    pace::trace(model.dir, pace::Event::Check { signals, start });
+    start
 }
 
 /// Orden de una corrida: `(índice del historial, bloques a tomar)`. `shape` trae, por historial,
@@ -549,25 +634,91 @@ fn take(group: &[usize], mut n: usize, left: &mut [usize], out: &mut Vec<(usize,
     }
 }
 
-/// Pasa al siguiente escalón de la calibración que levante: lo guarda en `[sessions] args`, lo
-/// anota en el estado y devuelve el servidor nuevo. `None` si los flags no son de la escalera
-/// (los eligió la persona: no se tocan) o ya no hay escalón más bajo.
-fn step_down(
-    dir: &Path,
-    cfg: &mut Sessions,
-    deps: &Deps,
-    store: &mut Store,
-) -> Result<Option<Backend>> {
-    while let Some(lower) = super::calibrate::below(&cfg.args) {
-        cfg.args = lower;
-        (deps.save_args)(&cfg.args)?;
-        let note = serde_json::json!({"args": cfg.args, "at": deps.now}).to_string();
-        store.write(|c| store::set_state(c, "stepped_down", &note))?;
-        if let Ok(backend) = (deps.start)(cfg, dir) {
-            return Ok(Some(backend));
+/// El modelo levantado durante toda la corrida. Extrae bloques y, si `llama-server` se cae,
+/// baja un escalón de la calibración y reintenta: quien lo usa no ve el cambio de servidor.
+struct Model<'r, 'd> {
+    dir: &'r Path,
+    deps: &'r Deps<'d>,
+    /// La configuración con los flags vigentes (cambian al bajar de escalón).
+    cfg: Sessions,
+    backend: Backend,
+    /// Lo que tardó en levantarse, sumando los escalones.
+    load: Duration,
+    /// Los flags del escalón al que bajó, si bajó.
+    stepped_down: Option<Vec<String>>,
+}
+
+impl<'r, 'd> Model<'r, 'd> {
+    fn start(dir: &'r Path, cfg: &Sessions, deps: &'r Deps<'d>) -> Result<Self> {
+        let (backend, load) = launch(dir, cfg, deps)?;
+        Ok(Model {
+            dir,
+            deps,
+            cfg: cfg.clone(),
+            backend,
+            load,
+            stepped_down: None,
+        })
+    }
+
+    /// Lo que sale de `block`; `None` si `llama-server` se cayó y no hay escalón más bajo.
+    fn extract(
+        &mut self,
+        block: &Block,
+        origin: &Origin,
+        store: &mut Store,
+    ) -> Result<Option<Extracted>> {
+        loop {
+            let chat = Chat::new(
+                &self.backend.base,
+                "local",
+                pipeline::MAX_TOKENS,
+                pipeline::TIMEOUT,
+            );
+            let extracted = pipeline::extract_block(block, origin, &chat, self.deps.embed, true);
+            if extracted.error.is_none() || !self.backend.crashed() {
+                return Ok(Some(extracted));
+            }
+            if !self.step_down(store)? {
+                return Ok(None);
+            }
         }
     }
-    Ok(None)
+
+    /// Pasa al siguiente escalón de la calibración que levante: lo guarda en `[sessions] args`
+    /// y lo anota en el estado. `false` si los flags no son de la escalera (los eligió la
+    /// persona: no se tocan) o ya no hay escalón más bajo.
+    fn step_down(&mut self, store: &mut Store) -> Result<bool> {
+        while let Some(lower) = super::calibrate::below(&self.cfg.args) {
+            self.cfg.args = lower;
+            (self.deps.save_args)(&self.cfg.args)?;
+            let note = serde_json::json!({"args": self.cfg.args, "at": self.deps.now()});
+            store.write(|c| store::set_state(c, "stepped_down", &note.to_string()))?;
+            // el proceso caído ya no tiene nada que cerrar: se reemplaza por el del escalón
+            if let Ok((backend, load)) = launch(self.dir, &self.cfg, self.deps) {
+                self.backend = backend;
+                self.load += load;
+                self.stepped_down = Some(self.cfg.args.clone());
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Levanta `llama-server` con los flags de `cfg`; devuelve también lo que tardó.
+fn launch(dir: &Path, cfg: &Sessions, deps: &Deps) -> Result<(Backend, Duration)> {
+    let started = (deps.clock)();
+    let backend = (deps.start)(cfg, dir)?;
+    let load = (deps.clock)().saturating_sub(started);
+    pace::trace(
+        dir,
+        pace::Event::Loaded {
+            ms: load.as_millis() as u64,
+            args: &cfg.args,
+        },
+    );
+    Ok((backend, load))
 }
 
 /// Guarda un bloque entero en una transacción: sus notas, los mensajes vistos y el offset.
@@ -603,16 +754,11 @@ pub struct Shown {
     pub at: u64,
 }
 
-/// Suma a la base lo que mostró `recall` desde la corrida anterior.
+/// Suma a la base lo que mostró `recall` desde la corrida anterior (ver [`batch`]).
 fn integrate_events(dir: &Path, store: &mut Store) -> Result<()> {
-    let path = dir.join(EVENTS);
-    let taken = dir.join(format!("{EVENTS}.taking"));
-    if std::fs::rename(&path, &taken).is_err() {
-        return Ok(());
-    }
-    let text = std::fs::read_to_string(&taken).unwrap_or_default();
+    let pending = batch::take(&dir.join(EVENTS));
     store.write(|c| {
-        for line in text.lines() {
+        for line in batch::claim(c, &pending)?.into_iter().flat_map(str::lines) {
             let Ok(shown) = serde_json::from_str::<Shown>(line) else {
                 continue;
             };
@@ -629,69 +775,8 @@ fn integrate_events(dir: &Path, store: &mut Store) -> Result<()> {
         }
         Ok(())
     })?;
-    let _ = std::fs::remove_file(&taken);
+    batch::finish(&pending);
     Ok(())
-}
-
-// ---- recursos del sistema ----
-
-/// RAM libre en bytes; `None` donde no se sabe medir (macOS).
-#[cfg(windows)]
-pub fn free_ram() -> Option<u64> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: la estructura es de datos planos; ceros es un valor válido antes de llenarla
-    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-    // SAFETY: `status` está inicializada y su tamaño va en `dwLength`
-    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
-}
-
-#[cfg(target_os = "linux")]
-pub fn free_ram() -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
-    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb * 1024)
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-pub fn free_ram() -> Option<u64> {
-    None
-}
-
-/// Porcentaje de batería si la PC está sin cargador; `None` enchufada, sin batería o donde no
-/// se sabe (macOS).
-#[cfg(windows)]
-pub fn battery() -> Option<u8> {
-    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    // SAFETY: la estructura es de datos planos; ceros es un valor válido antes de llenarla
-    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
-    // SAFETY: `status` vive mientras dura la llamada
-    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
-        return None;
-    }
-    // ACLineStatus 0 = sin cargador; BatteryLifePercent 255 = desconocido
-    (status.ACLineStatus == 0 && status.BatteryLifePercent <= 100)
-        .then_some(status.BatteryLifePercent)
-}
-
-#[cfg(target_os = "linux")]
-pub fn battery() -> Option<u8> {
-    let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
-    for entry in dir.filter_map(Result::ok) {
-        let read = |f: &str| std::fs::read_to_string(entry.path().join(f)).ok();
-        if read("type").is_some_and(|t| t.trim() == "Battery")
-            && read("status").is_some_and(|s| s.trim() == "Discharging")
-        {
-            return read("capacity")?.trim().parse().ok();
-        }
-    }
-    None
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-pub fn battery() -> Option<u8> {
-    None
 }
 
 #[cfg(test)]
@@ -750,8 +835,63 @@ mod tests {
             save_args: &|_| panic!("no tenía que cambiar los flags"),
             // una hora después: la sesión de prueba ya está quieta
             now: crate::walk::unix_now() + 3600,
+            clock: &|| Duration::ZERO,
             free_ram: None,
-            battery: None,
+            signals: &here,
+        }
+    }
+
+    /// La persona está usando la PC.
+    fn here() -> Signals {
+        Signals {
+            idle: Some(0),
+            power: Power::Ac,
+        }
+    }
+
+    /// La persona se fue hace rato y la PC está enchufada.
+    fn gone() -> Signals {
+        Signals {
+            idle: Some(pace::AWAY_AFTER.as_secs()),
+            power: Power::Ac,
+        }
+    }
+
+    /// Un historial de Claude Code de `tmp/repo` con `exchanges` intercambios de unas 1.200
+    /// palabras: unos cuatro intercambios por bloque.
+    fn long_history(tmp: &Path, name: &str, exchanges: usize) {
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let dir = tmp
+            .join("home")
+            .join(".claude")
+            .join("projects")
+            .join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = repo.to_string_lossy().to_string();
+        let words = "palabra ".repeat(600);
+        let mut text = String::new();
+        for k in 0..exchanges {
+            let user = json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z",
+                "message":{"content":format!("pregunta {k} {words}")}});
+            let ai = json!({"type":"assistant",
+                "message":{"content":[{"type":"text","text":format!("respuesta {k} {words}")}]}});
+            text.push_str(&format!("{user}\n{ai}\n"));
+        }
+        std::fs::write(dir.join(format!("{name}.jsonl")), text).unwrap();
+    }
+
+    /// Un `start` que cuenta los arranques y siempre responde «nothing».
+    fn counting_start(
+        base: String,
+        starts: &std::cell::Cell<usize>,
+    ) -> impl Fn(&Sessions, &Path) -> Result<Backend> + '_ {
+        move |_: &Sessions, _: &Path| {
+            starts.set(starts.get() + 1);
+            Ok(Backend {
+                base: base.clone(),
+                server: None,
+            })
         }
     }
 
@@ -830,11 +970,162 @@ mod tests {
         history(&tmp);
         let home = tmp.join("home");
         let mut d = deps(&home, &never);
-        d.battery = Some(12);
+        let low = || Signals {
+            idle: Some(0),
+            power: Power::Battery(12),
+        };
+        d.signals = &low;
         let summary = run(&tmp.join("memory"), &config(&tmp), &d).unwrap();
         assert_eq!(summary.status, "skipped");
         assert_eq!(summary.reason.as_deref(), Some("low battery"));
         assert_eq!(summary.pending, 1);
+    }
+
+    #[test]
+    fn while_away_the_run_chains_rounds_with_the_model_loaded() {
+        let tmp = TempPath::new("sess-run-away");
+        long_history(&tmp, "larga", 12);
+        let home = tmp.join("home");
+        let mut cfg = config(&tmp);
+        cfg.max_blocks = 1;
+        let (base, _) = fake_server(vec![completion("nothing"); 20]);
+        let starts = std::cell::Cell::new(0);
+        let start = counting_start(base, &starts);
+        let mut d = deps(&home, &start);
+        d.signals = &gone;
+        let summary = run(&tmp.join("memory"), &cfg, &d).unwrap();
+        assert!(summary.blocks >= 2, "{summary:?}");
+        assert_eq!(summary.extra_rounds, summary.blocks - 1);
+        assert_eq!(summary.pending, 0);
+        assert_eq!(starts.get(), 1, "un solo arranque del modelo");
+    }
+
+    #[test]
+    fn when_the_person_returns_the_run_stops_between_blocks() {
+        let tmp = TempPath::new("sess-run-back");
+        long_history(&tmp, "larga", 12);
+        let home = tmp.join("home");
+        let dir = tmp.join("memory");
+        let mut cfg = config(&tmp);
+        cfg.max_blocks = 1;
+        let (base, _) = fake_server(vec![completion("nothing"); 20]);
+        let starts = std::cell::Cell::new(0);
+        let start = counting_start(base, &starts);
+        // ausente en las tres primeras lecturas (recursos, pasar a la tanda extra y empezar su
+        // bloque); presente después: el bloque en curso termina y no empieza otro
+        let reads = std::cell::Cell::new(0);
+        let returns = || {
+            reads.set(reads.get() + 1);
+            if reads.get() <= 3 { gone() } else { here() }
+        };
+        let mut d = deps(&home, &start);
+        d.signals = &returns;
+        let summary = run(&dir, &cfg, &d).unwrap();
+        assert_eq!((summary.blocks, summary.extra_rounds), (2, 1));
+        assert!(summary.pending > 0);
+        // lo que quedó sigue en la próxima corrida, desde el offset guardado
+        let (base, _) = fake_server(vec![completion("nothing"); 20]);
+        let again = counting_start(base, &starts);
+        let next = run(&dir, &cfg, &deps(&home, &again)).unwrap();
+        assert_eq!(next.blocks, 1);
+        assert_eq!(next.pending, summary.pending - 1);
+    }
+
+    #[test]
+    fn without_the_option_or_past_the_budget_there_is_only_the_base_round() {
+        for (while_away, elapsed) in [(false, Duration::ZERO), (true, pace::AWAY_BUDGET)] {
+            let tmp = TempPath::new("sess-run-no-extra");
+            long_history(&tmp, "larga", 12);
+            let home = tmp.join("home");
+            let mut cfg = config(&tmp);
+            cfg.max_blocks = 1;
+            cfg.max_minutes = 1_000;
+            cfg.while_away = while_away;
+            let (base, _) = fake_server(vec![completion("nothing"); 5]);
+            let starts = std::cell::Cell::new(0);
+            let start = counting_start(base, &starts);
+            let clock = move || elapsed;
+            let mut d = deps(&home, &start);
+            d.signals = &gone;
+            d.clock = &clock;
+            let summary = run(&tmp.join("memory"), &cfg, &d).unwrap();
+            assert_eq!((summary.blocks, summary.extra_rounds), (1, 0));
+            assert!(summary.pending > 0);
+        }
+    }
+
+    #[test]
+    fn a_failed_block_ends_the_run_even_while_away() {
+        let tmp = TempPath::new("sess-run-away-fail");
+        long_history(&tmp, "larga", 12);
+        let home = tmp.join("home");
+        let starts = std::cell::Cell::new(0);
+        let start = counting_start("http://127.0.0.1:9".into(), &starts);
+        let mut d = deps(&home, &start);
+        d.signals = &gone;
+        let summary = run(&tmp.join("memory"), &config(&tmp), &d).unwrap();
+        assert_eq!(
+            (summary.blocks, summary.failed, summary.extra_rounds),
+            (0, 1, 0)
+        );
+        assert_eq!(starts.get(), 1);
+    }
+
+    #[cfg(feature = "dev-pace")]
+    #[test]
+    fn with_dev_pace_the_run_leaves_its_timeline() {
+        let tmp = TempPath::new("sess-run-pace");
+        long_history(&tmp, "larga", 12);
+        let home = tmp.join("home");
+        let dir = tmp.join("memory");
+        let mut cfg = config(&tmp);
+        cfg.max_blocks = 1;
+        let (base, _) = fake_server(vec![completion("nothing"); 20]);
+        let starts = std::cell::Cell::new(0);
+        let start = counting_start(base, &starts);
+        let mut d = deps(&home, &start);
+        d.signals = &gone;
+        run(&dir, &cfg, &d).unwrap();
+        let log = std::fs::read_to_string(dir.join(pace::PACE_LOG)).unwrap();
+        let events: Vec<String> = log
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["event"].to_string())
+            .collect();
+        let first = |e: &str| {
+            events
+                .iter()
+                .position(|x| x == &format!("\"{e}\""))
+                .unwrap()
+        };
+        assert!(first("start") < first("loaded"));
+        assert!(first("loaded") < first("block"));
+        assert!(first("check") < events.len());
+        assert_eq!(events.last().unwrap(), "\"stop\"");
+    }
+
+    #[test]
+    fn the_base_round_stops_at_its_minutes() {
+        let tmp = TempPath::new("sess-run-minutes");
+        long_history(&tmp, "larga", 12);
+        let home = tmp.join("home");
+        let cfg = config(&tmp);
+        let (base, _) = fake_server(vec![completion("nothing"); 5]);
+        let starts = std::cell::Cell::new(0);
+        let start = counting_start(base, &starts);
+        // cada lectura del reloj avanza 7 minutos (dos al levantar el modelo, una para la hora de
+        // la tanda, una antes y dos alrededor de cada bloque): el primero entra en los 30
+        // minutos de la tanda base y el segundo ya no
+        let ticks = std::cell::Cell::new(0u64);
+        let clock = || {
+            ticks.set(ticks.get() + 1);
+            Duration::from_secs(ticks.get() * 7 * 60)
+        };
+        let mut d = deps(&home, &start);
+        d.clock = &clock;
+        let summary = run(&tmp.join("memory"), &cfg, &d).unwrap();
+        assert_eq!(summary.blocks, 1, "{summary:?}");
+        assert!(summary.pending > 0);
+        assert_eq!((summary.load_ms, summary.blocks_ms), (420_000, 420_000));
     }
 
     #[test]
@@ -1046,5 +1337,40 @@ mod tests {
             Some(50)
         );
         assert!(!dir.join(EVENTS).exists());
+    }
+
+    #[test]
+    fn a_batch_left_by_an_interrupted_run_is_integrated_next_time() {
+        let tmp = TempPath::new("sess-run-left");
+        let dir = tmp.join("memory");
+        let topic = {
+            let mut store = Store::open(&dir.join(DB)).unwrap();
+            store
+                .write(|c| {
+                    let p = store::project_id(c, "/r", true)?.unwrap();
+                    c.execute(
+                        "INSERT INTO topics(project, title, tags, updated) VALUES(?1, 'T', '[]', '')",
+                        [p],
+                    )?;
+                    Ok(c.last_insert_rowid())
+                })
+                .unwrap()
+        };
+        let line = serde_json::to_string(&Shown {
+            topic,
+            session: "s1".into(),
+            at: 70,
+        })
+        .unwrap();
+        // sin registro nuevo: solo el lote que una corrida cortada ya había tomado
+        let left = dir.join("sessions-events.1-1.jsonl");
+        std::fs::write(&left, format!("{line}\n")).unwrap();
+        run(&dir, &config(&tmp), &deps(&tmp.join("home"), &never)).unwrap();
+        let store = Store::open(&dir.join(DB)).unwrap();
+        assert_eq!(
+            topics::last_retrieved(store.conn(), topic).unwrap(),
+            Some(70)
+        );
+        assert!(!left.exists());
     }
 }

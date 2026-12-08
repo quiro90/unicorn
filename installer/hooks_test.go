@@ -32,7 +32,7 @@ func hookEnv(t *testing.T) environment {
 // installTestHooks instala los hooks de los clientes con hookPlan.
 func installTestHooks(t *testing.T, env environment, bin string, ui UI, names ...string) {
 	t.Helper()
-	if _, err := installHooks(hookPlan(env, names...), bin, env, ui); err != nil {
+	if _, _, err := installHooks(hookPlan(env, names...), bin, env, ui); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -166,16 +166,18 @@ func TestHooksJSONCIsNotTouched(t *testing.T) {
 	path := filepath.Join(env.userHome, ".gemini", "settings.json")
 	original := "{\n  // mis ajustes\n  \"theme\": \"dark\"\n}\n"
 	writeText(t, path, original)
-	ui := &recordingUI{}
-	installTestHooks(t, env, testBin, ui, "Gemini CLI")
+	_, next, err := installHooks(hookPlan(env, "Gemini CLI"), testBin, env, &recordingUI{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if readText(t, path) != original {
 		t.Fatal("se modificó un archivo con comentarios")
 	}
 	if _, err := os.Stat(path + ".bak-unicorn"); err == nil {
 		t.Fatal("no debería haber respaldo")
 	}
-	if !ui.contains("BeforeTool") || !ui.contains("a mano") {
-		t.Fatalf("falta la instrucción manual: %v", ui.messages)
+	if len(next) != 1 || next[0].Kind != "manual" || next[0].File != path || !strings.Contains(next[0].Snippet, "BeforeTool") {
+		t.Fatalf("falta el paso manual con el bloque: %+v", next)
 	}
 }
 
@@ -223,7 +225,7 @@ func TestHooksGoToEveryChosenProfile(t *testing.T) {
 		ClaudeProfiles: []string{claudePersonal},
 		CodexProfiles:  []string{codexHome, codexWork},
 	}
-	files, err := installHooks(plan, testBin, env, &recordingUI{})
+	files, _, err := installHooks(plan, testBin, env, &recordingUI{})
 	if err != nil {
 		t.Fatal(err)
 	}

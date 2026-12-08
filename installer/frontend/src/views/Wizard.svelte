@@ -10,8 +10,11 @@
   import AgentCards from '../components/AgentCards.svelte'
   import ProviderRows from '../components/ProviderRows.svelte'
   import OperationLog from '../components/OperationLog.svelte'
+  import NextSteps from '../components/NextSteps.svelte'
+  import { keepNext } from '../lib/actions'
 
-  let step = $state(0)
+  // una instalación que se cortó abre en Confirmar con lo que ya quedó elegido
+  let step = $state(app.state?.partial ? 3 : 0)
   let panel: HTMLElement | undefined = $state()
   const steps = $derived([
     app.t('Bienvenida', 'Welcome'), app.t('Agentes', 'Agents'), app.t('Servicios API', 'API services'),
@@ -19,6 +22,7 @@
   ])
   const installing = $derived(step === 4)
   const done = $derived(installing && app.op !== null && !app.op.running && !app.op.error)
+  const manual = $derived(done && (app.op?.next ?? []).some((n) => n.kind === 'manual'))
 
   function go(to: number) {
     if (to < 0 || to > 3 || installing) return
@@ -29,9 +33,16 @@
   async function install() {
     if (installing) return
     step = 4
-    const ok = await app.run(app.t('Instalando Unicorn', 'Installing Unicorn'), () => ManagerService.Apply(app.request()))
+    const ok = await app.run(app.t('Instalando Unicorn', 'Installing Unicorn'), async () => keepNext(await ManagerService.Install(app.request())))
     if (ok) app.draft.keys.clear()
     queueMicrotask(() => panel?.querySelector<HTMLElement>('h2')?.focus())
+  }
+
+  // retry vuelve a instalar con lo mismo: lo ya escrito y verificado no se repite
+  function retry() {
+    app.op = null
+    step = 3
+    void install()
   }
 
   function review() {
@@ -117,8 +128,12 @@
     </section>
   {:else if step === 3}
     <section class="glass wizard-panel">
-      <h2 tabindex="-1">{app.t('Todo listo para instalar', 'Ready to install')}</h2>
-      <p>{app.t('Revisá la configuración antes de continuar.', 'Review the configuration before continuing.')}</p>
+      <h2 tabindex="-1">{app.state?.partial ? app.t('Terminá la instalación', 'Finish the installation') : app.t('Todo listo para instalar', 'Ready to install')}</h2>
+      {#if app.state?.partial}
+        <Note>{app.t('La instalación anterior no terminó. Instalar la retoma con lo que ya quedó guardado; lo descargado y verificado no se vuelve a bajar.', 'The previous installation did not finish. Install resumes it with what was already saved; what was downloaded and verified is not downloaded again.')}</Note>
+      {:else}
+        <p>{app.t('Revisá la configuración antes de continuar.', 'Review the configuration before continuing.')}</p>
+      {/if}
       <div class="list">
         {#each summary as [icon, h, p] (h)}
           <div class="listrow"><span class="tile-icon"><Icon name={icon} /></span><div class="body"><h3>{h}</h3><p>{p}</p></div></div>
@@ -136,10 +151,17 @@
   {:else}
     <section class="glass wizard-panel">
       <div class="eyebrow">{done ? app.t('Instalación completa', 'Installation complete') : app.op?.error ? app.t('Instalación', 'Installation') : app.t('Instalando', 'Installing')}</div>
-      <h2 tabindex="-1">{done ? app.t('¡Tu unicornio está listo!', 'Your unicorn is ready!') : app.op?.error ? app.t('La instalación se interrumpió', 'Installation interrupted') : app.t('Preparando tu unicornio…', 'Preparing your unicorn…')}</h2>
+      <h2 tabindex="-1">{manual ? app.t('Instalado: falta un paso en un agente', 'Installed: one agent needs a step')
+        : done ? app.t('¡Tu unicornio está listo!', 'Your unicorn is ready!')
+        : app.op?.error ? app.t('La instalación se interrumpió', 'Installation interrupted')
+        : app.t('Preparando tu unicornio…', 'Preparing your unicorn…')}</h2>
       <OperationLog />
+      {#if app.op?.error}<p>{app.t('Lo que ya quedó (claves, agentes, modelos verificados) se conserva: Reintentar sigue desde ahí, también si cerrás y volvés a abrir el Manager.', 'What is already done (keys, agents, verified models) is kept: Retry continues from there, also if you close and reopen the Manager.')}</p>{/if}
       {#if app.openError}<div class="notice error" role="alert">{app.openError}</div>{/if}
-      {#if done}<Note>{app.t('Abrí una terminal nueva para usar unicorn. Este Manager quedó en', 'Open a new terminal to use unicorn. This Manager is now in')} <span class="mono">{app.state?.bin}</span></Note>{/if}
+      {#if done}
+        <Note>{app.t('Abrí una terminal nueva para usar unicorn. Este Manager quedó en', 'Open a new terminal to use unicorn. This Manager is now in')} <span class="mono">{app.state?.bin}</span></Note>
+        <NextSteps steps={app.op?.next ?? []} />
+      {/if}
     </section>
   {/if}
 
@@ -154,7 +176,10 @@
     {:else if installing && done}
       <button type="button" class="btn primary" disabled={app.opening} onclick={() => app.openInstalled()}>{app.openError ? app.t('Volver a abrir el administrador', 'Retry opening the manager') : app.t('Abrir administrador', 'Open manager')}<Icon name="arrow" /></button>
     {:else if installing && app.op?.error}
-      <button type="button" class="btn primary" onclick={review}><Icon name="back" />{app.t('Volver al resumen', 'Back to summary')}</button>
+      <div style="display:flex;gap:10px">
+        <button type="button" class="btn" onclick={review}><Icon name="back" />{app.t('Volver al resumen', 'Back to summary')}</button>
+        <button type="button" class="btn primary" onclick={retry}><Icon name="refresh" />{app.t('Reintentar', 'Retry')}</button>
+      </div>
     {/if}
   </div>
 </div>

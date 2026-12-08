@@ -269,7 +269,7 @@ impl UserFilter {
                 ("--exclude", format!("!{g}"))
             };
             b.add_line(None, &line).map_err(|e| {
-                anyhow::anyhow!("glob {flag} inválido '{}': {e}", p.all().nth(i).unwrap())
+                anyhow::anyhow!("invalid {flag} glob '{}': {e}", p.all().nth(i).unwrap())
             })?;
             index.insert(g.clone(), i);
         }
@@ -352,10 +352,10 @@ impl Prefer {
         let mut applied = Vec::new();
         for r in &raw {
             let Some(g) = normalize_pattern(r, &root_abs, &cwd) else {
-                bail!("--prefer fuera de la búsqueda: {r} (no está dentro de --path)");
+                bail!("--prefer outside the search: {r} (not inside --path)");
             };
             b.add_line(None, &g)
-                .map_err(|e| anyhow::anyhow!("glob --prefer inválido '{r}': {e}"))?;
+                .map_err(|e| anyhow::anyhow!("invalid --prefer glob '{r}': {e}"))?;
             applied.push(g);
         }
         Ok(Self {
@@ -619,7 +619,7 @@ pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
         let inner = match content::resolve(root) {
             Target::Disk(_) => None,
             Target::Entry { archive, name } => Some((archive, name)),
-            Target::Missing => bail!("la ruta no existe: {}", root.display()),
+            Target::Missing => bail!("path does not exist: {}", root.display()),
         };
         if path_has_excluded_dir(root) {
             continue;
@@ -670,7 +670,7 @@ pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
             "--exclude"
         };
         bail!(
-            "{flag} fuera de la búsqueda: {} (no está dentro de ninguna --path)",
+            "{flag} outside the search: {} (not inside any --path)",
             raw[i]
         );
     }

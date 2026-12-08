@@ -18,7 +18,7 @@ Unicorn keeps two local memories for each project. **File memory** learns which 
 - **Agent integration:** every client (14 in total) gets a short skill, and those that allow it also get a **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… go through Unicorn on their own, the agent's own web search (WebSearch, WebFetch) is sent to `unicorn web`, and each session starts with the short usage guide (plus, with session memory on, the project's open topics).
 - **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, `.env*` files, keys and certificates never appear in results, and session memory masks secrets (API keys, tokens, `Bearer …`, passwords, private keys) before the local model reads a conversation. Unicorn only goes online when the agent runs `unicorn web`, `curl`, `wget` or `Invoke-WebRequest`; local search and both memories never leave your machine.
 
-> **Experimental (v0.5.5).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.5.6).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## How Unicorn uses models
 
@@ -47,14 +47,14 @@ The Manager writes:
 - `~/.unicorn/bin/unicorn`, added to the user PATH, and a copy of the Manager next to it (`unicorn-manager`);
 - `~/.unicorn/unicorn.toml` with the language;
 - the two Blink models (~318 MB) in `~/.unicorn/models/`, downloaded from a pinned Hugging Face revision and verified with sha256;
-- with session memory on, `llama-server` in `~/.unicorn/llama/` (or one you already have), the Gemma model in `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` in `unicorn.toml` and a scheduled task (Task Scheduler, systemd user timer or LaunchAgent) that processes conversations every 15 minutes by default;
+- with session memory on, `llama-server` in `~/.unicorn/llama/` (or one you already have), the Gemma model in `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` in `unicorn.toml` and a scheduled task (Task Scheduler, systemd user timer or LaunchAgent) that processes conversations every 15 minutes by default, while you are logged in and without opening the Manager (it skips on low battery or little free RAM);
 - each API key in the system secure store (Credential Manager, Keychain, Secret Service), never in a file;
 - for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries and keeps a `.bak-unicorn` backup. Codex asks once to approve the hook with `/hooks`;
 - a shortcut on the desktop and in the system menu: Start menu (Windows), `~/.local/share/applications` (Linux) or `~/Applications` (macOS).
 
 Only the Manager in `~/.unicorn/bin` is used. Opening a newer `unicorn-manager` (a new release) while Unicorn is installed only offers **Update**: it replaces the installed `unicorn` and Manager, applies your choices again and opens the installed Manager.
 
-Use the Manager to configure agents, API services, and settings, view statistics, run diagnostics, or uninstall Unicorn. **Installed** shows the models and programs on disk (the Blink models, Gemma and each `llama-server`), which one session memory uses, and lets you download or delete what Unicorn installed. Under **Memories → File relations**, you can explore relationships or exclude projects. Under **Memories → Sessions**, you can enable session memory, calibrate the local model, schedule processing, and browse notes by project and topic. [Manager guide (Spanish)](.litespec/docs/instalador.md)
+Use the Manager to configure agents, API services, and settings, view statistics, run diagnostics, or uninstall Unicorn (it shows what will be removed and its size before you confirm). **Installed** shows the models and programs on disk (the Blink models, Gemma and each `llama-server`), which one session memory uses, and lets you download or delete what Unicorn installed. Under **Memories → File relations**, you can explore relationships or exclude projects. Under **Memories → Sessions**, you can enable session memory, calibrate the local model, schedule processing, and browse notes by project and topic. [Manager guide (Spanish)](.litespec/docs/instalador.md)
 
 ## Usage
 

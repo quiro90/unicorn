@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -13,7 +14,7 @@ import (
 
 func TestInstallLeavesBinaryConfigAndPath(t *testing.T) {
 	env, paths := testEnvironment(t)
-	if err := install(Plan{Lang: english}, env, &recordingUI{}); err != nil {
+	if _, err := install(Plan{Lang: english}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	binary, err := os.ReadFile(filepath.Join(env.home, "bin", binaryName()))
@@ -40,7 +41,7 @@ func TestInstallLeavesBinaryConfigAndPath(t *testing.T) {
 func TestInstallKeepsTheRestOfUnicornToml(t *testing.T) {
 	env, _ := testEnvironment(t)
 	writeText(t, unicornConfigPath(env.home), "[output]\ntotal_tokens = 900\n")
-	if err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
+	if _, err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	got := readText(t, unicornConfigPath(env.home))
@@ -53,7 +54,7 @@ func TestInstallCopiesTheManager(t *testing.T) {
 	env, _ := testEnvironment(t)
 	env.self = filepath.Join(t.TempDir(), "setup.exe")
 	writeText(t, env.self, "manager")
-	if err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
+	if _, err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := readText(t, filepath.Join(binDir(env.home), managerName())); got != "manager" {
@@ -61,7 +62,7 @@ func TestInstallCopiesTheManager(t *testing.T) {
 	}
 	// ejecutando la copia, no se copia sobre sí misma
 	env.self = filepath.Join(binDir(env.home), managerName())
-	if err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
+	if _, err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -69,7 +70,7 @@ func TestInstallCopiesTheManager(t *testing.T) {
 func TestInstallTwiceKeepsPathSingle(t *testing.T) {
 	env, paths := testEnvironment(t)
 	for _, modify := range []bool{false, true} {
-		if err := install(Plan{Lang: spanish, Modify: modify}, env, &recordingUI{}); err != nil {
+		if _, err := install(Plan{Lang: spanish, Modify: modify}, env, &recordingUI{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,7 +93,7 @@ func TestInstallAndUninstallStopTheEngineFirst(t *testing.T) {
 		_, err := os.Stat(filepath.Join(home, "bin", binaryName()))
 		calls = append(calls, fmt.Sprintf("%s binario=%v", home, err == nil))
 	}
-	if err := install(Plan{Lang: english}, env, &recordingUI{}); err != nil {
+	if _, err := install(Plan{Lang: english}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	// antes de escribir el binario: todavía no existe
@@ -105,5 +106,71 @@ func TestInstallAndUninstallStopTheEngineFirst(t *testing.T) {
 	// antes de borrar <home>: el binario sigue ahí
 	if want := env.home + " binario=true"; len(calls) != 2 || calls[1] != want {
 		t.Fatalf("uninstall: %v, se esperaba %q", calls, want)
+	}
+}
+
+// TestApplyOnlyWritesTheSelection: Aplicar cambios en el administrador no detiene el daemon, no
+// copia binarios ni revisa modelos; por eso un modelo sin red no frena guardar una clave.
+func TestApplyOnlyWritesTheSelection(t *testing.T) {
+	service, _, _ := testService(t)
+	if _, err := service.Apply(ApplyRequest{Language: "es"}); err == nil {
+		t.Fatal("sin instalación completa, Apply no corre")
+	}
+	if _, err := service.Install(ApplyRequest{Language: "es"}); err != nil {
+		t.Fatal(err)
+	}
+	bin := unicornBin(service.env.home)
+	writeText(t, bin, "binario en uso")
+	stops, downloads := 0, 0
+	service.env.stopEngine = func(string) { stops++ }
+	service.env.models = func(string, UI) error { downloads++; return fmt.Errorf("sin red") }
+
+	result, err := service.Apply(ApplyRequest{Language: "es", Clients: []string{"Qoder CLI"},
+		Providers: []ProviderRequest{{Name: "gemini", Key: "g-1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stops != 0 || downloads != 0 || readText(t, bin) != "binario en uso" {
+		t.Fatalf("Apply reinstaló: stops=%d downloads=%d", stops, downloads)
+	}
+	if savedKey(t, "UNICORN_KEY_GEMINI") != "g-1" || !fileExists(filepath.Join(service.env.userHome, ".qoder", "settings.json")) {
+		t.Fatal("Apply no escribió la clave o el hook")
+	}
+	if len(result.Next) != 1 || result.Next[0].Client != "Qoder CLI" || result.Next[0].Kind != "note" {
+		t.Fatalf("falta el aviso de Qoder: %+v", result.Next)
+	}
+	again, err := service.Apply(ApplyRequest{Language: "es", Clients: []string{"Qoder CLI"}, Providers: []ProviderRequest{{Name: "gemini"}}})
+	if err != nil || len(again.Next) != 0 {
+		t.Fatalf("con el hook ya escrito no se repite el aviso: %+v %v", again.Next, err)
+	}
+
+	if _, err := service.Reapply(); err == nil || stops != 1 || downloads != 1 {
+		t.Fatalf("Reapply sigue siendo la reparación completa: err=%v stops=%d downloads=%d", err, stops, downloads)
+	}
+}
+
+// TestAnInterruptedInstallIsResumed: si la descarga de modelos falla, la clave y los agentes ya
+// quedaron, el estado dice que la instalación está a medias y un segundo intento la termina.
+func TestAnInterruptedInstallIsResumed(t *testing.T) {
+	service, _, _ := testService(t)
+	service.env.models = func(string, UI) error { return fmt.Errorf("sin red") }
+	req := ApplyRequest{Language: "es", Clients: []string{"Cursor"}, Providers: []ProviderRequest{{Name: "gemini", Key: "g-1"}}}
+	if _, err := service.Install(req); err == nil {
+		t.Fatal("se esperaba el error de descarga")
+	}
+	state := service.State()
+	if state.Installed || !state.Partial || savedKey(t, "UNICORN_KEY_GEMINI") != "g-1" {
+		t.Fatalf("instalación a medias mal informada: installed=%v partial=%v", state.Installed, state.Partial)
+	}
+	if !slices.ContainsFunc(state.Clients, func(c ClientState) bool { return c.Name == "Cursor" && c.Selected }) {
+		t.Fatal("el reintento debe proponer los agentes ya escritos")
+	}
+
+	service.env.models = func(string, UI) error { return nil }
+	if _, err := service.Install(appliedRequest(state)); err != nil {
+		t.Fatal(err)
+	}
+	if state := service.State(); !state.Installed || state.Partial {
+		t.Fatal("el reintento debía completar la instalación")
 	}
 }

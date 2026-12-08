@@ -155,7 +155,7 @@ impl Request {
 }
 
 /// Motivo con el que queda desactivada una fuente cuya key rechaza el servidor.
-const INVALID_KEY_REASON: &str = "key inválida";
+const INVALID_KEY_REASON: &str = "invalid key";
 
 /// Definición de una fuente web.
 pub(super) struct Spec {
@@ -201,7 +201,7 @@ impl WebSource {
         let Some(spec) = SPECS.iter().find(|s| s.name == name) else {
             let names: Vec<_> = SPECS.iter().map(|s| s.name).collect();
             bail!(
-                "fuente web desconocida `{name}`; disponibles: {}",
+                "unknown web source `{name}`; available: {}",
                 names.join(", ")
             );
         };

@@ -131,7 +131,7 @@ impl Endpoint {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let dir = self.path.parent().context("ruta del socket sin carpeta")?;
+            let dir = self.path.parent().context("socket path has no folder")?;
             std::fs::create_dir_all(dir)?;
             // la carpeta solo del usuario: nadie más puede abrir el socket
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
@@ -287,7 +287,7 @@ impl Server {
         };
         if *build != self.build {
             self.stop.store(true, Ordering::SeqCst);
-            bail!("otro binario: el daemon se cierra");
+            bail!("another binary: the daemon exits");
         }
         let engine = self.engine(model)?;
         let vectors = match request {
@@ -394,7 +394,7 @@ impl Remote {
         if let Some(e) = reply.error {
             bail!("daemon: {e}");
         }
-        anyhow::ensure!(reply.dim == self.dim, "el daemon cambió de modelo");
+        anyhow::ensure!(reply.dim == self.dim, "the daemon changed its model");
         Ok(vectors)
     }
 }
@@ -414,7 +414,7 @@ impl EmbedEngine for Remote {
         };
         self.vectors(&request)?
             .pop()
-            .context("el daemon no devolvió el vector")
+            .context("the daemon returned no vector")
     }
     fn embed_documents(&self, texts: &[String], _: Instant) -> Result<Vec<Vec<f32>>> {
         let request = Request::Documents {
@@ -437,7 +437,7 @@ fn call(endpoint: &Endpoint, request: &Request) -> Result<(Reply, Vec<Vec<f32>>)
         let _ = tx.send(exchange(&endpoint, &body));
     });
     rx.recv_timeout(REPLY_TIMEOUT)
-        .unwrap_or_else(|_| bail!("el daemon no respondió a tiempo"))
+        .unwrap_or_else(|_| bail!("the daemon did not answer in time"))
 }
 
 fn exchange(endpoint: &Endpoint, body: &[u8]) -> Result<(Reply, Vec<Vec<f32>>)> {

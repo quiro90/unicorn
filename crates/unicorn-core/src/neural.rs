@@ -122,13 +122,13 @@ fn semantic() -> Result<Semantic> {
 
 /// Carpeta instalada de `model`: `<home>/models/<dir_name>`.
 fn model_dir(model: Model) -> Result<PathBuf> {
-    const INSTALL: &str = "ejecuta el instalador";
+    const INSTALL: &str = "run the installer";
     let Some(home) = installation_home() else {
-        bail!("falta el modelo {} ({INSTALL})", model.dir_name());
+        bail!("missing model {} ({INSTALL})", model.dir_name());
     };
     let dir = home.join("models").join(model.dir_name());
     if !dir.join(WEIGHTS).is_file() {
-        bail!("falta el modelo en {}; {INSTALL}", dir.display());
+        bail!("missing model in {}; {INSTALL}", dir.display());
     }
     Ok(dir)
 }
@@ -136,7 +136,7 @@ fn model_dir(model: Model) -> Result<PathBuf> {
 /// Línea `SEMANTIC: blink …` de `unicorn admin status`.
 pub fn semantic_status() -> String {
     if let Err(e) = semantic() {
-        return format!("SEMANTIC: blink (config inválida: {e:#})\n");
+        return format!("SEMANTIC: blink (invalid config: {e:#})\n");
     }
     let parts: Vec<String> = Model::ALL
         .iter()
@@ -166,8 +166,8 @@ impl Blink {
     pub(crate) fn load(model: Model) -> Result<Self> {
         let dir = model_dir(model)?;
         let weights = dir.join(WEIGHTS);
-        let meta =
-            std::fs::metadata(&weights).with_context(|| format!("falta {}", weights.display()))?;
+        let meta = std::fs::metadata(&weights)
+            .with_context(|| format!("missing {}", weights.display()))?;
         let modified = meta
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)
@@ -176,11 +176,11 @@ impl Blink {
         let id = format!("blink|{}|{}|{modified}", model.dir_name(), meta.len());
         let read = |name: &str| {
             std::fs::read(dir.join(name))
-                .with_context(|| format!("falta {name} en {}", dir.display()))
+                .with_context(|| format!("missing {name} in {}", dir.display()))
         };
         let tokenizer = without_added_words(&read("tokenizer.json")?)?;
         let loaded = StaticModel::from_bytes(tokenizer, read(WEIGHTS)?, read("config.json")?, None)
-            .map_err(|e| anyhow::anyhow!("no se pudo cargar {}: {e:#}", dir.display()))?;
+            .map_err(|e| anyhow::anyhow!("cannot load {}: {e:#}", dir.display()))?;
         let dim = loaded.encode_single("a").len();
         Ok(Self {
             model: loaded,
@@ -198,7 +198,7 @@ impl Blink {
 /// CJK) y los demás idiomas no cambian: ninguna es ASCII ni latina.
 fn without_added_words(tokenizer: &[u8]) -> Result<Vec<u8>> {
     let mut json: serde_json::Value =
-        serde_json::from_slice(tokenizer).context("tokenizer.json inválido")?;
+        serde_json::from_slice(tokenizer).context("invalid tokenizer.json")?;
     if let Some(added) = json
         .get_mut("added_tokens")
         .and_then(serde_json::Value::as_array_mut)
@@ -232,7 +232,7 @@ pub fn run_daemon() -> Result<()> {
     let Some(idle) = semantic()?.engine_idle() else {
         return Ok(());
     };
-    let home = installation_home().context("unicorn engine corre desde <home>/bin")?;
+    let home = installation_home().context("unicorn engine runs from <home>/bin")?;
     crate::engine::serve(
         &crate::engine::Endpoint::of(&home),
         idle,
@@ -718,7 +718,7 @@ mod tests {
         let shared = log.clone();
         let engines = Engines::new(move |model| {
             if Some(model) == without {
-                bail!("falta el modelo {}", model.name());
+                bail!("missing model {}", model.name());
             }
             Ok(Box::new(Fake {
                 model,
@@ -811,7 +811,7 @@ mod tests {
             result
                 .warnings
                 .iter()
-                .any(|w| w.contains("falta el modelo text"))
+                .any(|w| w.contains("missing model text"))
         );
         assert_eq!(result.route, Route::Hybrid);
         assert_eq!(result.ranked.len(), 2);

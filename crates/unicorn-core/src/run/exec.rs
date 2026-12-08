@@ -100,9 +100,9 @@ pub fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("no se pudo ejecutar {}", program.display()))?;
-    let stdout = child.stdout.take().context("sin salida estándar")?;
-    let mut stderr = child.stderr.take().context("sin salida de error")?;
+        .with_context(|| format!("cannot run {}", program.display()))?;
+    let stdout = child.stdout.take().context("no standard output")?;
+    let mut stderr = child.stderr.take().context("no error output")?;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);

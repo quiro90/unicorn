@@ -12,6 +12,7 @@ pub mod eval;
 pub mod extract;
 pub mod llm;
 pub(crate) mod opencode;
+pub mod pace;
 mod pipeline;
 pub mod recall;
 mod redact;

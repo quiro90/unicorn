@@ -137,7 +137,7 @@ fn rg_grep_spec(tool: Tool, parsed: &[Arg], s: &mut Search, notes: &mut Vec<Stri
     }
     s.paths = positional.collect();
     if s.patterns.is_empty() && !s.list_files {
-        bail!("{}: falta el patrón", tool.name());
+        bail!("{}: missing pattern", tool.name());
     }
     Ok(())
 }
@@ -179,10 +179,10 @@ fn select_string_spec(parsed: &[Arg], s: &mut Search, notes: &mut Vec<String>) -
     }
     s.paths.extend(positional.flat_map(|p| split_ps_list(&p)));
     if s.patterns.is_empty() {
-        bail!("Select-String: falta -Pattern");
+        bail!("Select-String: missing -Pattern");
     }
     if s.paths.is_empty() {
-        bail!("Select-String: falta -Path (Unicorn no lee de una tubería)");
+        bail!("Select-String: missing -Path (Unicorn does not read from a pipe)");
     }
     Ok(())
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"time"
 )
@@ -147,12 +146,12 @@ type memoryRunner struct {
 	long func(home string, args ...string) ([]byte, error)
 	// start lanza un comando desprendido, sin esperarlo.
 	start func(home string, args ...string) error
-	// kill termina un proceso.
+	// kill termina un proceso y los que lanzó (killTree).
 	kill func(pid int) error
 }
 
 func defaultMemoryRunner() memoryRunner {
-	return memoryRunner{run: runUnicorn, long: runUnicornLong, start: startUnicorn, kill: killProcess}
+	return memoryRunner{run: runUnicorn, long: runUnicornLong, start: startUnicorn, kill: killTree}
 }
 
 func runUnicorn(home string, args ...string) ([]byte, error) {
@@ -185,12 +184,4 @@ func startUnicorn(home string, args ...string) error {
 	}
 	// sin Wait: la exploración vive sola; Release suelta el handle
 	return cmd.Process.Release()
-}
-
-func killProcess(pid int) error {
-	process, err := os.FindProcess(pid)
-	if err != nil {
-		return err
-	}
-	return process.Kill()
 }

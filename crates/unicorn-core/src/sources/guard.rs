@@ -15,7 +15,7 @@ use ureq::unversioned::transport::NextTimeout;
 use super::net::NetError;
 
 /// Motivo con el que se bloquea una dirección interna.
-pub(super) const INTERNAL: &str = "dirección interna";
+pub(super) const INTERNAL: &str = "internal address";
 
 /// Resolver del sistema que rechaza los destinos internos.
 #[derive(Debug)]
@@ -99,7 +99,7 @@ pub(super) fn check_url(uri: &Uri) -> Result<&str, NetError> {
         (Some(scheme @ ("http" | "https")), Some(authority)) => {
             if authority.contains('@') {
                 return Err(NetError::Other(format!(
-                    "no se admiten credenciales en la URL: {}",
+                    "credentials in the URL are not allowed: {}",
                     uri.host().unwrap_or(authority)
                 )));
             }
@@ -140,7 +140,7 @@ pub(super) fn join(base: &Uri, location: &str) -> Result<Uri, NetError> {
     };
     target
         .parse()
-        .map_err(|e| NetError::Other(format!("redirect inválido `{location}`: {e}")))
+        .map_err(|e| NetError::Other(format!("invalid redirect `{location}`: {e}")))
 }
 
 #[cfg(test)]

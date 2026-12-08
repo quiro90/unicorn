@@ -11,7 +11,10 @@ import (
 
 // State es la foto de la instalación para la ventana.
 type State struct {
+	// Installed: hay una instalación completa. Partial: una instalación empezó y se cortó (por
+	// ejemplo, en la descarga de modelos); la ventana vuelve al asistente para terminarla.
 	Installed      bool   `json:"installed"`
+	Partial        bool   `json:"partial"`
 	ManagerVersion string `json:"managerVersion"`
 	// Foreign: hay instalación y este ejecutable no es el Manager instalado; solo puede
 	// ofrecer el reemplazo que permita la comparación con la versión instalada. Sin versión
@@ -26,7 +29,10 @@ type State struct {
 	MiniMaxProfiles  []ProfileState  `json:"minimaxProfiles"`
 	Providers        []ProviderState `json:"providers"`
 	// ApisError es por qué no se pudo leer apis.toml (vacío si se leyó o no existe).
-	ApisError   string   `json:"apisError"`
+	ApisError string `json:"apisError"`
+	// KeysError es por qué no se pudo leer el almacén seguro: los proveedores quedan sin
+	// configured y la ventana no deja aplicar hasta que responda.
+	KeysError   string   `json:"keysError"`
 	FreeEngines []string `json:"freeEngines"`
 	Home        string   `json:"home"`
 	Config      string   `json:"config"`
@@ -37,13 +43,15 @@ type State struct {
 }
 
 // ClientState es un agente: Hook, si recibe hook; Skill, si tiene carpeta de skills de usuario
-// documentada (si no, solo el hook o nada); Detected, si su carpeta está en el home.
+// documentada (si no, solo el hook o nada); Detected, si su carpeta está en el home; Note, lo
+// que hay que hacer en el agente para que lea el hook ("" si nada).
 type ClientState struct {
 	Name     string `json:"name"`
 	Hook     bool   `json:"hook"`
 	Skill    bool   `json:"skill"`
 	Detected bool   `json:"detected"`
 	Selected bool   `json:"selected"`
+	Note     string `json:"note"`
 }
 
 type ProfileState struct {
@@ -70,16 +78,18 @@ type ProviderState struct {
 	Problem     string `json:"problem"`
 }
 
-// currentState arma la foto: con instalación, los elegidos salen del registro; sin ella, de
-// las carpetas del home.
+// currentState arma la foto: lo elegido sale del registro; sin instalación (o si una cortada no
+// llegó a escribir ningún agente), de las carpetas del home.
 func currentState(env environment) State {
-	installed := installedBefore(env)
-	selected := defaultClients(env)
-	if installed {
-		selected = registeredClients(env)
+	installed := installationComplete(env)
+	selected := registeredClients(env)
+	if len(selected) == 0 && !installed {
+		selected = defaultClients(env)
 	}
+	lang := initialLanguage(env)
 	out := State{
-		Installed: installed, ManagerVersion: version, Language: string(initialLanguage(env)),
+		Installed: installed, Partial: !installed && installationStarted(env),
+		ManagerVersion: version, Language: string(lang),
 		FreeEngines: freeEngines,
 		Home:        env.home, Config: unicornConfigPath(env.home), Bin: binDir(env.home),
 		Models: filepath.Join(env.home, "models"),
@@ -95,14 +105,19 @@ func currentState(env environment) State {
 		out.Clients = append(out.Clients, ClientState{
 			Name: client.Name, Hook: hasHook(client), Skill: client.UserSkills != "", Detected: clientDetected(env, client),
 			Selected: slices.ContainsFunc(selected, func(c Client) bool { return c.Name == client.Name }),
+			Note:     client.hookNote(lang),
 		})
 	}
 	registered, _ := readRegistry(env.home)
-	out.ClaudeProfiles = profileStates(env.claudeProfiles(), registered, installed)
-	out.CodexProfiles = profileStates(env.codexProfiles(), registered, installed)
-	out.MiniMaxProfiles = profileStates(env.minimaxProfiles(), registered, installed)
+	out.ClaudeProfiles = profileStates(env.claudeProfiles(), registered)
+	out.CodexProfiles = profileStates(env.codexProfiles(), registered)
+	out.MiniMaxProfiles = profileStates(env.minimaxProfiles(), registered)
 	apis, _ := readApis(env)
 	out.ApisError = apis.FileError
+	stored, err := storedProviders()
+	if err != nil {
+		out.KeysError = storeError(err, lang).Error()
+	}
 	for _, p := range providers {
 		stage := "answer"
 		if p.stage == stageSearch {
@@ -110,7 +125,7 @@ func currentState(env environment) State {
 		}
 		ps := ProviderState{
 			Name: p.name, Label: p.label, Stage: stage, KeyURL: p.url, HelpES: p.helpES, HelpEN: p.helpEN,
-			Account: p.account, Configured: keyStored(p.keyID),
+			Account: p.account, Configured: stored[p.name],
 		}
 		for _, a := range apis.APIs {
 			if a.Name == p.name {
@@ -149,9 +164,9 @@ func clientDetected(env environment, client Client) bool {
 	return err == nil && info.IsDir()
 }
 
-// profileStates marca los perfiles que tienen algo de unicorn según el registro; sin
-// instalación, o si ninguno lo tiene, van todos marcados.
-func profileStates(found []string, registered []installation, installed bool) []ProfileState {
+// profileStates marca los perfiles que tienen algo de unicorn según el registro; si ninguno lo
+// tiene (sin instalación, o una cortada antes de los agentes), van todos marcados.
+func profileStates(found []string, registered []installation) []ProfileState {
 	out := make([]ProfileState, len(found))
 	anyUsed := false
 	for i, profile := range found {
@@ -159,7 +174,7 @@ func profileStates(found []string, registered []installation, installed bool) []
 		out[i] = ProfileState{Path: profile, Selected: used}
 		anyUsed = anyUsed || used
 	}
-	if !installed || !anyUsed {
+	if !anyUsed {
 		for i := range out {
 			out[i].Selected = true
 		}

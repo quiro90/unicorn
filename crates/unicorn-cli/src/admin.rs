@@ -175,7 +175,7 @@ fn index_cmd(path: &Path, index_dir: Option<&Path>) -> Result<String> {
     if neural::installation_home().is_some_and(|home| index::absolute(path) == home)
         && index_dir.is_none()
     {
-        bail!("selecciona un proyecto fuera del directorio de instalación");
+        bail!("choose a project outside the installation folder");
     }
     let report = index::update(path, index_dir)?;
     unicorn_core::stats::record_index(
@@ -193,7 +193,7 @@ fn status_cmd(path: &Path, index_dir: Option<&Path>) -> Result<String> {
     let mut out = match db {
         Some(db) => index::render_status(&index::index_status(&db)?),
         None => format!(
-            "INDEX: none (sin {DIR_NAME}/index.db desde {}; `unicorn admin index` lo crea)\n",
+            "INDEX: none (no {DIR_NAME}/index.db from {}; `unicorn admin index` creates it)\n",
             path.display()
         ),
     };
@@ -204,7 +204,7 @@ fn status_cmd(path: &Path, index_dir: Option<&Path>) -> Result<String> {
 
 fn page_cmd(p: &PageArgs) -> Result<String> {
     let html = std::fs::read_to_string(&p.file)
-        .with_context(|| format!("no se pudo leer {}", p.file.display()))?;
+        .with_context(|| format!("cannot read {}", p.file.display()))?;
     let cwd = std::env::current_dir()?;
     let config = unicorn_core::config::Config::load(&cwd)?;
     Ok(unicorn_core::run::web::saved_page(
@@ -230,7 +230,7 @@ fn similar_cmd(a: &SimilarArgs) -> Result<String> {
         .filter_map(|(s, m, l)| s.map(|s| (s, m, l)))
         .collect();
     if rows.is_empty() {
-        bail!("sin similitudes (faltan los modelos o no hay candidatos)");
+        bail!("no similarities (models missing or no candidates)");
     }
     rows.sort_by(|x, y| y.0.total_cmp(&x.0));
     Ok(rows
@@ -241,11 +241,11 @@ fn similar_cmd(a: &SimilarArgs) -> Result<String> {
 
 /// Bloques de una página HTML guardada contra la consulta (modelo de texto).
 fn page_similarities(file: &Path, query: &str) -> Result<Vec<SimilarRow>> {
-    let html = std::fs::read_to_string(file)
-        .with_context(|| format!("no se pudo leer {}", file.display()))?;
+    let html =
+        std::fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
     let blocks = unicorn_core::run::web::saved_page_blocks(SAVED_PAGE_URL, html);
     let Some(sims) = neural::similarities(neural::Model::Text, query, &blocks) else {
-        bail!("sin modelo de texto (falta o venció el tope)");
+        bail!("no text model (missing or over its time limit)");
     };
     Ok(blocks
         .iter()
@@ -291,12 +291,12 @@ fn ms_since(since: Instant) -> f64 {
 
 fn eval(a: EvalArgs, index_dir: Option<&Path>) -> Result<String> {
     if a.k == 0 {
-        bail!("--k debe ser mayor que 0");
+        bail!("--k must be greater than 0");
     }
     let text = std::fs::read_to_string(&a.queries)
-        .with_context(|| format!("no se pudo leer {}", a.queries.display()))?;
+        .with_context(|| format!("cannot read {}", a.queries.display()))?;
     let file: EvalFile = serde_json::from_str(&text)
-        .with_context(|| format!("JSON inválido en {}", a.queries.display()))?;
+        .with_context(|| format!("invalid JSON in {}", a.queries.display()))?;
     let base = a.queries.parent().map(PathBuf::from).unwrap_or_default();
     let root = if Path::new(&file.root).is_absolute() {
         PathBuf::from(&file.root)

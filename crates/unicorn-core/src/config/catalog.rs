@@ -1,0 +1,371 @@
+//! Lo ajustable de `unicorn.toml`: cada clave numérica con su rango y dónde la muestra el
+//! Manager, el catálogo con valores por defecto y actuales, y las reglas de valor.
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+
+use super::*;
+
+impl Config {
+    /// Cada clave numérica ajustable (`sección.clave`) con su valor, en el orden de [`BOUNDS`].
+    pub fn numbers(&self) -> Vec<(&'static str, f64)> {
+        let (o, s, r, m, w) = (
+            &self.output,
+            &self.search,
+            &self.recall,
+            &self.semantic,
+            &self.web.limits,
+        );
+        let n = |v: usize| v as f64;
+        vec![
+            ("output.max_candidates", n(o.max_candidates)),
+            ("output.content_tokens", n(o.content_tokens)),
+            ("output.total_tokens", n(o.total_tokens)),
+            ("output.massive_trigger", n(o.massive_trigger)),
+            ("output.massive_factor", weight(o.massive_factor)),
+            ("output.related_tokens", n(o.related_tokens)),
+            ("output.related_max", n(o.related_max)),
+            ("search.test_weight", weight(s.test_weight)),
+            ("search.noise_weight", weight(s.noise_weight)),
+            ("search.docs_weight", weight(s.docs_weight)),
+            ("search.omit_unrelated_from", n(s.omit_unrelated_from)),
+            ("strikes.empty", f64::from(self.strikes.empty)),
+            ("strikes.weak", f64::from(self.strikes.weak)),
+            ("semantic.candidates", n(m.candidates)),
+            ("semantic.timeout_secs", m.timeout.as_secs_f64()),
+            ("semantic.idle_minutes", m.idle_minutes as f64),
+            ("search.max_files", n(s.max_files)),
+            ("run.max_lines", n(self.run.max_lines)),
+            ("run.timeout_secs", self.run.timeout.as_secs_f64()),
+            ("web.top", n(w.top)),
+            ("web.suggestions", n(w.suggestions)),
+            ("web.content_tokens", n(w.content_tokens)),
+            ("web.footer_tokens", n(w.footer_tokens)),
+            ("web.answer_tokens", n(w.answer_tokens)),
+            ("web.answer_top", n(w.answer_top)),
+            ("web.answer_suggestions", n(w.answer_suggestions)),
+            ("web.answer_content_tokens", n(w.answer_content_tokens)),
+            ("web.candidates", n(w.candidates)),
+            ("web.timeout_secs", w.timeout.as_secs_f64()),
+            ("web.page_bytes", n(w.page_bytes)),
+            ("output.often_used_max", n(o.often_used_max)),
+            ("memory.relations_mb", self.memory.relations_mb as f64),
+            ("memory.recent_secs", self.memory.recent_secs as f64),
+            ("recall.topics", n(r.topics)),
+            ("recall.tokens", n(r.tokens)),
+        ]
+    }
+}
+
+/// Un peso `f32` como lo escribió la persona (`0.6`, no `0.6000000238`).
+fn weight(v: f32) -> f64 {
+    (f64::from(v) * 1000.0).round() / 1000.0
+}
+
+/// Una clave numérica ajustable: dónde la muestra el Manager, su unidad y su rango.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Bound {
+    pub key: &'static str,
+    /// Pestaña (`search`, `web` o `memory`) y grupo dentro de ella. El Manager junta en un
+    /// grupo solo las claves seguidas: las de un mismo grupo van juntas.
+    pub tab: &'static str,
+    pub group: &'static str,
+    pub unit: &'static str,
+    pub min: f64,
+    pub max: f64,
+    /// Admite decimales.
+    pub float: bool,
+}
+
+const fn int(
+    key: &'static str,
+    tab: &'static str,
+    group: &'static str,
+    unit: &'static str,
+    min: f64,
+    max: f64,
+) -> Bound {
+    Bound {
+        key,
+        tab,
+        group,
+        unit,
+        min,
+        max,
+        float: false,
+    }
+}
+
+const fn float(
+    key: &'static str,
+    tab: &'static str,
+    group: &'static str,
+    unit: &'static str,
+    min: f64,
+    max: f64,
+) -> Bound {
+    Bound {
+        key,
+        tab,
+        group,
+        unit,
+        min,
+        max,
+        float: true,
+    }
+}
+
+/// Rangos de lo ajustable. Los pesos internos calibrados con `admin eval` (BM25F, bonos, MMR,
+/// umbrales) no están: cambiarlos rompe las mediciones.
+pub const BOUNDS: &[Bound] = &[
+    int(
+        "output.max_candidates",
+        "search",
+        "output",
+        "results",
+        1.0,
+        30.0,
+    ),
+    int(
+        "output.content_tokens",
+        "search",
+        "output",
+        "tokens",
+        200.0,
+        4000.0,
+    ),
+    int(
+        "output.total_tokens",
+        "search",
+        "output",
+        "tokens",
+        300.0,
+        6000.0,
+    ),
+    int(
+        "output.massive_trigger",
+        "search",
+        "output",
+        "times",
+        4.0,
+        12.0,
+    ),
+    float(
+        "output.massive_factor",
+        "search",
+        "output",
+        "times",
+        2.0,
+        4.0,
+    ),
+    int(
+        "output.related_tokens",
+        "search",
+        "extras",
+        "tokens",
+        0.0,
+        600.0,
+    ),
+    int(
+        "output.related_max",
+        "search",
+        "extras",
+        "results",
+        0.0,
+        6.0,
+    ),
+    float("search.test_weight", "search", "noise", "weight", 0.1, 1.0),
+    float("search.noise_weight", "search", "noise", "weight", 0.1, 1.0),
+    float("search.docs_weight", "search", "noise", "weight", 0.1, 1.0),
+    int(
+        "search.omit_unrelated_from",
+        "search",
+        "noise",
+        "files",
+        1.0,
+        20.0,
+    ),
+    int("strikes.empty", "search", "strikes", "searches", 1.0, 10.0),
+    int("strikes.weak", "search", "strikes", "searches", 1.0, 10.0),
+    int(
+        "semantic.candidates",
+        "search",
+        "semantic",
+        "results",
+        10.0,
+        90.0,
+    ),
+    float(
+        "semantic.timeout_secs",
+        "search",
+        "semantic",
+        "secs",
+        2.0,
+        60.0,
+    ),
+    // más de 10 minutos no: los modelos ocupan ~330 MB mientras el daemon vive
+    int(
+        "semantic.idle_minutes",
+        "search",
+        "semantic",
+        "minutes",
+        0.0,
+        10.0,
+    ),
+    int("search.max_files", "search", "run", "files", 50.0, 2000.0),
+    int("run.max_lines", "search", "run", "lines", 500.0, 50000.0),
+    float("run.timeout_secs", "search", "run", "secs", 5.0, 120.0),
+    int("web.top", "web", "web", "results", 1.0, 10.0),
+    int("web.suggestions", "web", "web", "results", 0.0, 15.0),
+    int("web.content_tokens", "web", "web", "tokens", 100.0, 3000.0),
+    int("web.footer_tokens", "web", "web", "tokens", 0.0, 300.0),
+    int(
+        "web.answer_tokens",
+        "web",
+        "answers",
+        "tokens",
+        200.0,
+        4000.0,
+    ),
+    int("web.answer_top", "web", "answers", "results", 0.0, 5.0),
+    int(
+        "web.answer_suggestions",
+        "web",
+        "answers",
+        "results",
+        0.0,
+        15.0,
+    ),
+    int(
+        "web.answer_content_tokens",
+        "web",
+        "answers",
+        "tokens",
+        100.0,
+        2000.0,
+    ),
+    int("web.candidates", "web", "sources", "results", 1.0, 20.0),
+    float("web.timeout_secs", "web", "sources", "secs", 1.0, 30.0),
+    int(
+        "web.page_bytes",
+        "web",
+        "sources",
+        "bytes",
+        65536.0,
+        8_388_608.0,
+    ),
+    int(
+        "output.often_used_max",
+        "memory",
+        "files",
+        "files",
+        0.0,
+        6.0,
+    ),
+    int(
+        "memory.relations_mb",
+        "memory",
+        "files",
+        "mb",
+        *RELATIONS_MB.start() as f64,
+        *RELATIONS_MB.end() as f64,
+    ),
+    int("memory.recent_secs", "memory", "files", "secs", 30.0, 900.0),
+    int("recall.topics", "memory", "recall", "results", 1.0, 10.0),
+    int("recall.tokens", "memory", "recall", "tokens", 200.0, 3000.0),
+];
+
+/// Una entrada del catálogo que lee el Manager (`unicorn settings`): lo ajustable con su rango,
+/// su valor por defecto y el del archivo del usuario.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Setting {
+    pub key: &'static str,
+    pub tab: &'static str,
+    pub group: &'static str,
+    pub unit: &'static str,
+    /// `int`, `float` o `globs`.
+    pub kind: &'static str,
+    /// Rango del valor; en `globs`, cuántos patrones como mucho.
+    pub min: f64,
+    pub max: f64,
+    pub default: serde_json::Value,
+    pub value: serde_json::Value,
+}
+
+/// El catálogo con los valores de `cfg`, en el orden de [`BOUNDS`], con las exclusiones justo
+/// después de la prioridad por tipo de archivo (`noise`): las dos deciden qué archivos entran.
+pub fn catalog(cfg: &Config) -> Vec<Setting> {
+    let defaults = Config::default().numbers();
+    let json = |b: &Bound, v: f64| {
+        if b.float {
+            serde_json::json!(v)
+        } else {
+            serde_json::json!(v as i64)
+        }
+    };
+    let mut out: Vec<Setting> = BOUNDS
+        .iter()
+        .zip(defaults)
+        .zip(cfg.numbers())
+        .map(|((b, (_, default)), (_, value))| Setting {
+            key: b.key,
+            tab: b.tab,
+            group: b.group,
+            unit: b.unit,
+            kind: if b.float { "float" } else { "int" },
+            min: b.min,
+            max: b.max,
+            default: json(b, default),
+            value: json(b, value),
+        })
+        .collect();
+    let after_noise = out
+        .iter()
+        .rposition(|s| s.group == "noise")
+        .map_or(out.len(), |i| i + 1);
+    out.insert(
+        after_noise,
+        Setting {
+            key: "search.exclude",
+            tab: "search",
+            group: "exclude",
+            unit: "globs",
+            kind: "globs",
+            min: 0.0,
+            max: MAX_EXCLUDE as f64,
+            default: serde_json::json!([]),
+            value: serde_json::json!(cfg.search.exclude),
+        },
+    );
+    out
+}
+
+/// El rango de `key`.
+pub fn bound(key: &str) -> Option<&'static Bound> {
+    BOUNDS.iter().find(|b| b.key == key)
+}
+
+/// `5`, no `5.0`; `0.1` tal cual.
+pub(super) fn number_text(v: f64) -> String {
+    if v.fract() == 0.0 {
+        format!("{v:.0}")
+    } else {
+        v.to_string()
+    }
+}
+
+/// Las exclusiones son líneas de `.gitignore`: como mucho [`MAX_EXCLUDE`], no vacías y válidas.
+pub(super) fn validate_exclude(globs: &[String]) -> Result<()> {
+    if globs.len() > MAX_EXCLUDE {
+        bail!("search.exclude takes at most {MAX_EXCLUDE} patterns");
+    }
+    let mut builder = ignore::gitignore::GitignoreBuilder::new("");
+    for g in globs {
+        if g.trim().is_empty() {
+            bail!("search.exclude: empty pattern");
+        }
+        builder
+            .add_line(None, g)
+            .with_context(|| format!("search.exclude: invalid pattern `{g}`"))?;
+    }
+    Ok(())
+}

@@ -13,7 +13,7 @@ El hook dirige a `unicorn web` las búsquedas y lecturas web nativas de los clie
   - Pie (`footer_tokens`, 50): `-- other sections: …`, `-- omitted: …` y `-- related:` (hasta 3 enlaces del mismo sitio que nombran la pregunta). Strikes como en local; al tope, `STOP:` al final.
 - **Página** (`web URL ["pregunta"]`): la [reducción](reduccion.md), dentro de `content_tokens` o, si el texto de la página es masivo, del techo de `[output]` (`online.rs::page_budget`; 1750 por defecto). Es un techo: la reducción entrega lo que responde. La cantidad de resultados de la búsqueda no cambia. `web URL#ancla` lee solo esa sección (entera sin pregunta; con pregunta, lo que responde dentro de ella).
 - **Búsqueda:** un párrafo que ya salió en un resultado no se repite en los siguientes (`compose`).
-- **JSON** (`sources/web/json.rs`): una línea `clave: valor` por campo, sin URLs de API ni ids internos; si la pregunta nombra claves, solo esas.
+- **JSON** (`sources/web/json.rs`): una línea `clave: valor` por campo, sin URLs de API ni ids internos; si la pregunta nombra claves, solo esas. Un valor que no entra en el presupuesto llega recortado con `…`; si no queda nada que entregar, la respuesta cuenta como débil (`json_excerpt`).
 
 ## Reducción de una página
 

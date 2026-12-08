@@ -2,7 +2,7 @@
 
 Todo es a nivel usuario; nada se instala en el sistema ni por proyecto, salvo lo que la persona cree a mano. `UNICORN_HOME` (solo tests) reemplaza las dos raíces:
 
-- **Instalación** (`neural::installation_home`: la carpeta que contiene el `bin/` del binario en uso): `unicorn.toml` de usuario (`config.rs` la prefiere), `models/` y `run/engine.sock`.
+- **Instalación** (`neural::installation_home`: la carpeta que contiene el `bin/` del binario en uso): `unicorn.toml` de usuario (`config/layer.rs` la prefiere), `models/` y `run/engine.sock`.
 - **Usuario** (`index::user_dir`: `~/.unicorn`): `tmp/`, `stats.json` y `memory/`.
 
 Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario fuera de `bin/` (por ejemplo, desde `target/`).
@@ -15,15 +15,16 @@ Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario
 | `bin/unicorn-manager[.exe]` | el Manager instalado, el único que se usa (otro ejecutable solo lo actualiza) | Manager (`copySelf`) | accesos directos |
 | `bin/unicorn-manager.png` | ícono del `.desktop` (solo Linux) | Manager | escritorio |
 | `models/<modelo>/` + `manifest.json` | los dos Blink, con revisión, tamaños y sha256 | Manager (`models.go`) | `neural.rs` |
-| `unicorn.toml` | configuración de usuario (`[output]`, `[run]`, `[strikes]`, `[web]`, `[memory]`, `[sessions]`, `[ui]`) | la persona; el Manager `[ui] language`, `[memory]` y `[sessions]` | `config.rs`, Manager |
+| `unicorn.toml` | configuración de usuario (`[output]`, `[run]`, `[strikes]`, `[web]`, `[memory]`, `[sessions]`, `[ui]`) | la persona; el Manager `[ui] language`, `[memory]` y `[sessions]` | `config/`, Manager |
 | `apis.toml` | modelo y URL elegidos para cada API inteligente y motor de pago (sin claves) | Manager (`apis.go`), la persona | `sources/apis.rs`, Manager (`unicorn apis`) |
 | `stats.json` | estadísticas por proyecto (`v: 1`), sin texto | CLI (`stats::record`) | `unicorn stats`, Manager (solo lectura) |
-| `installations.json` | registro del Manager: skill, hooks, claves (solo el id) y acceso directo | Manager | Manager |
-| `memory/relations.db`, `events.jsonl`, `explore.json`, `explore.lock` | memoria de archivos ([memoria.md](memoria.md)) | CLI, hook, daemon, `unicorn memory explore` | CLI (solo lectura), `unicorn memory` |
+| `installations.json` | registro del Manager: `completed_at` (instalación terminada o a medias) y la skill, los hooks y los accesos directos que escribió (las claves no: se consultan en el almacén) | Manager | Manager |
+| `memory/relations.db`, `events.jsonl` (y sus lotes `events.<pid>-<hora>.jsonl`), `explore.json`, `explore.lock` | memoria de archivos ([memoria.md](memoria.md)) | CLI, hook, daemon, `unicorn memory explore` | CLI (solo lectura), `unicorn memory` |
 | `tmp/sources.db` | caché web y salud de cada fuente | CLI | CLI |
 | `tmp/semantic.db` | caché de vectores cuando el proyecto no tiene índice | CLI | CLI |
 | `tmp/strikes.json` | strikes por proyecto | CLI | CLI |
-| `memory/sessions.db`, `sessions-events.jsonl`, `sessions.lock` | memoria de sesiones ([memoria.md](memoria.md#memoria-de-sesiones)) | `unicorn memory sessions`, `recall` (eventos) | `recall`, hook, `unicorn memory` |
+| `memory/sessions.db`, `sessions-events.jsonl` (y sus lotes `sessions-events.<pid>-<hora>.jsonl`), `sessions.lock` | memoria de sesiones ([memoria.md](memoria.md#memoria-de-sesiones)) | `unicorn memory sessions`, `recall` (eventos) | `recall`, hook, `unicorn memory` |
+| `memory/sessions-pace.jsonl` | ritmo de cada corrida de la memoria de sesiones (`pace::trace`); **solo existe con una compilación `--features dev-pace`** ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir)) | `unicorn memory sessions` | la persona |
 | `memory/sessions-setup.json`, `memory/calibrate/` | intervalo y última calibración; registros de cada prueba de `llama-server` | Manager, `sessions-calibrate` | Manager, la persona |
 | `llama/<vulkan\|cpu\|metal>/`, `models/gemma-4-e4b/` | `llama-server` y el modelo de la memoria de sesiones | Manager | `unicorn memory sessions` |
 | `tmp/recent.json` | memoria corta: rutas mostradas o sugeridas a cada agente por proyecto durante `[memory] recent_secs` (sin texto) | CLI, hook | CLI, hook |

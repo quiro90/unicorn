@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { app, type Lang } from '../lib/app.svelte'
+  import { app, errorText, fmt, type Lang } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
-  import type { Diagnostics } from '../../bindings/github.com/quiro90/unicorn/installer'
+  import type { Diagnostics, UninstallPreview } from '../../bindings/github.com/quiro90/unicorn/installer'
   import { reapply } from '../lib/actions'
   import Heading from './Heading.svelte'
   import Icon from '../components/Icon.svelte'
@@ -9,7 +9,30 @@
 
   let diag = $state<Diagnostics | null>(null)
   let confirmUninstall = $state(false)
+  let preview = $state<UninstallPreview | null>(null)
+  let previewError = $state('')
   const s = $derived(app.state)
+
+  // nombres de los grupos de datos de UninstallPreview (uninstall.go dataGroup)
+  const groups: Record<string, [string, string]> = {
+    sessions: ['Notas de la memoria de sesiones', 'Session memory notes'],
+    relations: ['Memoria de archivos (relaciones aprendidas)', 'File memory (learned relations)'],
+    blink: ['Modelos Blink', 'Blink models'],
+    gemma: ['Modelo Gemma de la memoria de sesiones', 'Gemma model for session memory'],
+    llama: ['llama-server descargados por Unicorn', 'llama-server builds downloaded by Unicorn'],
+    other: ['Binarios, configuración, estadísticas y cachés', 'Binaries, settings, statistics and caches'],
+  }
+
+  async function askUninstall() {
+    confirmUninstall = true
+    preview = null
+    previewError = ''
+    try {
+      preview = await ManagerService.UninstallPreview()
+    } catch (err) {
+      previewError = errorText(err)
+    }
+  }
 
   async function showDiagnostics() {
     diag = await ManagerService.Diagnostics()
@@ -48,7 +71,7 @@
     <div class="list">
       <button type="button" class="listrow button" onclick={reapply}>
         <span class="tile-icon"><Icon name="refresh" /></span>
-        <div class="body"><h3>{app.t('Reaplicar instalación', 'Reapply installation')}</h3><p>{app.t('Vuelve a copiar el binario, la skill y los hooks y verifica los modelos, con la configuración actual.', 'Copies the binary, skill and hooks again and verifies the models, with the current configuration.')}</p></div><Icon name="chevron" />
+        <div class="body"><h3>{app.t('Reaplicar instalación', 'Reapply installation')}</h3><p>{app.t('Reparación completa con la configuración actual: detiene el motor, vuelve a copiar los binarios, el PATH, el acceso directo, la skill y los hooks, y verifica los modelos.', 'Full repair with the current configuration: stops the engine, copies the binaries, PATH, shortcut, skill and hooks again, and verifies the models.')}</p></div><Icon name="chevron" />
       </button>
       <button type="button" class="listrow button" onclick={showDiagnostics}>
         <span class="tile-icon"><Icon name="terminal" /></span>
@@ -56,17 +79,49 @@
       </button>
     </div>
     <div class="section-title"><h2 style="color:var(--red)">{app.t('Desinstalar Unicorn', 'Uninstall Unicorn')}</h2></div>
-    <p>{app.t('Quita skills, hooks, claves, PATH, acceso directo y la carpeta de Unicorn con sus modelos.', 'Removes skills, hooks, keys, PATH, shortcut and the Unicorn folder with its models.')}</p>
-    <div class="foot"><button type="button" class="btn danger" onclick={() => (confirmUninstall = true)}><Icon name="trash" />{app.t('Desinstalar', 'Uninstall')}</button></div>
+    <p>{app.t('Quita skills, hooks, claves, PATH, acceso directo, la tarea programada y la carpeta de Unicorn con sus memorias y modelos. Antes de confirmar se ve el detalle.', 'Removes skills, hooks, keys, PATH, shortcut, the scheduled task and the Unicorn folder with its memories and models. The details are shown before confirming.')}</p>
+    <div class="foot"><button type="button" class="btn danger" onclick={askUninstall}><Icon name="trash" />{app.t('Desinstalar', 'Uninstall')}</button></div>
   </div>
 </div>
 
 {#if confirmUninstall}
-  <Modal title={app.t('¿Desinstalar Unicorn?', 'Uninstall Unicorn?')} onclose={() => (confirmUninstall = false)}>
-    <p>{app.t('Se quitan las skills y los hooks de todos los agentes, las claves del almacén seguro, la entrada del PATH, el acceso directo y', 'This removes the skills and hooks from every agent, the keys from the secure store, the PATH entry, the shortcut and')} <span class="mono">{s?.home}</span>. {app.t('No se puede deshacer.', 'It cannot be undone.')}</p>
+  <Modal title={app.t('¿Desinstalar Unicorn?', 'Uninstall Unicorn?')} size="wide" onclose={() => (confirmUninstall = false)}>
+    {#if previewError}
+      <div class="notice error" role="alert">{previewError}</div>
+    {:else if !preview}
+      <p>{app.t('Revisando qué hay instalado…', 'Checking what is installed…')}</p>
+    {:else}
+      {@const p = preview}
+      <p>{app.t('Se borra lo siguiente. No se puede deshacer.', 'The following is removed. It cannot be undone.')}</p>
+      <div class="list">
+        {#if p.data?.length}
+          <div class="listrow"><span class="tile-icon"><Icon name="folder" /></span><div class="body">
+            <h3>{app.t('Datos en', 'Data in')} <span class="mono">{p.home}</span></h3>
+            {#each p.data as g (g.name)}<p>{app.t(...(groups[g.name] ?? [g.name, g.name]))} · {fmt.mb(g.bytes)}</p>{/each}
+          </div></div>
+        {/if}
+        {#if p.items?.length}
+          <div class="listrow"><span class="tile-icon"><Icon name="bot" /></span><div class="body">
+            <h3>{app.t('Integraciones', 'Integrations')}</h3>
+            {#each p.items as item (item.file)}<p class="mono">{item.client ? `${item.client} · ` : ''}{item.kind}: {item.file}</p>{/each}
+          </div></div>
+        {/if}
+        <div class="listrow"><span class="tile-icon"><Icon name="key" /></span><div class="body">
+          <h3>{app.t('Claves del almacén seguro', 'Secure store keys')}</h3>
+          <p>{p.keysError ? `${app.t('No se pudo leer el almacén; se intenta borrar todas las de Unicorn', 'Could not read the store; every Unicorn key is attempted')} (${p.keysError})` : p.keys?.length ? p.keys.join(', ') : app.t('Ninguna', 'None')}</p>
+        </div></div>
+        <div class="listrow"><span class="tile-icon"><Icon name="terminal" /></span><div class="body">
+          <h3>{app.t('Sistema', 'System')}</h3>
+          {#if p.path}<p>{app.t('Entrada del PATH', 'PATH entry')}: <span class="mono">{p.path}</span></p>{/if}
+          {#if p.schedule}<p>{app.t('Tarea programada de la memoria de sesiones', 'Session memory scheduled task')}</p>{/if}
+          {#if p.running?.length}<p>{app.t('Se terminan los procesos en curso', 'Running processes are stopped')}: {p.running.join(', ')}</p>{/if}
+          <p>{app.t('Un llama-server que ya estaba en el equipo no se toca.', 'A llama-server that was already on the machine is left alone.')}</p>
+        </div></div>
+      </div>
+    {/if}
     {#snippet actions()}
       <button type="button" class="btn" onclick={() => (confirmUninstall = false)}>{app.t('Cancelar', 'Cancel')}</button>
-      <button type="button" class="btn danger" onclick={uninstall}><Icon name="trash" />{app.t('Desinstalar todo', 'Uninstall everything')}</button>
+      <button type="button" class="btn danger" disabled={!preview && !previewError} onclick={uninstall}><Icon name="trash" />{app.t('Desinstalar todo', 'Uninstall everything')}</button>
     {/snippet}
   </Modal>
 {/if}

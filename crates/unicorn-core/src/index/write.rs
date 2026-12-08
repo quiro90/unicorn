@@ -63,7 +63,7 @@ pub fn update(root: &Path, index_dir: Option<&Path>) -> Result<UpdateReport> {
     let started = Instant::now();
     let root = absolute(root);
     if !root.is_dir() {
-        bail!("la raíz del índice no es un directorio: {}", root.display());
+        bail!("the index root is not a folder: {}", root.display());
     }
     let dir = index_dir.map_or_else(|| root.join(DIR_NAME), Path::to_path_buf);
     write_gitignore(&dir)?;
@@ -130,11 +130,10 @@ pub fn render_update(r: &UpdateReport) -> String {
 
 /// `.unicorn/.gitignore` con `*`: el índice nunca entra en el repositorio.
 pub(crate) fn write_gitignore(dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir).with_context(|| format!("no se pudo crear {}", dir.display()))?;
+    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let path = dir.join(".gitignore");
     if !path.exists() {
-        fs::write(&path, "*\n")
-            .with_context(|| format!("no se pudo escribir {}", path.display()))?;
+        fs::write(&path, "*\n").with_context(|| format!("cannot write {}", path.display()))?;
     }
     Ok(())
 }
@@ -164,7 +163,9 @@ fn load_known(conn: &Connection) -> Result<HashMap<String, Known>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Separa los archivos nuevos o con metadatos distintos de los que no cambian.
+/// Separa los archivos nuevos o con metadatos distintos de los que no cambian. Uno que no se
+/// pudo leer vuelve a revisarse siempre: el fallo suele ser pasajero (bloqueado, sin permiso)
+/// y sus metadatos no cambian al volver a ser legible.
 fn detect_changes<'a>(
     files: &'a [SourceFile],
     known: &'a HashMap<String, Known>,
@@ -173,7 +174,9 @@ fn detect_changes<'a>(
     let mut unchanged = 0;
     for file in files {
         let row = known.get(&file.rel);
-        if row.is_some_and(|k| k.size == to_i64(file.size) && k.mtime == file.mtime) {
+        if row.is_some_and(|k| {
+            k.kind != FileKind::Unreadable && k.size == to_i64(file.size) && k.mtime == file.mtime
+        }) {
             unchanged += 1;
         } else {
             changes.push(Change { file, known: row });
@@ -412,6 +415,34 @@ mod tests {
         assert_eq!(content, "# Pagos\n\nLa factura vence.\n");
         // sin cambios: no se reprocesa
         assert_eq!(update(&root, None).unwrap().unchanged, 1);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_read_again_on_the_next_update() {
+        let root = crate::test_util::TempPath::new("index-unreadable");
+        fs::create_dir_all(&*root).unwrap();
+        fs::write(root.join("a.txt"), "hola mundo\n").unwrap();
+        let db = update(&root, None).unwrap().db;
+        // como si la lectura hubiera fallado: mismos metadatos, sin texto
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE files SET kind = ?1, hash = 0, content = NULL WHERE path = 'a.txt'",
+            [FileKind::Unreadable as i64],
+        )
+        .unwrap();
+        drop(conn);
+        let report = update(&root, None).unwrap();
+        assert_eq!(report.updated, 1);
+        let conn = Connection::open(&db).unwrap();
+        let (kind, content): (i64, String) = conn
+            .query_row(
+                "SELECT kind, content FROM files WHERE path = 'a.txt'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, FileKind::Text as i64);
+        assert_eq!(content, "hola mundo\n");
     }
 
     #[test]

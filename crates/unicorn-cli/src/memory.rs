@@ -238,11 +238,20 @@ fn not_while_exploring(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Una corrida con lo real: Blink, `llama-server`, la hora, la RAM y la batería del sistema.
+/// Una corrida con lo real: Blink, `llama-server`, la hora, la RAM, la alimentación y la
+/// inactividad del sistema.
 fn run_sessions(dir: &Path) -> Result<sessions_run::Summary> {
+    use unicorn_core::memory::sessions::pace::Signals;
+    use unicorn_core::system;
     let home = unicorn_core::index::os_home().context("no home folder")?;
     let embed = |q: &str, texts: &[String]| {
         unicorn_core::neural::embed(unicorn_core::neural::Model::Text, q, texts)
+    };
+    let started = std::time::Instant::now();
+    let clock = || started.elapsed();
+    let signals = || Signals {
+        idle: system::idle_seconds(),
+        power: system::power(),
     };
     let deps = sessions_run::Deps {
         home: &home,
@@ -251,8 +260,9 @@ fn run_sessions(dir: &Path) -> Result<sessions_run::Summary> {
         start: &sessions_run::start_llama,
         save_args: &unicorn_core::config::save_sessions_args,
         now: unicorn_core::walk::unix_now(),
-        free_ram: sessions_run::free_ram(),
-        battery: sessions_run::battery(),
+        clock: &clock,
+        free_ram: system::free_ram(),
+        signals: &signals,
     };
     sessions_run::run(dir, &sessions_config(), &deps)
 }

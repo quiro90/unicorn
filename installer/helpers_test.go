@@ -113,3 +113,13 @@ func writeText(t *testing.T, path, content string) {
 
 // clientNamed es el cliente de la tabla con ese nombre.
 func clientNamed(name string) Client { return clients[indexOfClient(name)] }
+
+// savedKey es la clave guardada bajo id ("" si no hay); un error del almacén falla el test.
+func savedKey(t *testing.T, id string) string {
+	t.Helper()
+	value, err := readKey(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}

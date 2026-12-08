@@ -38,7 +38,8 @@
       <button type="button" class:active={app.page === id} aria-current={app.page === id ? 'page' : undefined}
         title={`Ctrl+${i + 1}`} onclick={() => app.requestPage(id)}>
         <Icon name={icon} /><span>{app.t(es, en)}</span>
-        {#if app.op?.place === id && app.op.running}<span class="busy-dot" title={app.op.title}></span>{/if}
+        {#if app.op?.place === id && app.op.running}<span class="busy-dot" title={app.op.title}></span>
+        {:else if (id === 'agents' && app.agentsDirty) || (id === 'api' && app.apiDirty)}<span class="dirty-dot" title={app.t('Cambios sin aplicar', 'Unapplied changes')}></span>{/if}
       </button>
     {/each}
   </nav>

@@ -38,7 +38,7 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
   - `TRY` propone identificadores reales de los 30 primeros candidatos parecidos (`suggest.rs`).
 - **Definición protegida** (`rank_lines`, `Intent::set_exact`): si la IA escribió un único patrón que es un identificador completo (no armado con `--words`, ni regex con alternativas, `-v` o `-f`), la línea de un archivo omitido que lo declara con valor o cuerpo (`definition::pattern` + `has_body`) vuelve como bloque de una línea detrás del mejor resultado. Una sola, solo si no hay otra visible, con la sensibilidad a mayúsculas de la herramienta (`builtin::single_pattern`). `OLD_TTL_SECS` no es `TTL_SECS`.
 - **Expansión** (`expand.rs`): sinónimos (`synonyms.rs`) activos; `--stem` y `--prf` solo en `admin eval`.
-- **Índice** (`index/`): opcional, `.unicorn/index.db` (SQLite, esquema 8), FTS5 trigram para preseleccionar archivos, incremental; lo desactualizado se lee del disco; con otra versión, la superficie lee en directo. `UNICORN_INDEX_DIR` lo mueve.
+- **Índice** (`index/`): opcional, `.unicorn/index.db` (SQLite, esquema 8), FTS5 trigram para preseleccionar archivos, incremental (tamaño y fecha; un archivo que no se pudo leer se reintenta en cada actualización); lo desactualizado se lee del disco; con otra versión, la superficie lee en directo. `UNICORN_INDEX_DIR` lo mueve.
 - **Relaciones de código** (`run/related.rs`): solo el anexo `-- related:` ([cli.md](cli.md)); 35–75 ms con plazo de 400 ms. **No toca el ranking:** el grafo como señal mide peor.
 - **Sin juicio de vigencia:** Unicorn no decide si un doc está desactualizado.
 

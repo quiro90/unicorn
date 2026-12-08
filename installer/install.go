@@ -6,46 +6,101 @@ import (
 	"slices"
 )
 
-// install ejecuta el plan: binario, copia del manager, unicorn.toml, PATH, acceso directo,
-// modelos Blink, claves, apis.toml y, por cliente, la skill (installSkills) y el hook (installHooks). Al
-// final quita la skill y los hooks registrados que no se volvieron a escribir (lo desmarcado).
-func install(plan Plan, env environment, ui UI) error {
-	if err := installPrograms(plan, env, ui); err != nil {
-		return err
-	}
-	return configureInstall(plan, env, ui, true)
+// Result es lo que la ventana muestra al terminar una operación que instala: lo que falta hacer
+// en cada agente y los archivos de configuración que se recrearon con los predeterminados (solo
+// al reemplazar desde otro ejecutable).
+type Result struct {
+	Next  []NextStep `json:"next"`
+	Reset []string   `json:"reset"`
 }
 
-func installPrograms(plan Plan, env environment, ui UI) error {
+// NextStep es algo que la persona tiene que hacer en un agente: una nota del cliente (aprobar
+// los hooks, reiniciar) o un hook que no se pudo fusionar y va a mano (File y Snippet).
+type NextStep struct {
+	Client  string `json:"client"`
+	Kind    string `json:"kind"` // "note" o "manual"
+	Text    string `json:"text"`
+	File    string `json:"file"`
+	Snippet string `json:"snippet"`
+}
+
+// install es la instalación completa: la primera vez, al retomar una que se cortó y al reaplicar.
+// Las claves van primero (lo único escrito a mano, que no se recupera del equipo) y los modelos al
+// final (sin ellos unicorn ya busca con el ranking léxico, y la descarga es lo que más falla).
+func install(plan Plan, env environment, ui UI) ([]NextStep, error) {
 	text := ui.Lang().text
-	if installedBefore(env) && isForeign(env) {
-		installed := versionNumber(env.version(unicornBin(env.home)))
-		// Una versión ilegible no bloquea: reinstalar repara un CLI roto o ausente.
-		if installed != "" && compareVersions(version, installed) < 0 {
-			return fmt.Errorf(text("no se puede reemplazar la versión instalada (%s) con %s", "cannot replace the installed version (%s) with %s"), installed, version)
-		}
+	if err := refuseDowngrade(env, ui.Lang()); err != nil {
+		return nil, err
 	}
 	if err := ensureLayout(env.home); err != nil {
-		return err
+		return nil, err
 	}
 	if plan.Modify {
 		ui.Info(text("Actualizando la instalación existente.", "Updating the existing installation."))
 	}
+	if err := installKeys(plan, ui); err != nil {
+		return nil, err
+	}
+	if err := installPrograms(env, ui); err != nil {
+		return nil, err
+	}
+	if err := installBase(plan.Lang, env, ui); err != nil {
+		return nil, err
+	}
+	if err := writeApis(plan, env, ui); err != nil {
+		return nil, err
+	}
+	next, err := installIntegrations(plan, env, ui)
+	if err != nil {
+		return next, err
+	}
+	return next, finishInstall(env, ui)
+}
 
+// applySelection aplica lo elegido en el administrador (claves, apis.toml, skills y hooks) sin
+// tocar binarios, PATH, acceso directo ni modelos: un cambio de agente o de clave no depende de
+// la red ni de que unicorn esté en uso.
+func applySelection(plan Plan, env environment, ui UI) ([]NextStep, error) {
+	if err := installKeys(plan, ui); err != nil {
+		return nil, err
+	}
+	if err := writeApis(plan, env, ui); err != nil {
+		return nil, err
+	}
+	return installIntegrations(plan, env, ui)
+}
+
+// refuseDowngrade frena un reemplazo con una versión más vieja antes de tocar nada. Una versión
+// ilegible no bloquea: reinstalar repara un CLI roto o ausente.
+func refuseDowngrade(env environment, lang language) error {
+	if !fileExists(unicornBin(env.home)) || !isForeign(env) {
+		return nil
+	}
+	installed := versionNumber(env.version(unicornBin(env.home)))
+	if installed != "" && compareVersions(version, installed) < 0 {
+		return fmt.Errorf(lang.text("no se puede reemplazar la versión instalada (%s) con %s", "cannot replace the installed version (%s) with %s"), installed, version)
+	}
+	return nil
+}
+
+// installPrograms copia unicorn y el Manager a <home>/bin, con el daemon detenido (en Windows un
+// binario en uso no se puede pisar).
+func installPrograms(env environment, ui UI) error {
+	text := ui.Lang().text
 	env.stopEngine(env.home)
-	binPath, err := installBinary(env.home, env.payload, plan.Lang)
+	binPath, err := installBinary(env.home, env.payload, ui.Lang())
 	if err != nil {
 		return err
 	}
 	ui.Info(fmt.Sprintf(text("Binario instalado en %s", "Binary installed at %s"), binPath))
-	_, err = copySelf(env.home, env.self, plan.Lang)
+	_, err = copySelf(env.home, env.self, ui.Lang())
 	return err
 }
 
-func configureInstall(plan Plan, env environment, ui UI, applyProviders bool) error {
+// installBase escribe el idioma en unicorn.toml, el PATH y el acceso directo.
+func installBase(lang language, env environment, ui UI) error {
 	text := ui.Lang().text
-
-	configFile, err := writeUnicornConfig(env.home, plan.Lang)
+	configFile, err := writeUnicornConfig(env.home, lang)
 	if err != nil {
 		return err
 	}
@@ -56,29 +111,30 @@ func configureInstall(plan Plan, env environment, ui UI, applyProviders bool) er
 	if err := addToUserPath(env, ui); err != nil {
 		return err
 	}
-	if err := createShortcut(env, filepath.Join(binDir(env.home), managerName()), ui); err != nil {
-		return err
+	return createShortcut(env, filepath.Join(binDir(env.home), managerName()), ui)
+}
+
+// installIntegrations escribe, por cliente, la skill y el hook; al final quita los registrados
+// que no se volvieron a escribir (lo desmarcado). Las claves y apis.toml van aparte: al
+// reemplazar desde otro ejecutable quedan como están.
+func installIntegrations(plan Plan, env environment, ui UI) ([]NextStep, error) {
+	skills, err := installSkills(plan, env, ui)
+	if err != nil {
+		return nil, err
 	}
+	hooked, next, err := installHooks(plan, unicornBin(env.home), env, ui)
+	if err != nil {
+		return next, err
+	}
+	return next, pruneDeselected(append(skills, hooked...), env, ui)
+}
+
+// finishInstall deja los modelos Blink verificados y anota la instalación como completa.
+func finishInstall(env environment, ui UI) error {
 	if err := env.models(env.home, ui); err != nil {
 		return err
 	}
-	if applyProviders {
-		if err := installKeys(plan, env, ui); err != nil {
-			return err
-		}
-		if err := writeApis(plan, env, ui); err != nil {
-			return err
-		}
-	}
-	skills, err := installSkills(plan, env, ui)
-	if err != nil {
-		return err
-	}
-	hooked, err := installHooks(plan, unicornBin(env.home), env, ui)
-	if err != nil {
-		return err
-	}
-	return pruneDeselected(append(skills, hooked...), env, ui)
+	return markComplete(env)
 }
 
 // pruneDeselected quita la skill y los hooks registrados que esta instalación no volvió a

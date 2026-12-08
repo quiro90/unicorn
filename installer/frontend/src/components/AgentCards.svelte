@@ -67,6 +67,7 @@
         <h3>{c.name}</h3>
         <span class="tag" class:neutral={!c.skill}>{kind(c)}</span>
         {#if c.detected}<span class="tag neutral">{app.t('detectado', 'detected')}</span>{/if}
+        {#if c.note && app.draft.clients.has(c.name)}<small class="note">{c.note}</small>{/if}
         {#if profiles && app.draft.clients.has(c.name) && profiles.list.length > 0}
           <div>
             <button type="button" class="profiles" onclick={() => (editing = c.name)}>
@@ -79,6 +80,10 @@
     </div>
   {/each}
 </div>
+
+<style>
+  .note { display: block; margin-top: 6px; color: var(--muted) }
+</style>
 
 {#if editing}
   {@const profiles = profilesOf(editing)}

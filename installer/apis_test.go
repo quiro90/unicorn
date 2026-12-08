@@ -44,7 +44,8 @@ func apisServiceWith(t *testing.T, report string) (*ManagerService, string, *[]s
 
 func applyProviders(t *testing.T, s *ManagerService, providers ...ProviderRequest) error {
 	t.Helper()
-	return s.Apply(ApplyRequest{Language: "es", Providers: providers})
+	_, err := s.Install(ApplyRequest{Language: "es", Providers: providers})
+	return err
 }
 
 func TestStateCarriesTheModelsAndProblems(t *testing.T) {
@@ -152,7 +153,7 @@ func TestReapplyKeepsTheChosenModels(t *testing.T) {
 	if err := storeKey("UNICORN_KEY_OPENAI", "o-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reapply(); err != nil {
+	if _, err := s.Reapply(); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(readText(t, path), "model = 'gpt-6.1-terra'") {

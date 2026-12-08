@@ -9,6 +9,28 @@ Lo medido son pruebas de desarrollo, no resultados definitivos. La medición com
 - **Sin agentes:** `python bench/volume.py` (`--grep`, `--suite`) para el primer acierto; `python bench/visible.py <unicorn.exe>` para la evidencia visible; `unicorn admin eval <queries.json>` calcula R@10, MRR y nDCG@10; `unicorn admin memory-eval` mide la memoria de archivos.
 - **Consultas:** públicas en [`tests/fixtures/basic-queries.json`](../../tests/fixtures/basic-queries.json); privadas en `bench/*.local.*`, fuera de git.
 
+## Features de compilación para medir
+
+Código que solo existe en compilaciones de desarrollo. Nunca se activa en `unicorn_build` ni en una release:
+
+- **`test-loopback`** (`unicorn-core`): el cliente web deja pasar 127.0.0.1. Lo activan las pruebas de `unicorn-cli` (`[dev-dependencies]`).
+- **`dev-pace`** (`unicorn-core` y `unicorn-cli`): ritmo de la memoria de sesiones (`sessions/pace.rs`). La ausencia cuenta desde **1 min** sin entrada (no 10), y cada corrida agrega a `~/.unicorn/memory/sessions-pace.jsonl` una línea por evento (`start`, `loaded`, `check`, `block`, `round`, `stop`, con `at_ms`). Sin el feature, `pace::trace` es un cuerpo vacío y el registro no está en el binario.
+
+  ```
+  cargo build --release -p unicorn-cli --features dev-pace
+  target/release/unicorn memory sessions
+  ```
+
+  **Prueba corta (10–15 min).** Hay que pausar la tarea programada y usar una carpeta de prueba (`UNICORN_HOME`, con `unicorn.toml` copiado y `max_minutes = 5`):
+
+  | Prueba | Config | Qué hace la persona | Qué mide |
+  |---|---|---|---|
+  | P1 | `while_away = false` | Lanzar la corrida y no tocar la PC | Carga del modelo y tiempo por bloque |
+  | P2 | `while_away = true` | No tocar la PC 12–15 min | Un solo `loaded`; tandas extra sin hueco |
+  | P3 | `while_away = true` | Mover el mouse a los ~8 min y anotar la hora | Cuánto tarda el bloque en curso y la liberación (`stop` − `check` < 2 s) |
+
+  La ganancia en una hora se calcula y no hace falta correrla. Hoy son `60 / intervalo efectivo` bloques por hora, según el calendario de la tarea; con la PC inactiva, `3600 / s por bloque`. Los resultados van en [bench/dev/sesiones.md](../../bench/dev/sesiones.md).
+
 ## Reglas
 
 - Costo con agentes = suma del contexto en cada turno ≈ (llamadas + 1) · (contexto base + contexto final) / 2. Cada herramienta se compara contra su propia variante nativa, en la misma tanda.

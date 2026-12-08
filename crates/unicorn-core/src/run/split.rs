@@ -16,7 +16,7 @@ pub fn split_command(line: &str) -> Result<Vec<String>> {
                     match chars.next() {
                         Some('\'') => break,
                         Some(c) => cur.push(c),
-                        None => bail!("falta cerrar una comilla simple"),
+                        None => bail!("unclosed single quote"),
                     }
                 }
             }
@@ -29,7 +29,7 @@ pub fn split_command(line: &str) -> Result<Vec<String>> {
                             cur.push(chars.next().unwrap_or('\\'))
                         }
                         Some(c) => cur.push(c),
-                        None => bail!("falta cerrar una comilla doble"),
+                        None => bail!("unclosed double quote"),
                     }
                 }
             }

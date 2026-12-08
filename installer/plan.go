@@ -18,6 +18,8 @@ type Plan struct {
 	MiniMaxProfiles []string
 	// Providers son las API elegidas, con su clave (que solo va al almacén seguro).
 	Providers []choice
+	// Remove son los proveedores que la persona quitó: solo sus claves se borran.
+	Remove []provider
 	// Modify indica que ya había una instalación (solo cambia lo que se informa).
 	Modify bool
 }
@@ -37,7 +39,14 @@ func (plan Plan) profiles() profiles {
 
 // newPlan valida lo pedido en la ventana contra lo que hay en el equipo y arma el Plan.
 func newPlan(req ApplyRequest, env environment, lang language) (Plan, error) {
-	plan := Plan{Lang: lang, Modify: installedBefore(env)}
+	plan := Plan{Lang: lang, Modify: installationComplete(env)}
+	// Con una instalación hecha, un almacén que no responde frena todo: no se sabría qué
+	// proveedores siguen configurados y apis.toml se reescribiría sin ellos.
+	if plan.Modify {
+		if _, err := storedProviders(); err != nil {
+			return Plan{}, storeError(err, lang)
+		}
+	}
 	for _, name := range req.Clients {
 		i := indexOfClient(name)
 		if i < 0 {
@@ -62,8 +71,28 @@ func newPlan(req ApplyRequest, env environment, lang language) (Plan, error) {
 			return Plan{}, err
 		}
 	}
-	plan.Providers, err = resolveProviders(req.Providers, readKey, lang)
+	if plan.Providers, err = resolveProviders(req.Providers, readKey, lang); err != nil {
+		return Plan{}, err
+	}
+	plan.Remove, err = removedProviders(req.Remove, req.Providers, lang)
 	return plan, err
+}
+
+// removedProviders valida los proveedores que la ventana pide quitar: conocidos y no elegidos a
+// la vez.
+func removedProviders(names []string, chosen []ProviderRequest, lang language) ([]provider, error) {
+	var out []provider
+	for _, name := range names {
+		p, ok := providerNamed(name)
+		if !ok {
+			return nil, fmt.Errorf(lang.text("proveedor desconocido %q", "unknown provider %q"), name)
+		}
+		if slices.ContainsFunc(chosen, func(r ProviderRequest) bool { return r.Name == name }) {
+			return nil, fmt.Errorf(lang.text("%s está elegido y a la vez se pide quitarlo", "%s is both chosen and asked to be removed"), p.label)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // knownProfiles exige que cada perfil pedido sea uno detectado: la ventana no escribe en

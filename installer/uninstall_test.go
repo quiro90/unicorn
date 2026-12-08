@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -80,7 +81,7 @@ func installedEnvironment(t *testing.T) (environment, *fakePath, string) {
 		ClaudeProfiles: env.claudeProfiles(),
 		CodexProfiles:  env.codexProfiles(),
 	}
-	if err := install(plan, env, &recordingUI{}); err != nil {
+	if _, err := install(plan, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := paths.Add(binDir(env.home)); err != nil {
@@ -167,8 +168,8 @@ func TestDetectFindsGlobalSkillAndHooksWithoutRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(found.items) != 7 || found.bin == "" {
-		t.Fatalf("detección inesperada: %+v, bin=%q", found.items, found.bin)
+	if len(found) != 7 {
+		t.Fatalf("detección inesperada: %+v", found)
 	}
 }
 
@@ -183,8 +184,8 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(found.items) != 10 { // 2 accesos directos, 4 skills, 3 hooks y la clave
-		t.Fatalf("detección inesperada: %+v", found.items)
+	if len(found) != 9 { // 2 accesos directos, 4 skills y 3 hooks
+		t.Fatalf("detección inesperada: %+v", found)
 	}
 
 	if err := uninstall(env, &recordingUI{}); err != nil {
@@ -206,7 +207,7 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 	if !fileExists(filepath.Join(env.userHome, ".cursor", "skills", "otra", "SKILL.md")) {
 		t.Error("se borró otra skill")
 	}
-	if keyStored("UNICORN_KEY_GEMINI") {
+	if savedKey(t, "UNICORN_KEY_GEMINI") != "" {
 		t.Error("la clave debía borrarse del almacén")
 	}
 	for _, gone := range []string{
@@ -235,7 +236,7 @@ func TestModifyRemovesDeselectedClients(t *testing.T) {
 		ClaudeProfiles: []string{filepath.Join(env.userHome, ".claude")},
 		CodexProfiles:  []string{codexHome},
 	}
-	if err := install(plan, env, &recordingUI{}); err != nil {
+	if _, err := install(plan, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	if fileExists(filepath.Join(env.userHome, ".cursor", "skills", "unicorn", "SKILL.md")) ||
@@ -287,5 +288,60 @@ func TestRCPathManagerRemove(t *testing.T) {
 	}
 	if got := readText(t, manager.rc); got != "alias a=b\n" {
 		t.Errorf("el rc quedó %q", got)
+	}
+}
+
+// TestUninstallPreviewListsWhatIsLost: la vista previa trae lo de cada agente, las claves, la
+// tarea y los datos de <home> agrupados con su tamaño, antes de borrar nada.
+func TestUninstallPreviewListsWhatIsLost(t *testing.T) {
+	env, _, _ := installedEnvironment(t)
+	if err := storeKey("UNICORN_KEY_GEMINI", "clave"); err != nil {
+		t.Fatal(err)
+	}
+	writeText(t, filepath.Join(env.home, "memory", "sessions.db"), "notas")
+	writeText(t, filepath.Join(env.home, "memory", "relations.db"), "relaciones")
+	writeText(t, filepath.Join(env.home, "llama", "cpu", "llama-server"), "servidor")
+	env.memory.run = func(_ string, args ...string) ([]byte, error) {
+		if args[len(args)-1] == "sessions-status" {
+			return []byte(`{"running": 42}`), nil
+		}
+		return []byte(`{"running": null}`), nil
+	}
+
+	preview, err := previewUninstall(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Items) != 9 || !slices.Contains(preview.Keys, "UNICORN_KEY_GEMINI") || preview.Home != env.home {
+		t.Fatalf("vista previa incompleta: %+v", preview)
+	}
+	sizes := map[string]int64{}
+	for _, group := range preview.Data {
+		sizes[group.Name] = group.Bytes
+	}
+	if sizes["sessions"] != 5 || sizes["relations"] != 10 || sizes["llama"] != 8 || sizes["other"] == 0 {
+		t.Fatalf("grupos de datos inesperados: %+v", preview.Data)
+	}
+	if !slices.Equal(preview.Running, []int{42}) {
+		t.Fatalf("falta la corrida de sesiones en curso: %v", preview.Running)
+	}
+	if !fileExists(filepath.Join(env.home, "memory", "sessions.db")) {
+		t.Fatal("la vista previa no borra nada")
+	}
+}
+
+// TestUninstallStopsRunningMemoryAndRemovesALeftoverHome: termina las corridas en curso antes de
+// borrar y desinstala aunque solo quede <home> (sin bin/ ni registro).
+func TestUninstallStopsRunningMemoryAndRemovesALeftoverHome(t *testing.T) {
+	env, _ := testEnvironment(t)
+	writeText(t, filepath.Join(env.home, "models", "blink", "model.bin"), "x")
+	var killed []int
+	env.memory.run = func(_ string, args ...string) ([]byte, error) { return []byte(`{"running": 7}`), nil }
+	env.memory.kill = func(pid int) error { killed = append(killed, pid); return nil }
+	if err := uninstall(env, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	if dirExists(env.home) || !slices.Equal(killed, []int{7, 7}) {
+		t.Fatalf("home=%v killed=%v", dirExists(env.home), killed)
 	}
 }

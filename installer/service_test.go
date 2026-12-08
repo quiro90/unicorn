@@ -59,7 +59,7 @@ func TestStateWithoutInstallation(t *testing.T) {
 func TestApplyKeepsKeysInTheStoreOnly(t *testing.T) {
 	const secret = "BSA-super-secret-42"
 	service, recorded, paths := testService(t)
-	err := service.Apply(ApplyRequest{
+	_, err := service.Install(ApplyRequest{
 		Language: "es", Clients: []string{claudeCodeName},
 		ClaudeProfiles: []string{filepath.Join(service.env.userHome, ".claude")},
 		Providers:      []ProviderRequest{{Name: "brave-answers", Key: secret}, {Name: "brave", ReuseFrom: "brave-answers"}},
@@ -67,7 +67,7 @@ func TestApplyKeepsKeysInTheStoreOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, recorded.joined())
 	}
-	if readKey("UNICORN_KEY_BRAVE_ANSWERS") != secret || readKey("UNICORN_KEY_BRAVE") != secret {
+	if savedKey(t, "UNICORN_KEY_BRAVE_ANSWERS") != secret || savedKey(t, "UNICORN_KEY_BRAVE") != secret {
 		t.Error("la clave no llegó a las dos entradas")
 	}
 	state := service.State()
@@ -95,37 +95,37 @@ func TestApplyKeepsKeysInTheStoreOnly(t *testing.T) {
 
 func TestApplyNeedsAKeyForANewProvider(t *testing.T) {
 	service, _, _ := testService(t)
-	err := service.Apply(ApplyRequest{Language: "en", Providers: []ProviderRequest{{Name: "grok"}}})
+	_, err := service.Install(ApplyRequest{Language: "en", Providers: []ProviderRequest{{Name: "grok"}}})
 	if err == nil || !strings.Contains(err.Error(), "Grok (xAI) needs its key") {
 		t.Fatalf("se esperaba el error de clave: %v", err)
 	}
-	if installedBefore(service.env) {
+	if installationComplete(service.env) {
 		t.Error("no debía instalar nada")
 	}
 }
 
 func TestApplyRejectsUnknownProfiles(t *testing.T) {
 	service, _, _ := testService(t)
-	err := service.Apply(ApplyRequest{Language: "es", Clients: []string{claudeCodeName},
+	_, err := service.Install(ApplyRequest{Language: "es", Clients: []string{claudeCodeName},
 		ClaudeProfiles: []string{filepath.Join(t.TempDir(), "otro")}})
 	if err == nil || !strings.Contains(err.Error(), "perfil desconocido") {
 		t.Fatalf("se esperaba un error de perfil: %v", err)
 	}
 }
 
-// TestModifyKeepsStoredKeyAndDropsDeselected: al modificar, una clave vacía conserva la
-// guardada y el proveedor desmarcado pierde la suya.
-func TestModifyKeepsStoredKeyAndDropsDeselected(t *testing.T) {
+// TestModifyKeepsStoredKeyAndDropsRemoved: al modificar, una clave vacía conserva la guardada,
+// un proveedor que solo falta del pedido la conserva y el que se quitó pierde la suya.
+func TestModifyKeepsStoredKeyAndDropsRemoved(t *testing.T) {
 	service, _, _ := testService(t)
-	first := ApplyRequest{Language: "es", Providers: []ProviderRequest{{Name: "gemini", Key: "g-1"}, {Name: "openai", Key: "o-1"}}}
-	if err := service.Apply(first); err != nil {
+	first := ApplyRequest{Language: "es", Providers: []ProviderRequest{{Name: "gemini", Key: "g-1"}, {Name: "openai", Key: "o-1"}, {Name: "grok", Key: "x-1"}}}
+	if _, err := service.Install(first); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Apply(ApplyRequest{Language: "es", Providers: []ProviderRequest{{Name: "gemini"}}}); err != nil {
+	if _, err := service.Apply(ApplyRequest{Language: "es", Providers: []ProviderRequest{{Name: "gemini"}}, Remove: []string{"openai"}}); err != nil {
 		t.Fatal(err)
 	}
-	if readKey("UNICORN_KEY_GEMINI") != "g-1" || keyStored("UNICORN_KEY_OPENAI") {
-		t.Error("Gemini conserva su clave y OpenAI pierde la suya")
+	if savedKey(t, "UNICORN_KEY_GEMINI") != "g-1" || savedKey(t, "UNICORN_KEY_OPENAI") != "" || savedKey(t, "UNICORN_KEY_GROK") != "x-1" {
+		t.Error("Gemini y Grok conservan su clave y OpenAI pierde la suya")
 	}
 }
 
@@ -153,10 +153,10 @@ func TestReapplyKeepsTheConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := newManagerService(env, func(string, any) {})
-	if err := service.Reapply(); err != nil {
+	if _, err := service.Reapply(); err != nil {
 		t.Fatal(err)
 	}
-	if readKey("UNICORN_KEY_GEMINI") != "g-2" {
+	if savedKey(t, "UNICORN_KEY_GEMINI") != "g-2" {
 		t.Error("reaplicar perdió la clave")
 	}
 	if !fileExists(filepath.Join(env.userHome, ".cursor", "skills", "unicorn", "SKILL.md")) {
@@ -166,7 +166,7 @@ func TestReapplyKeepsTheConfiguration(t *testing.T) {
 
 func TestUninstallRemovesBothShortcuts(t *testing.T) {
 	service, _, _ := testService(t)
-	if err := service.Apply(ApplyRequest{Language: "es"}); err != nil {
+	if _, err := service.Install(ApplyRequest{Language: "es"}); err != nil {
 		t.Fatal(err)
 	}
 	if !hasShortcut(service.env) {
@@ -209,7 +209,7 @@ func TestClosingWaitsForOperationsAndAsksForUnsavedChanges(t *testing.T) {
 
 func TestResolveProvidersOrderAndReuse(t *testing.T) {
 	stored := map[string]string{"UNICORN_KEY_PERPLEXITY": "p-1"}
-	read := func(id string) string { return stored[id] }
+	read := func(id string) (string, error) { return stored[id], nil }
 	got, err := resolveProviders([]ProviderRequest{{Name: "perplexity-search", ReuseFrom: "perplexity"}, {Name: "gemini", Key: " g "}, {Name: "perplexity"}}, read, spanish)
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +270,7 @@ func TestDiagnoseReportsInstallation(t *testing.T) {
 	if d := service.Diagnostics(); d.Binary.Exists || d.Version != "" || len(d.Models) != 2 {
 		t.Fatalf("sin instalación: %+v", d)
 	}
-	if err := service.Apply(ApplyRequest{Language: "es"}); err != nil {
+	if _, err := service.Install(ApplyRequest{Language: "es"}); err != nil {
 		t.Fatal(err)
 	}
 	d := service.Diagnostics()
@@ -348,7 +348,7 @@ func TestErrorsFollowTheLanguage(t *testing.T) {
 		want string
 	}{{"en", `unknown client "Nadie"`}, {"es", `cliente desconocido "Nadie"`}}
 	for _, tc := range cases {
-		err := service.Apply(ApplyRequest{Language: tc.lang, Clients: []string{"Nadie"}})
+		_, err := service.Install(ApplyRequest{Language: tc.lang, Clients: []string{"Nadie"}})
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("%s: %v", tc.lang, err)
 		}
@@ -357,7 +357,7 @@ func TestErrorsFollowTheLanguage(t *testing.T) {
 
 func TestForeignManagerOnlyUpdatesAndCopiesBothBinaries(t *testing.T) {
 	service, _, _ := testService(t)
-	if err := service.Apply(ApplyRequest{Language: "es"}); err != nil {
+	if _, err := service.Install(ApplyRequest{Language: "es"}); err != nil {
 		t.Fatal(err)
 	}
 	if service.State().Foreign {
@@ -401,7 +401,7 @@ func TestForeignManagerOnlyUpdatesAndCopiesBothBinaries(t *testing.T) {
 
 func TestReplacementRefusesChangedVersionBeforeWriting(t *testing.T) {
 	s, _, _ := testService(t)
-	if err := s.Apply(ApplyRequest{Language: "en"}); err != nil {
+	if _, err := s.Install(ApplyRequest{Language: "en"}); err != nil {
 		t.Fatal(err)
 	}
 	s.env.self = filepath.Join(t.TempDir(), managerName())
@@ -434,7 +434,7 @@ func TestReplacementRefusesChangedVersionBeforeWriting(t *testing.T) {
 	if _, err := s.Update(); err == nil {
 		t.Fatal("el servicio permitió retroceder")
 	}
-	if readText(t, cli) != "installed version" || readText(t, cfg) != before || readKey("UNICORN_KEY_GEMINI") != "saved" {
+	if readText(t, cli) != "installed version" || readText(t, cfg) != before || savedKey(t, "UNICORN_KEY_GEMINI") != "saved" {
 		t.Fatal("el rechazo cambió la instalación")
 	}
 
@@ -450,14 +450,14 @@ func TestReplacementRefusesChangedVersionBeforeWriting(t *testing.T) {
 	if _, err := s.Update(); err != nil {
 		t.Fatalf("reinstalar sobre un CLI ilegible: %v", err)
 	}
-	if readText(t, cli) == "installed version" || readKey("UNICORN_KEY_GEMINI") != "saved" {
+	if readText(t, cli) == "installed version" || savedKey(t, "UNICORN_KEY_GEMINI") != "saved" {
 		t.Fatal("la reinstalación debe reemplazar el CLI y conservar la clave")
 	}
 }
 
 func TestReplacementValidatesWithIncomingCLIAndKeepsKeys(t *testing.T) {
 	s, events, _ := testService(t)
-	if err := s.Apply(ApplyRequest{Language: "en"}); err != nil {
+	if _, err := s.Install(ApplyRequest{Language: "en"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := storeKey("UNICORN_KEY_GEMINI", "keep"); err != nil {
@@ -502,10 +502,11 @@ func TestReplacementValidatesWithIncomingCLIAndKeepsKeys(t *testing.T) {
 		if err := writeFile(api, []byte(tc.content)); err != nil {
 			t.Fatal(err)
 		}
-		files, err := s.Update()
+		result, err := s.Update()
 		if err != nil {
 			t.Fatal(err)
 		}
+		files := result.Reset
 		if tc.reset {
 			if len(files) != 1 || files[0] != "apis.toml" || readText(t, api) != "" || !strings.Contains(events.joined(), "apis.toml") {
 				t.Fatal("el restablecimiento no coincide con el aviso", files)
@@ -513,7 +514,7 @@ func TestReplacementValidatesWithIncomingCLIAndKeepsKeys(t *testing.T) {
 		} else if len(files) != 0 || readText(t, api) != tc.content {
 			t.Fatal("cambió un archivo vigente", files)
 		}
-		if readKey("UNICORN_KEY_GEMINI") != "keep" || !strings.Contains(readText(t, cfg), "799") {
+		if savedKey(t, "UNICORN_KEY_GEMINI") != "keep" || !strings.Contains(readText(t, cfg), "799") {
 			t.Fatal("el reemplazo alteró datos ajenos")
 		}
 	}

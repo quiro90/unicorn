@@ -8,6 +8,11 @@ license.workspace = true
 name = "unicorn"
 path = "src/main.rs"
 
+[features]
+# Solo para medir en desarrollo (ver `unicorn-core`): `cargo build --release -p unicorn-cli
+# --features dev-pace`.
+dev-pace = ["unicorn-core/dev-pace"]
+
 [dependencies]
 unicorn-core = { path = "../unicorn-core" }
 clap.workspace = true

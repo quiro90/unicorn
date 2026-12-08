@@ -44,6 +44,11 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
 // insideDir dice si file está dentro de dir (en cualquier nivel).
 func insideDir(file, dir string) bool {
 	rel, err := filepath.Rel(dir, file)

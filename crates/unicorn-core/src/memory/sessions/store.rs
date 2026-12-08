@@ -4,16 +4,11 @@
 //! Escribe solo la corrida (`unicorn memory sessions`, con su lock) y el Manager al borrar;
 //! `recall` y la guía de inicio leen con una espera corta y, si la base está ocupada, no
 //! muestran nada. Las funciones reciben un `&Connection` para agruparse en una transacción.
-use std::path::Path;
-use std::time::Duration;
-
-use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-/// Versión del esquema (`PRAGMA user_version`). Un archivo de otra versión se descarta entero:
-/// sin migraciones.
-const SCHEMA_VERSION: i64 = 1;
+use crate::memory::db::{Db, Schema};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS projects(
@@ -79,78 +74,16 @@ CREATE TABLE IF NOT EXISTS state(
 );
 ";
 
+/// El esquema de `sessions.db`.
+pub struct Sessions;
+
+impl Schema for Sessions {
+    const SQL: &'static str = SCHEMA;
+    const VERSION: i64 = 1;
+}
+
 /// Conexión abierta a la base de sesiones.
-pub struct Store {
-    conn: Connection,
-}
-
-impl Store {
-    /// Abre o crea la base. Un esquema de otra versión se descarta y se empieza de cero.
-    pub fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        if version_of(path)?.is_some_and(|v| v != SCHEMA_VERSION) {
-            let _ = crate::index::remove_db(path);
-        }
-        let mut conn = Connection::open(path)
-            .with_context(|| format!("no se pudo abrir {}", path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        // antes de crear tablas: en una base nueva fija el modo; en una existente no cambia nada
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
-        Ok(Self { conn })
-    }
-
-    /// Abre una base que ya existe, solo para leer en caliente, esperando como mucho `busy`
-    /// (solo lectura: abrir con escritura crea y borra el WAL, y en Windows eso cuesta).
-    /// `None` si no existe o es de otra versión.
-    pub fn open_existing(path: &Path, busy: Duration) -> Option<Self> {
-        if !path.is_file() {
-            return None;
-        }
-        let conn = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()?;
-        conn.busy_timeout(busy).ok()?;
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .ok()?;
-        (version == SCHEMA_VERSION).then_some(Self { conn })
-    }
-
-    pub fn conn(&self) -> &Connection {
-        &self.conn
-    }
-
-    /// Corre `f` en una transacción corta: o se guarda todo o nada.
-    pub fn write<T>(&mut self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let out = f(&tx)?;
-        tx.commit()?;
-        Ok(out)
-    }
-}
-
-/// Versión de una base existente; `None` si no existe o está vacía.
-fn version_of(path: &Path) -> Result<Option<i64>> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let conn = Connection::open(path)?;
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    Ok(Some(version).filter(|&v| v != 0))
-}
+pub type Store = Db<Sessions>;
 
 // ---- vectores ----
 
@@ -428,6 +361,8 @@ pub fn forget_project(c: &Connection, root: &str) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::test_util::TempPath;
 

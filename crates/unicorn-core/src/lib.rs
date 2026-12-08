@@ -30,6 +30,7 @@ pub mod suggest;
 pub mod symbol;
 mod synonyms;
 pub mod syntax;
+pub mod system;
 #[cfg(test)]
 mod test_util;
 pub mod tokenize;

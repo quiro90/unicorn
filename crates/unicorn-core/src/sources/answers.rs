@@ -366,7 +366,7 @@ impl AnswerClient {
         let mut answer = (self.provider.parse)(&page.text())?;
         answer.text = cut(&answer.text, max_tokens, output);
         if answer.text.is_empty() {
-            bail!("respuesta vacía");
+            bail!("empty answer");
         }
         answer.provider = self.provider.name.to_owned();
         Ok(answer)

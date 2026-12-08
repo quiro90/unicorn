@@ -104,8 +104,7 @@ pub fn build_context(q: &Query, r: Retrieved) -> Response {
             return resp;
         }
         if attempt == MAX_FIT_ATTEMPTS {
-            resp.warnings
-                .push("presupuesto demasiado pequeño para la cabecera".into());
+            resp.warnings.push("budget too small for the header".into());
             return resp;
         }
         reserve += len - budget;

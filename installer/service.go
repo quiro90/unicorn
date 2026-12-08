@@ -24,7 +24,8 @@ func newManagerService(env environment, emit func(name string, data any)) *Manag
 }
 
 // ApplyRequest es lo elegido en la ventana. Una clave vacía conserva la guardada o reutiliza
-// la de la otra etapa de la misma cuenta.
+// la de la otra etapa de la misma cuenta. Remove son los proveedores que la persona quitó: solo
+// sus claves se borran.
 type ApplyRequest struct {
 	Language        string            `json:"language"`
 	Clients         []string          `json:"clients"`
@@ -32,46 +33,83 @@ type ApplyRequest struct {
 	CodexProfiles   []string          `json:"codexProfiles"`
 	MiniMaxProfiles []string          `json:"minimaxProfiles"`
 	Providers       []ProviderRequest `json:"providers"`
+	Remove          []string          `json:"remove"`
 }
 
 func (s *ManagerService) State() State { return currentState(s.env) }
 
-// Apply instala o modifica según lo elegido en la ventana.
-func (s *ManagerService) Apply(req ApplyRequest) error {
-	return s.run(parseLanguage(req.Language), func(ui UI) error {
+// Install es la instalación completa del asistente (también la que retoma una que se cortó).
+func (s *ManagerService) Install(req ApplyRequest) (Result, error) {
+	var result Result
+	err := s.run(parseLanguage(req.Language), func(ui UI) error {
 		plan, err := newPlan(req, s.env, ui.Lang())
 		if err != nil {
 			return err
 		}
-		return install(plan, s.env, ui)
+		result.Next, err = install(plan, s.env, ui)
+		return err
 	})
+	return result, err
 }
 
-// Update usa el binario de este archivo. La apertura se puede reintentar por separado.
-func (s *ManagerService) Update() ([]string, error) {
-	var reset []string
-	err := s.run(initialLanguage(s.env), func(ui UI) error {
-		state := s.State()
-		if !state.Foreign {
-			return errors.New(ui.Lang().text("abrí el nuevo archivo del Manager", "open the new Manager file"))
+// Apply aplica lo elegido en Agentes y Servicios API sobre una instalación completa.
+func (s *ManagerService) Apply(req ApplyRequest) (Result, error) {
+	var result Result
+	err := s.run(parseLanguage(req.Language), func(ui UI) error {
+		if !installationComplete(s.env) {
+			return errors.New(ui.Lang().text("la instalación no está completa: terminala desde el asistente", "the installation is not complete: finish it from the setup"))
 		}
-		req := appliedRequest(state)
-		// En el reemplazo las claves siguen en el almacén y apis.toml se valida en su lugar.
-		req.Providers = nil
 		plan, err := newPlan(req, s.env, ui.Lang())
 		if err != nil {
 			return err
 		}
-		if err := installPrograms(plan, s.env, ui); err != nil {
+		result.Next, err = applySelection(plan, s.env, ui)
+		return err
+	})
+	return result, err
+}
+
+// Reapply repara la instalación con lo que ya está aplicado: binarios, base, integraciones y
+// modelos.
+func (s *ManagerService) Reapply() (Result, error) {
+	return s.Install(appliedRequest(s.State()))
+}
+
+// Update reemplaza los binarios con los de este archivo y reaplica lo instalado. La apertura se
+// puede reintentar por separado.
+func (s *ManagerService) Update() (Result, error) {
+	var result Result
+	err := s.run(initialLanguage(s.env), func(ui UI) error {
+		if !s.State().Foreign {
+			return errors.New(ui.Lang().text("abrí el nuevo archivo del Manager", "open the new Manager file"))
+		}
+		if err := refuseDowngrade(s.env, ui.Lang()); err != nil {
 			return err
 		}
-		reset, err = resetIncompatible(s.env, ui)
+		if err := ensureLayout(s.env.home); err != nil {
+			return err
+		}
+		if err := installPrograms(s.env, ui); err != nil {
+			return err
+		}
+		var err error
+		if result.Reset, err = resetIncompatible(s.env, ui); err != nil {
+			return err
+		}
+		// lo aplicado (agentes y perfiles) sale del registro; claves y apis.toml quedan como están
+		plan, err := newPlan(appliedRequest(s.State()), s.env, ui.Lang())
 		if err != nil {
 			return err
 		}
-		return configureInstall(plan, s.env, ui, false)
+		if err := installBase(plan.Lang, s.env, ui); err != nil {
+			return err
+		}
+		if result.Next, err = installIntegrations(plan, s.env, ui); err != nil {
+			return err
+		}
+		return finishInstall(s.env, ui)
 	})
-	return reset, err
+	return result, err
 }
 
 // OpenInstalled devuelve si lanzó otro proceso. Desde la propia copia basta abrir Resumen.
@@ -86,10 +124,8 @@ func (s *ManagerService) OpenInstalled() (bool, error) {
 	return true, nil
 }
 
-func (s *ManagerService) Reapply() error {
-	return s.Apply(appliedRequest(s.State()))
-}
-
+// appliedRequest es lo instalado, como si la ventana lo pidiera de nuevo: sin claves nuevas y sin
+// nada que quitar.
 func appliedRequest(state State) ApplyRequest {
 	req := ApplyRequest{Language: state.Language}
 	for _, c := range state.Clients {
@@ -110,6 +146,9 @@ func appliedRequest(state State) ApplyRequest {
 
 // Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta
 // se borra cuando el manager se cierra.
+// UninstallPreview es lo que Uninstall va a quitar, para mostrarlo antes de confirmar.
+func (s *ManagerService) UninstallPreview() (UninstallPreview, error) { return previewUninstall(s.env) }
+
 func (s *ManagerService) Uninstall() error {
 	return s.run(initialLanguage(s.env), func(ui UI) error { return uninstall(s.env, ui) })
 }
@@ -130,7 +169,7 @@ func (s *ManagerService) VerifyModels() error {
 
 // SetLanguage guarda el idioma en unicorn.toml (si ya hay instalación; si no, va con Apply).
 func (s *ManagerService) SetLanguage(lang string) error {
-	if !installedBefore(s.env) {
+	if !installationComplete(s.env) {
 		return nil
 	}
 	_, err := writeUnicornConfig(s.env.home, parseLanguage(lang))

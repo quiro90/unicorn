@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"unicode/utf16"
 )
 
 // La memoria de sesiones corre sola con una tarea del sistema a nivel usuario: tarea
@@ -51,10 +51,15 @@ func defaultSystem(name string, args ...string) error {
 func (s scheduler) install(minutes int) error {
 	switch s.goos {
 	case "windows":
-		manager := filepath.Join(binDir(s.home), managerName())
-		run := `"` + manager + `" ` + sessionsFlag
-		return s.system("schtasks", "/Create", "/F", "/TN", taskName, "/SC", "MINUTE",
-			"/MO", strconv.Itoa(minutes), "/TR", run)
+		// con XML y no con /SC MINUTE: los valores por defecto de schtasks no la lanzan con
+		// batería y la cortan al desenchufar. Si conviene correr lo decide la corrida (batería,
+		// RAM libre), igual que en Linux y macOS.
+		file := filepath.Join(s.home, "tmp", "unicorn-sessions-task.xml")
+		if err := writeFile(file, utf16WithBOM(windowsTask(filepath.Join(binDir(s.home), managerName()), minutes))); err != nil {
+			return err
+		}
+		defer os.Remove(file)
+		return s.system("schtasks", "/Create", "/F", "/TN", taskName, "/XML", file)
 	case "darwin":
 		plist := s.launchAgentPath()
 		if err := writeFile(plist, []byte(launchAgent(unicornBin(s.home), minutes))); err != nil {
@@ -122,6 +127,55 @@ func (s scheduler) launchTarget() string { return fmt.Sprintf("gui/%d/%s", s.uid
 
 func (s scheduler) systemdDir() string {
 	return filepath.Join(s.userHome, ".config", "systemd", "user")
+}
+
+// windowsTask es la tarea de Windows: cada minutes minutos mientras la sesión del usuario está
+// abierta (también después de reiniciar), con batería o sin ella, una sola instancia y prioridad
+// baja. El inicio en el pasado hace que repita desde ya; StartWhenAvailable recupera la que se
+// perdió con el equipo apagado, como RunAtLoad en macOS y OnStartupSec en Linux. El límite de
+// 3 h es una red de seguridad, no un tope: la corrida se corta sola (tanda de `max_minutes` y,
+// con la PC inactiva, hasta `pace::AWAY_BUDGET` = 2 h, más el bloque en curso); si el
+// Programador la cortara antes, perdería el bloque a medias.
+func windowsTask(manager string, minutes int) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Unicorn session memory</Description></RegistrationInfo>
+  <Triggers>
+    <TimeTrigger>
+      <StartBoundary>2000-01-01T00:00:00</StartBoundary>
+      <Repetition><Interval>PT%dM</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <ExecutionTimeLimit>PT3H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>%s</Command><Arguments>%s</Arguments></Exec>
+  </Actions>
+</Task>
+`, minutes, xmlEscape(manager), sessionsFlag)
+}
+
+// utf16WithBOM codifica text como lo lee schtasks /XML.
+func utf16WithBOM(text string) []byte {
+	out := []byte{0xFF, 0xFE}
+	for _, unit := range utf16.Encode([]rune(text)) {
+		out = append(out, byte(unit), byte(unit>>8))
+	}
+	return out
 }
 
 // launchAgent corre al iniciar sesión (RunAtLoad) y cada minutes minutos, con prioridad baja.

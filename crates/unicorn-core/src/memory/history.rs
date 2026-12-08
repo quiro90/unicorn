@@ -520,20 +520,7 @@ fn paths_in(text: &str, cwd: &Path) -> Vec<PathBuf> {
 
 /// `token` como archivo que existe (absoluto o relativo a `cwd`), sin `:línea` ni `#nombre`.
 fn existing(cwd: &Path, token: &str) -> Option<PathBuf> {
-    let clean = token.trim_start_matches("./");
-    let clean = clean.split('#').next().unwrap_or(clean);
-    // `archivo:12` o `archivo:3-9`, sin confundir la unidad de Windows (`C:\…`)
-    let clean = match clean.rfind(':') {
-        Some(i)
-            if i > 1
-                && clean[i + 1..]
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || c == '-') =>
-        {
-            &clean[..i]
-        }
-        _ => clean,
-    };
+    let (clean, _) = crate::run::split_target(token.trim_start_matches("./"));
     if clean.is_empty() {
         return None;
     }

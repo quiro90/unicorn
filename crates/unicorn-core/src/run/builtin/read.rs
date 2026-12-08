@@ -10,6 +10,41 @@ use super::super::tool::Tool;
 use super::{basic_to_extended, engine, ignored, parse_num, split_ps_list};
 use crate::content::{FileText, read_text};
 
+/// Lo que nombra un atajo de lectura además del archivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// `ARCHIVO:A-B` o `ARCHIVO:A`, con `from <= to`.
+    Lines { from: usize, to: usize },
+    /// `ARCHIVO#nombre`: la definición de un símbolo.
+    Symbol(&'a str),
+}
+
+/// Separa `ARCHIVO:A-B`, `ARCHIVO:A` y `ARCHIVO#nombre`; cualquier otra cosa es solo la ruta.
+/// Una sola regla para todos los que leen rutas de comandos: lo que sigue a `:` tiene que ser
+/// un número o un rango, así `C:\x\a.rs` sigue siendo una ruta.
+pub fn split_target(token: &str) -> (&str, Option<Target<'_>>) {
+    if let Some((path, name)) = token.rsplit_once('#')
+        && !path.is_empty()
+        && !name.is_empty()
+    {
+        return (path, Some(Target::Symbol(name)));
+    }
+    let Some((path, range)) = token.rsplit_once(':') else {
+        return (token, None);
+    };
+    let (a, b) = range.split_once('-').unwrap_or((range, range));
+    match (a.parse::<usize>(), b.parse::<usize>()) {
+        (Ok(a), Ok(b)) if path.len() > 1 => (
+            path,
+            Some(Target::Lines {
+                from: a.min(b),
+                to: a.max(b),
+            }),
+        ),
+        _ => (token, None),
+    }
+}
+
 /// Qué parte de un archivo pidió la IA.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slice {
@@ -246,7 +281,7 @@ pub fn read(tool: Tool, parsed: &[Arg], cwd: &Path) -> Result<Output> {
     let slices = read_slices(tool, parsed, &mut notes);
     if slices.is_empty() {
         bail!(
-            "{}: falta el archivo (Unicorn no lee de una tubería)",
+            "{}: missing file (Unicorn does not read from a pipe)",
             tool.name()
         );
     }
@@ -278,6 +313,22 @@ pub fn read(tool: Tool, parsed: &[Arg], cwd: &Path) -> Result<Output> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_splits_lines_and_symbols_but_not_drive_letters() {
+        let lines = |from, to| Some(Target::Lines { from, to });
+        assert_eq!(split_target("a.rs"), ("a.rs", None));
+        assert_eq!(split_target("a.rs:12"), ("a.rs", lines(12, 12)));
+        assert_eq!(split_target("a.rs:9-3"), ("a.rs", lines(3, 9)));
+        assert_eq!(
+            split_target("a.rs#Foo"),
+            ("a.rs", Some(Target::Symbol("Foo")))
+        );
+        assert_eq!(split_target(r"C:\x\a.rs"), (r"C:\x\a.rs", None));
+        assert_eq!(split_target(r"C:\x\a.rs:4"), (r"C:\x\a.rs", lines(4, 4)));
+        assert_eq!(split_target("a.rs:x"), ("a.rs:x", None));
+        assert_eq!(split_target("#"), ("#", None));
+    }
 
     #[test]
     fn slices_cut_like_the_tools() {

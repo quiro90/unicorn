@@ -124,18 +124,10 @@ fn summarize(doc: &Document, q: &str, tokens: usize) -> Picked {
             .map(fold)
             .collect();
         if let Some(fields) = json_fields(&doc.content, &raw) {
-            let mut lines = vec![];
-            let mut used = 0;
-            for l in fields.lines() {
-                used += estimate_tokens(l) + 1;
-                if used > tokens {
-                    break;
-                }
-                lines.push(l.to_owned());
-            }
+            let excerpt = json_excerpt(&fields, tokens);
             return Picked {
-                text: vec![lines.join("\n")],
-                answered: true,
+                answered: excerpt.is_some(),
+                text: vec![excerpt.unwrap_or_default()],
                 ..Default::default()
             };
         }
@@ -153,6 +145,28 @@ fn summarize(doc: &Document, q: &str, tokens: usize) -> Picked {
     pick_with(&page, &terms, tokens, |texts| {
         crate::neural::embed(crate::neural::Model::Text, q, texts)
     })
+}
+
+/// Los campos pedidos de un JSON dentro de `tokens`: líneas enteras mientras entran y, si ni la
+/// primera entra, su comienzo marcado como cortado. `None` si no queda nada que entregar: la
+/// respuesta no puede contar como respondida con texto vacío.
+fn json_excerpt(fields: &str, tokens: usize) -> Option<String> {
+    let mut lines = vec![];
+    let mut used = 0;
+    for l in fields.lines() {
+        used += estimate_tokens(l) + 1;
+        if used > tokens {
+            break;
+        }
+        lines.push(l);
+    }
+    if !lines.is_empty() {
+        return Some(lines.join("\n"));
+    }
+    let first = fields.lines().next()?;
+    // un lugar para la marca de corte
+    let room = chars_for(tokens.saturating_sub(1));
+    (room > 0).then(|| crate::tokens::clip(first, room))
 }
 
 /// El ancla de una URL (`…#install` → `install`).
@@ -838,6 +852,34 @@ fn mime_of(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::sources::extract::convert;
+
+    fn json_doc(content: String) -> Document {
+        Document {
+            url: "https://api.test/x.json".into(),
+            content,
+            json: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_json_value_larger_than_the_budget_comes_cut_not_empty() {
+        let value = "palabra ".repeat(300);
+        // el lector ya entrega el JSON como `clave: valor` por línea
+        let doc = json_doc(format!("clave: {value}\notra: x"));
+        let picked = summarize(&doc, "clave", 100);
+        let text = picked.text.join("");
+        assert!(picked.answered);
+        assert!(text.ends_with('…') && text.contains("palabra"), "{text}");
+        assert!(estimate_tokens(&text) <= 100);
+    }
+
+    #[test]
+    fn with_no_room_a_json_answer_is_not_answered() {
+        let doc = json_doc("clave: valor".into());
+        let picked = summarize(&doc, "clave", 0);
+        assert!(!picked.answered);
+    }
 
     /// Página guardada (sin red): texto que responde, ruido, imágenes, tabla y enlaces.
     const SAVED: &str = r#"<html><head><title>Speculative decoding</title></head><body>

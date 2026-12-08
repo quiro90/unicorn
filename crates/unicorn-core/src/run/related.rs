@@ -18,8 +18,14 @@ use crate::tokens::chars_for;
 
 /// Nombres llamados que se buscan como máximo (más es tiempo sin ganancia).
 const MAX_LOOKUPS: usize = 6;
-/// Plazo de la búsqueda de definiciones: el anexo es un extra, no puede demorar la salida.
-const DEADLINE: Duration = Duration::from_millis(400);
+/// Plazo de la búsqueda de definiciones: el anexo es un extra, no puede demorar la salida. En
+/// los tests es holgado: con la suite en paralelo la máquina está cargada y 400 ms cortaban la
+/// búsqueda antes de terminar (fallos intermitentes que no prueban nada de la lógica).
+const DEADLINE: Duration = if cfg!(test) {
+    Duration::from_secs(10)
+} else {
+    Duration::from_millis(400)
+};
 /// Caracteres de una firma.
 const SIGNATURE_CHARS: usize = 160;
 

@@ -24,14 +24,21 @@ export function AdvancedSettings(): $CancellablePromise<$models.Setting[] | null
 }
 
 /**
- * Apply instala o modifica según lo elegido en la ventana.
+ * Apply aplica lo elegido en Agentes y Servicios API sobre una instalación completa.
  */
-export function Apply(req: $models.ApplyRequest): $CancellablePromise<void> {
+export function Apply(req: $models.ApplyRequest): $CancellablePromise<$models.Result> {
     return $Call.ByID(1783444682, req);
 }
 
 export function Diagnostics(): $CancellablePromise<$models.Diagnostics> {
     return $Call.ByID(3459616202);
+}
+
+/**
+ * Install es la instalación completa del asistente (también la que retoma una que se cortó).
+ */
+export function Install(req: $models.ApplyRequest): $CancellablePromise<$models.Result> {
+    return $Call.ByID(3315768753, req);
 }
 
 /**
@@ -126,7 +133,11 @@ export function OpenInstalled(): $CancellablePromise<boolean> {
     return $Call.ByID(452222016);
 }
 
-export function Reapply(): $CancellablePromise<void> {
+/**
+ * Reapply repara la instalación con lo que ya está aplicado: binarios, base, integraciones y
+ * modelos.
+ */
+export function Reapply(): $CancellablePromise<$models.Result> {
     return $Call.ByID(3251962401);
 }
 
@@ -249,6 +260,14 @@ export function SessionsSetServer(path: string): $CancellablePromise<void> {
 }
 
 /**
+ * SessionsSetWhileAway activa o apaga que la corrida siga con más tandas mientras la PC está
+ * inactiva y enchufada (`sessions::pace` en el núcleo).
+ */
+export function SessionsSetWhileAway(on: boolean): $CancellablePromise<void> {
+    return $Call.ByID(2730420908, on);
+}
+
+/**
  * SessionsStatus pide el estado al binario. Si estaba activada y falta `llama-server` o el
  * modelo, la desactiva (los datos quedan) y quita la tarea.
  */
@@ -289,18 +308,24 @@ export function Stats(): $CancellablePromise<$models.Stats> {
     return $Call.ByID(2538457265);
 }
 
-/**
- * Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta
- * se borra cuando el manager se cierra.
- */
 export function Uninstall(): $CancellablePromise<void> {
     return $Call.ByID(2685153108);
 }
 
 /**
- * Update usa el binario de este archivo. La apertura se puede reintentar por separado.
+ * Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta
+ * se borra cuando el manager se cierra.
+ * UninstallPreview es lo que Uninstall va a quitar, para mostrarlo antes de confirmar.
  */
-export function Update(): $CancellablePromise<string[] | null> {
+export function UninstallPreview(): $CancellablePromise<$models.UninstallPreview> {
+    return $Call.ByID(2490917168);
+}
+
+/**
+ * Update reemplaza los binarios con los de este archivo y reaplica lo instalado. La apertura se
+ * puede reintentar por separado.
+ */
+export function Update(): $CancellablePromise<$models.Result> {
     return $Call.ByID(2288183259);
 }
 

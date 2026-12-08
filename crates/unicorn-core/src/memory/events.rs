@@ -4,14 +4,13 @@
 //! varios procesos pueden hacer a la vez) y nunca abren la base. La integración la hacen después
 //! el daemon o la exploración, en una transacción corta.
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use super::store;
+use super::{batch, store};
 
 /// Tope del registro: si nadie integra (daemon apagado, sin exploraciones), se deja de anotar
 /// antes que crecer sin límite.
@@ -49,69 +48,27 @@ pub fn append(path: &Path, event: &Event) {
     if event.files.is_empty() || std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES) {
         return;
     }
-    let Ok(mut line) = serde_json::to_string(event) else {
-        return;
-    };
-    line.push('\n');
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        // una sola escritura: las líneas de dos procesos no se mezclan
-        let _ = file.write_all(line.as_bytes());
+    if let Ok(line) = serde_json::to_string(event) {
+        batch::append(path, &format!("{line}\n"));
     }
 }
 
-/// Integra el registro en la base y lo vacía. Primero lo renombra, para que lo que se agregue
-/// mientras tanto vaya a un registro nuevo; los renombrados que quedaron de una integración
-/// cortada se integran también. Devuelve cuántos eventos integró.
+/// Integra los lotes pendientes del registro en la base (ver [`batch`]). Devuelve cuántos
+/// eventos integró.
 pub fn integrate(store: &mut store::Store, path: &Path) -> Result<usize> {
-    let pending = take(path);
-    let mut events = Vec::new();
-    for file in &pending {
-        if let Ok(text) = std::fs::read_to_string(file) {
-            events.extend(text.lines().filter_map(|l| serde_json::from_str(l).ok()));
-        }
-    }
-    let count = events.len();
-    store.write(|c| apply(c, events))?;
-    // recién después de guardar: si algo falla, quedan para la próxima integración
-    for file in &pending {
-        let _ = std::fs::remove_file(file);
-    }
+    let pending = batch::take(path);
+    let count = store.write(|c| {
+        let events: Vec<Event> = batch::claim(c, &pending)?
+            .into_iter()
+            .flat_map(str::lines)
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let count = events.len();
+        apply(c, events)?;
+        Ok(count)
+    })?;
+    batch::finish(&pending);
     Ok(count)
-}
-
-/// El registro renombrado más los pendientes de antes (`events.*.jsonl`).
-fn take(path: &Path) -> Vec<PathBuf> {
-    let Some(dir) = path.parent() else {
-        return vec![];
-    };
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("events");
-    let taken = dir.join(format!("{stem}.{}.jsonl", std::process::id()));
-    let _ = std::fs::rename(path, &taken);
-    let prefix = format!("{stem}.");
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return vec![];
-    };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(std::result::Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".jsonl"))
-        })
-        .collect();
-    files.sort();
-    files
 }
 
 /// Aplica eventos ya leídos: por proyecto y por período de trabajo.
@@ -190,6 +147,8 @@ fn apply_window(c: &Connection, root: &str, window: &[Event]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
     use crate::test_util::TempPath;
 
@@ -273,6 +232,28 @@ mod tests {
         assert_eq!(integrate(&mut s, &log).unwrap(), 0);
         let n = store::neighbors(s.conn(), &r, "a", 5).unwrap();
         assert_eq!(n[0].used, 1.0);
+    }
+
+    #[test]
+    fn a_batch_saved_before_a_cut_is_not_counted_twice() {
+        let tmp = TempPath::new("mem-ev-cut");
+        let (mut s, r) = setup(&tmp, &["a", "b"]);
+        let log = tmp.join("events.jsonl");
+        append(&log, &event(10, &r, Kind::Open, &["a"]));
+        append(&log, &event(20, &r, Kind::Open, &["b"]));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(integrate(&mut s, &log).unwrap(), 2);
+        // corte entre el commit y el borrado: el lote vuelve a estar en disco
+        std::fs::write(tmp.join("events.1-1.jsonl"), &text).unwrap();
+        s.write(|c| {
+            c.execute("INSERT INTO batches(name) VALUES ('events.1-1.jsonl')", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(integrate(&mut s, &log).unwrap(), 0);
+        let n = store::neighbors(s.conn(), &r, "a", 5).unwrap();
+        assert_eq!(n[0].used, 1.0);
+        assert!(!tmp.join("events.1-1.jsonl").exists());
     }
 
     #[test]

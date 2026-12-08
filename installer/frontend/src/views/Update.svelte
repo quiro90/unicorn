@@ -7,6 +7,8 @@
   import Icon from '../components/Icon.svelte'
   import Logo from '../components/Logo.svelte'
   import OperationLog from '../components/OperationLog.svelte'
+  import NextSteps from '../components/NextSteps.svelte'
+  import { keepNext } from '../lib/actions'
 
   const s = $derived(app.state)
   const op = $derived(app.op)
@@ -20,10 +22,15 @@
   async function update() {
     if (installed || blocked || op?.running) return
     const title = order > 0 ? app.t('Actualizando Unicorn', 'Updating Unicorn') : app.t('Reinstalando Unicorn', 'Reinstalling Unicorn')
-    const ok = await app.run(title, async () => { resetFiles = await ManagerService.Update() ?? [] }, 'home')
+    const ok = await app.run(title, async () => {
+      const result = await ManagerService.Update()
+      resetFiles = result?.reset ?? []
+      keepNext(result)
+    }, 'home')
     if (ok) {
       installed = true
-      if (!resetFiles.length) await app.openInstalled()
+      // se queda en esta pantalla si hay algo que leer: archivos restablecidos o pasos pendientes
+      if (!resetFiles.length && !app.op?.next.length) await app.openInstalled()
     } else {
       // La versión instalada pudo cambiar después de abrir la ventana.
       await app.load(true).catch(() => {})
@@ -45,6 +52,7 @@
   {#if installed}
     {#if resetFiles.length}<p>{app.t('Se restableció la configuración predeterminada de', 'Restored default settings for')} {resetFiles.join(', ')}.</p>{/if}
     {#if op && resetFiles.length}<OperationLog />{/if}
+    {#if op}<NextSteps steps={op.next} />{/if}
     {#if app.openError}<div class="notice error" role="alert">{app.openError}</div>{/if}
     <button type="button" class="btn primary" disabled={app.opening} onclick={() => app.openInstalled()}>
       {app.openError ? app.t('Volver a abrir el administrador', 'Retry opening the manager') : app.t('Abrir administrador', 'Open manager')}

@@ -136,7 +136,7 @@ type ProviderRequest struct {
 // resolveProviders convierte lo marcado en la ventana en las elecciones del plan, en el orden
 // de providers. stored lee la clave guardada bajo un id ("" si no hay). Un proveedor sin clave
 // nueva, sin guardada y sin otra de su cuenta es un error: sin clave no funciona.
-func resolveProviders(requested []ProviderRequest, stored func(id string) string, lang language) ([]choice, error) {
+func resolveProviders(requested []ProviderRequest, stored func(id string) (string, error), lang language) ([]choice, error) {
 	keys := map[string]string{}
 	picked := map[string]ProviderRequest{}
 	for _, r := range requested {
@@ -147,13 +147,13 @@ func resolveProviders(requested []ProviderRequest, stored func(id string) string
 		picked[r.Name] = r
 	}
 	// Solo se copia la credencial de la cuenta que la persona eligió expresamente.
-	accountKey := func(p provider, source string) string {
+	accountKey := func(p provider, source string) (string, error) {
 		q, ok := providerNamed(source)
 		if !ok || q.name == p.name || q.account == "" || q.account != p.account {
-			return ""
+			return "", nil
 		}
 		if key := keys[q.name]; key != "" {
-			return key
+			return key, nil
 		}
 		return stored(q.keyID)
 	}
@@ -164,19 +164,32 @@ func resolveProviders(requested []ProviderRequest, stored func(id string) string
 			continue
 		}
 		c := choice{provider: p, model: strings.TrimSpace(picked[p.name].Model), url: strings.TrimSpace(picked[p.name].URL)}
+		saved, err := stored(p.keyID)
+		if err != nil {
+			return nil, storeError(err, lang)
+		}
 		switch {
 		case key != "":
 			c.key = sensitive(key)
-		case stored(p.keyID) != "":
+		case saved != "":
 		case picked[p.name].ReuseFrom != "":
-			c.key = sensitive(accountKey(p, picked[p.name].ReuseFrom))
-			if c.key == "" {
+			reused, err := accountKey(p, picked[p.name].ReuseFrom)
+			if err != nil {
+				return nil, storeError(err, lang)
+			}
+			if reused == "" {
 				return nil, fmt.Errorf(lang.text("la clave elegida para %s no está disponible", "the key selected for %s is unavailable"), p.label)
 			}
+			c.key = sensitive(reused)
 		default:
 			return nil, fmt.Errorf(lang.text("%s necesita su clave", "%s needs its key"), p.label)
 		}
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// storeError explica que el almacén seguro no respondió (el detalle del sistema va al final).
+func storeError(err error, lang language) error {
+	return fmt.Errorf(lang.text("no se pudo leer el almacén seguro: %w", "could not read the secure store: %w"), err)
 }

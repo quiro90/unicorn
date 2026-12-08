@@ -7,6 +7,10 @@ license.workspace = true
 [features]
 # Solo para pruebas: `Client::new` deja pasar 127.0.0.1. Nunca se activa en una compilación normal.
 test-loopback = []
+# Solo para medir en desarrollo la memoria de sesiones (`sessions::pace`): ausencia a 1 min y
+# registro `memory/sessions-pace.jsonl`. Nunca se activa en una compilación normal; ver
+# `.litespec/docs/benchmarks.md`.
+dev-pace = []
 
 [dependencies]
 anyhow.workspace = true
@@ -125,9 +129,11 @@ sevenz-rust2 = { version = "0.27", default-features = false, features = ["compre
 [target.'cfg(windows)'.dependencies]
 # Que el daemon no herede la salida de quien lo lanza (`engine::spawn_daemon`); en la memoria de
 # sesiones, la RAM máxima de `llama-server`, la RAM libre y la batería antes de levantarlo; el
-# árbol de procesos para reconocer al agente (`agent`).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+# árbol de procesos para reconocer al agente (`agent`); el job object que ata `llama-server` a su
+# corrida; la última entrada del usuario (`system::idle_seconds`).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# El padre y la hora de inicio de un proceso (`agent`).
+[target.'cfg(unix)'.dependencies]
+# macOS: el padre y la hora de inicio de un proceso (`agent`). Linux: que `llama-server` muera con
+# su corrida (`PR_SET_PDEATHSIG`) y el uid de la sesión gráfica (`system::idle_seconds`).
 libc = "0.2"

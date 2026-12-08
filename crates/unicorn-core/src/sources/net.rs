@@ -66,17 +66,13 @@ pub enum NetError {
 impl fmt::Display for NetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Blocked { url, reason } => write!(f, "no se descarga {url}: {reason}"),
-            Self::Timeout => f.write_str("tiempo de espera agotado"),
+            Self::Blocked { url, reason } => write!(f, "not downloaded {url}: {reason}"),
+            Self::Timeout => f.write_str("timed out"),
             Self::RateLimited { wait } => {
-                write!(
-                    f,
-                    "límite de peticiones excedido (reintentar en {}s)",
-                    wait.as_secs()
-                )
+                write!(f, "rate limited (retry in {}s)", wait.as_secs())
             }
-            Self::Status(code) => write!(f, "respuesta HTTP {code}"),
-            Self::NotText(mime) => write!(f, "contenido no textual ({mime})"),
+            Self::Status(code) => write!(f, "HTTP {code}"),
+            Self::NotText(mime) => write!(f, "not text ({mime})"),
             Self::Other(msg) => f.write_str(msg),
         }
     }
@@ -428,14 +424,12 @@ impl SourceClient {
         match self.send(&url, None, ROBOTS_MAX_BYTES, false) {
             Ok(raw) if raw.status < 300 => Ok(raw.page.text()),
             Ok(raw) if raw.status < 500 => Ok(String::new()),
-            Ok(raw) => Err(NetError::Other(format!(
-                "no se pudo comprobar {url}: HTTP {}",
-                raw.status
-            ))
-            .into()),
+            Ok(raw) => {
+                Err(NetError::Other(format!("cannot check {url}: HTTP {}", raw.status)).into())
+            }
             // un destino bloqueado se informa tal cual, no como un robots.txt ilegible
             Err(blocked @ NetError::Blocked { .. }) => Err(blocked.into()),
-            Err(e) => Err(NetError::Other(format!("no se pudo comprobar {url}: {e}")).into()),
+            Err(e) => Err(NetError::Other(format!("cannot check {url}: {e}")).into()),
         }
     }
 
@@ -486,7 +480,7 @@ impl SourceClient {
                 .headers()
                 .get("location")
                 .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| NetError::Other(format!("redirect sin destino desde {uri}")))?;
+                .ok_or_else(|| NetError::Other(format!("redirect without a target from {uri}")))?;
             uri = guard::join(&uri, location)?;
             // el destino puede ser de otro origen: se respeta su `robots.txt` (el de la
             // URL inicial ya se comprobó) salvo al bajar el propio `robots.txt`
@@ -499,7 +493,7 @@ impl SourceClient {
             }
         }
         Err(NetError::Other(format!(
-            "demasiados redirects (más de {MAX_REDIRECTS})"
+            "too many redirects (more than {MAX_REDIRECTS})"
         )))
     }
 
@@ -650,7 +644,7 @@ impl Page {
 fn parse_url(url: &str) -> Result<Uri, NetError> {
     let uri: Uri = url
         .parse()
-        .map_err(|e| NetError::Other(format!("URL inválida `{url}`: {e}")))?;
+        .map_err(|e| NetError::Other(format!("invalid URL `{url}`: {e}")))?;
     guard::check_url(&uri)?;
     Ok(uri)
 }

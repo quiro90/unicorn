@@ -254,6 +254,8 @@ fn rejects_http_errors_and_foreign_schemes() {
 
     let err = src.get(&server.url("/roto")).unwrap_err();
     assert_eq!(*net_error(&err), NetError::Status(500));
+    // lo que lee el agente, en inglés
+    assert_eq!(net_error(&err).to_string(), "HTTP 500");
     assert!(src.get("ftp://127.0.0.1/x").is_err());
 }
 
@@ -307,7 +309,7 @@ fn reading_a_page_returns_its_text_as_markdown() {
 /// El error es un bloqueo por dirección interna.
 fn assert_internal(err: &anyhow::Error) {
     assert!(
-        matches!(net_error(err), NetError::Blocked { reason, .. } if reason.contains("interna")),
+        matches!(net_error(err), NetError::Blocked { reason, .. } if reason.contains("internal")),
         "{err}"
     );
 }
@@ -370,7 +372,7 @@ fn rejects_credentials_in_the_url() {
 
     let url = server.url("/x").replace("http://", "http://user:pw@");
     let err = src.get(&url).unwrap_err();
-    assert!(err.to_string().contains("credenciales"), "{err}");
+    assert!(err.to_string().contains("credentials"), "{err}");
     assert!(!err.to_string().contains("pw"));
     assert_eq!(server.count("/x"), 0);
 }
@@ -385,7 +387,7 @@ fn rejects_non_textual_content() {
     let src = client().source("t", policy());
 
     let err = src.get(&server.url("/foto")).unwrap_err();
-    assert!(err.to_string().contains("contenido no textual"), "{err}");
+    assert!(err.to_string().contains("not text"), "{err}");
     let api = src.get(&server.url("/api")).unwrap();
     assert_eq!(
         api.content_type.as_deref(),

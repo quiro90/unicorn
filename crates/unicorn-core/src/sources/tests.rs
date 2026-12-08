@@ -146,7 +146,7 @@ fn an_unknown_source_lists_the_available_ones() {
     };
     let none = error(&registry);
     assert!(
-        none.contains("`nope`") && none.contains("disponibles: ninguna"),
+        none.contains("`nope`") && none.contains("available: none"),
         "{none}"
     );
     registry.register(Fake::web("wikipedia", vec![]));

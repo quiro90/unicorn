@@ -53,20 +53,20 @@ impl KeyStore for OsKeyStore {
             modifiers.insert("target", target.as_str());
         }
         let entry = keyring_core::Entry::new_with_modifiers(SERVICE, id, &modifiers)
-            .context("no se pudo preparar la credencial")?;
+            .context("cannot prepare the credential")?;
         // Se lee el blob crudo: el crate decodifica las contraseñas de Windows como UTF-16
         // y go-keyring las escribe en UTF-8.
         match entry.get_secret() {
             Ok(secret) => decode(&secret).map(Some),
             Err(Error::NoEntry | Error::NoDefaultStore | Error::NoStorageAccess(_)) => Ok(None),
-            Err(e) => Err(e).context("no se pudo leer la key del almacén seguro"),
+            Err(e) => Err(e).context("cannot read the key from the secure store"),
         }
     }
 }
 
 /// Texto de la key a partir de lo guardado (en macOS, deshaciendo el prefijo de go-keyring).
 fn decode(secret: &[u8]) -> Result<String> {
-    let text = std::str::from_utf8(secret).context("la key guardada no es texto UTF-8")?;
+    let text = std::str::from_utf8(secret).context("the stored key is not UTF-8 text")?;
     if !cfg!(target_os = "macos") {
         return Ok(text.to_owned());
     }
@@ -77,8 +77,8 @@ fn decode(secret: &[u8]) -> Result<String> {
     } else {
         return Ok(text.to_owned());
     };
-    let bytes = bytes.context("la key guardada tiene un formato de go-keyring inválido")?;
-    String::from_utf8(bytes).context("la key guardada no es texto UTF-8")
+    let bytes = bytes.context("the stored key has an invalid go-keyring format")?;
+    String::from_utf8(bytes).context("the stored key is not UTF-8 text")
 }
 
 fn hex_decode(text: &str) -> Option<Vec<u8>> {
@@ -222,7 +222,7 @@ mod tests {
         struct Broken;
         impl KeyStore for Broken {
             fn get(&self, _: &str) -> Result<Option<String>> {
-                anyhow::bail!("sin Secret Service")
+                anyhow::bail!("no Secret Service")
             }
         }
         assert_eq!(resolve(&Broken, "UNICORN_KEY_MISSING"), None);

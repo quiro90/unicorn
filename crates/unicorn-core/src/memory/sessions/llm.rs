@@ -90,11 +90,11 @@ impl Chat {
 }
 
 fn parse_reply(text: &str) -> Result<Reply> {
-    let v: Value = serde_json::from_str(text).context("respuesta que no es JSON")?;
+    let v: Value = serde_json::from_str(text).context("reply is not JSON")?;
     let content = v
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
-        .context("respuesta sin texto")?
+        .context("reply has no text")?
         .to_owned();
     let num = |p: &str| v.pointer(p).and_then(Value::as_u64).unwrap_or(0);
     let rate = |p: &str| v.pointer(p).and_then(Value::as_f64);

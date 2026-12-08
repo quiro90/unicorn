@@ -8,6 +8,12 @@
   import Icon from './Icon.svelte'
 
   const leaving = $derived(app.leaving)
+  // las secciones con cambios, para que se sepa qué se aplica o se descarta
+  const sections = $derived([
+    app.agentsDirty && app.t('Agentes', 'Agents'),
+    app.apiDirty && app.t('Servicios API', 'API services'),
+    app.guard?.dirty() && app.t('Avanzado', 'Advanced'),
+  ].filter(Boolean).join(', '))
 
   function proceed(l: Leaving) {
     if (l.close) {
@@ -45,6 +51,7 @@
     <p>{leaving.close
       ? app.t('Hay cambios sin aplicar. Si cerrás sin aplicarlos, se pierden.', 'There are unapplied changes. If you close without applying them, they are lost.')
       : app.t('Si salís sin guardar, los cambios de esta página se pierden.', 'If you leave without saving, the changes on this page are lost.')}</p>
+    {#if sections}<p><b>{app.t('Con cambios:', 'Changed:')}</b> {sections}</p>{/if}
     {#snippet actions()}
       <button type="button" class="btn" onclick={() => (app.leaving = null)}>{app.t('Cancelar', 'Cancel')}</button>
       <button type="button" class="btn danger" onclick={discard}>{app.t('Descartar', 'Discard')}</button>

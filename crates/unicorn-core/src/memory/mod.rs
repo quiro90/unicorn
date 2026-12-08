@@ -6,6 +6,8 @@
 //! Lo pesado (leer historiales y Git) lo hace la exploración (`unicorn memory explore`), un
 //! proceso aparte que se lanza desde el Manager. En caliente, Unicorn solo agrega eventos a un
 //! registro y lee la base con una espera corta: la memoria nunca frena ni rompe una respuesta.
+mod batch;
+pub mod db;
 pub mod eval;
 mod events;
 pub mod explore;
@@ -38,20 +40,11 @@ fn events_path(dir: &Path) -> PathBuf {
     dir.join(EVENTS)
 }
 
-/// Vaciar la memoria: la base y los eventos pendientes, también los que una integración en
-/// curso ya renombró (`events.<n>.jsonl`). La memoria sigue activa y vuelve a aprender.
+/// Vaciar la memoria: la base y los eventos pendientes, también los lotes que una integración
+/// ya tomó. La memoria sigue activa y vuelve a aprender.
 pub fn forget_all(dir: &Path) {
     let _ = crate::index::remove_db(&db_path(dir));
-    let (stem, ext) = EVENTS.split_at(EVENTS.find('.').unwrap_or(EVENTS.len()));
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(stem) && name.ends_with(ext) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
+    batch::forget(&events_path(dir));
 }
 
 /// `path` relativa a `root`, con `/`; `None` si está afuera.
@@ -140,7 +133,7 @@ pub fn integrate_pending(budget_mb: u64) -> anyhow::Result<()> {
         return Ok(());
     };
     let events = events_path(&dir);
-    if !events.is_file() || explore::running(&dir).is_some() {
+    if !batch::any(&events) || explore::running(&dir).is_some() {
         return Ok(());
     }
     let mut store = store::Store::open(&db_path(&dir))?;

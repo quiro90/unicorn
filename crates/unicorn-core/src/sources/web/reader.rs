@@ -51,7 +51,7 @@ impl WebReader {
         let page = self
             .client
             .get(fetch_url)
-            .with_context(|| format!("no se pudo leer {fetch_url}"))?;
+            .with_context(|| format!("cannot read {fetch_url}"))?;
         if let Some(kind) = office::Kind::of_response(page.content_type.as_deref(), fetch_url) {
             return office_document(url, kind, &page);
         }
@@ -67,7 +67,7 @@ impl WebReader {
             None => convert(text, page.is_html()),
         };
         let warnings = match page.truncated {
-            true => vec![format!("página truncada a {} bytes", page.body.len())],
+            true => vec![format!("page truncated to {} bytes", page.body.len())],
             false => vec![],
         };
         Ok(document(url, extracted, is_json, warnings))
@@ -131,13 +131,13 @@ impl WebReader {
             let page = self
                 .api
                 .get(&api)
-                .with_context(|| format!("no se pudo leer {url}"))?;
+                .with_context(|| format!("cannot read {url}"))?;
             Ok(serde_json::from_slice(&page.body)?)
         };
         let question = get(format!("{base}/{id}?site={site}&filter=withbody"))?;
         let q = question["items"]
             .get(0)
-            .with_context(|| format!("no se pudo leer {url}: la pregunta no existe"))?;
+            .with_context(|| format!("cannot read {url}: the question does not exist"))?;
         let answers = get(format!(
             "{base}/{id}/answers?site={site}&sort=votes&order=desc&pagesize={SE_ANSWERS}&filter=withbody"
         ))?;

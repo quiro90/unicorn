@@ -110,13 +110,13 @@ fn stored_identity(conn: &Connection) -> Option<(u32, String)> {
 /// base legible o si su esquema es de otra versión.
 pub fn open_read_only(db: &Path) -> Result<(Connection, String)> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("no se pudo abrir {}", db.display()))?;
+        .with_context(|| format!("cannot open {}", db.display()))?;
     // lecturas por memoria mapeada: sin una llamada al sistema por página
     conn.pragma_update(None, "mmap_size", MMAP_BYTES)?;
-    let (version, root) = stored_identity(&conn).context("el índice no tiene metadatos válidos")?;
+    let (version, root) = stored_identity(&conn).context("the index has no valid metadata")?;
     if version != SCHEMA_VERSION {
         bail!(
-            "el índice usa el esquema {version} y esta versión espera el {SCHEMA_VERSION}; ejecuta `unicorn admin index`"
+            "the index uses schema {version} and this version expects {SCHEMA_VERSION}; run `unicorn admin index`"
         );
     }
     Ok((conn, root))
@@ -126,7 +126,7 @@ pub fn open_read_only(db: &Path) -> Result<(Connection, String)> {
 /// esquema o la raíz del proyecto no coinciden.
 pub fn open_for_update(db: &Path, root: &str) -> Result<Opened> {
     if let Some(dir) = db.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("no se pudo crear {}", dir.display()))?;
+        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
     let mut rebuilt = false;
     if db.exists() {
@@ -140,8 +140,7 @@ pub fn open_for_update(db: &Path, root: &str) -> Result<Opened> {
         }
     }
     let fresh = !db.exists();
-    let conn =
-        Connection::open(db).with_context(|| format!("no se pudo abrir {}", db.display()))?;
+    let conn = Connection::open(db).with_context(|| format!("cannot open {}", db.display()))?;
     busy(&conn)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     if fresh {
@@ -159,8 +158,7 @@ pub(crate) fn remove_db(db: &Path) -> Result<()> {
         name.push(suffix);
         let path = Path::new(&name);
         if path.exists() {
-            fs::remove_file(path)
-                .with_context(|| format!("no se pudo borrar {}", path.display()))?;
+            fs::remove_file(path).with_context(|| format!("cannot delete {}", path.display()))?;
         }
     }
     Ok(())

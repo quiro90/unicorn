@@ -13,13 +13,27 @@ const keyringService = "unicorn"
 
 func storeKey(id, value string) error { return keyring.Set(keyringService, id, value) }
 
-// readKey es la clave guardada bajo id ("" si no hay).
-func readKey(id string) string {
+// readKey es la clave guardada bajo id: "" si no hay. Un almacén que no responde es un error,
+// nunca "no hay clave": de eso depende no borrar una credencial que la persona no quitó.
+func readKey(id string) (string, error) {
 	value, err := keyring.Get(keyringService, id)
-	if err != nil {
-		return ""
+	if errors.Is(err, keyring.ErrNotFound) {
+		return "", nil
 	}
-	return value
+	return value, err
+}
+
+// storedProviders dice qué proveedores tienen su clave en el almacén.
+func storedProviders() (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, p := range providers {
+		value, err := readKey(p.keyID)
+		if err != nil {
+			return nil, err
+		}
+		out[p.name] = value != ""
+	}
+	return out, nil
 }
 
 // deleteKey borra la clave del almacén; que ya no esté no es un error.
@@ -30,16 +44,12 @@ func deleteKey(id string, lang language) error {
 	return nil
 }
 
-func keyStored(id string) bool { return readKey(id) != "" }
-
-// installKeys guarda en el almacén seguro la clave de cada proveedor elegido (bajo su id; el
-// registro anota solo el id) y borra las de los que ya no están elegidos. Si el almacén no está
-// disponible, falla la operación para que la ventana conserve el borrador.
-func installKeys(plan Plan, env environment, ui UI) error {
+// installKeys guarda en el almacén la clave nueva de cada proveedor elegido y borra solo las
+// de los proveedores que la persona quitó (plan.Remove). Si el almacén no está disponible, la
+// operación falla para que la ventana conserve el borrador.
+func installKeys(plan Plan, ui UI) error {
 	text := ui.Lang().text
-	chosen := map[string]bool{}
 	for _, c := range plan.Providers {
-		chosen[c.provider.name] = true
 		if c.key == "" { // se conserva la que ya estaba
 			continue
 		}
@@ -49,14 +59,8 @@ func installKeys(plan Plan, env environment, ui UI) error {
 		}
 		ui.Info(fmt.Sprintf(text("Clave de %s guardada en el almacén seguro (%s)", "%s key saved in the secure store (%s)"),
 			c.provider.label, c.provider.keyID))
-		if err := recordInstallation(env, "", kindKey, c.provider.keyID); err != nil {
-			return err
-		}
 	}
-	for _, p := range providers {
-		if chosen[p.name] || !keyStored(p.keyID) {
-			continue
-		}
+	for _, p := range plan.Remove {
 		if err := deleteKey(p.keyID, ui.Lang()); err != nil {
 			return err
 		}

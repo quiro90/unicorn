@@ -324,14 +324,14 @@ fn the_limit_caps_the_candidates() {
 fn ddg_with_unrecognizable_html_reports_unknown_format() {
     let server = Server::start(&[("/html/", "ddg_unknown.html")]);
     let err = search(&source("ddg", &server), "rust").unwrap_err();
-    assert_eq!(err.to_string(), "formato desconocido");
+    assert_eq!(err.to_string(), "unknown format");
 }
 
 #[test]
 fn json_that_is_not_the_expected_shape_reports_unknown_format() {
     let server = Server::start(&[("/api/v1/search", "wikipedia.json")]);
     let err = search(&source("hackernews", &server), "rust").unwrap_err();
-    assert_eq!(err.to_string(), "formato desconocido");
+    assert_eq!(err.to_string(), "unknown format");
 }
 
 #[test]
@@ -388,7 +388,7 @@ fn registration_follows_the_health() {
     let err = healthy.retrieve(&q, Arc::new(NoLocal)).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "fuente `hackernews` desactivada por un rato: prueba"
+        "source `hackernews` disabled for a while: prueba"
     );
 }
 
@@ -453,7 +453,7 @@ fn brave_only_registers_when_its_key_resolves() {
     let mut q = Query::new("x");
     (q.paths, q.web) = (vec![], vec!["brave".to_owned()]);
     let err = without.retrieve(&q, Arc::new(NoLocal)).unwrap_err();
-    assert!(err.to_string().starts_with("fuente desconocida `brave`"));
+    assert!(err.to_string().starts_with("unknown source `brave`"));
     assert!(!err.to_string().contains("disponibles: brave"));
     assert!(!err.to_string().contains(", brave"));
 }
@@ -543,7 +543,7 @@ fn a_rejected_key_disables_brave_with_a_clear_reason() {
         assert!(search(&source, "rust").is_err());
         let health = store.health("brave", &source.hash()).unwrap();
         assert!(health.disabled, "{status}");
-        assert_eq!(health.reason, "key inválida");
+        assert_eq!(health.reason, "invalid key");
     }
 }
 

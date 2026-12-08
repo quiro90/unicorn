@@ -115,7 +115,7 @@ impl Store {
             Ok(store) => Ok(store),
             Err(e) => {
                 eprintln!(
-                    "unicorn: caché de fuentes en memoria ({}: {e})",
+                    "unicorn: source cache kept in memory ({}: {e})",
                     path.display()
                 );
                 Self::open(Path::new(":memory:"))

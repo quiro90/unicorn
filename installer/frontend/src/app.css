@@ -35,6 +35,7 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-
 .nav button { display: flex; align-items: center; gap: 11px; text-align: left; padding: 11px 12px; border-radius: 12px; color: #54716a; font-weight: 550; width: 100%; position: relative }
 .nav button:hover { background: #ffffff8c }
 .nav .busy-dot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: #20b791; animation: pulse 1.2s ease-in-out infinite }
+.nav .dirty-dot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: #e0a33a }
 @keyframes pulse { 50% { opacity: .3 } }
 .nav button.active { background: #bdf2e3; color: #096c59; box-shadow: inset 0 0 0 1px #b0ecdd; font-weight: 700 }
 .nav button.active:before { content: ''; position: absolute; left: 0; width: 3px; height: 23px; border-radius: 0 4px 4px 0; background: #22b89c }

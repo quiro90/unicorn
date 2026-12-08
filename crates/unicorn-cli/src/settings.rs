@@ -44,7 +44,7 @@ mod tests {
     fn check_accepts_values_in_range_and_rejects_the_rest() {
         assert!(check("[output]\nmax_candidates = 5\n").is_ok());
         let err = check("[output]\nmax_candidates = 0\n").unwrap_err();
-        assert!(format!("{err:#}").contains("output.max_candidates debe estar entre 1 y 30"));
+        assert!(format!("{err:#}").contains("output.max_candidates must be between 1 and 30"));
         assert!(check("[output]\ntypo = 1\n").is_err());
     }
 }

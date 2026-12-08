@@ -3,7 +3,8 @@
 
 /**
  * ApplyRequest es lo elegido en la ventana. Una clave vacía conserva la guardada o reutiliza
- * la de la otra etapa de la misma cuenta.
+ * la de la otra etapa de la misma cuenta. Remove son los proveedores que la persona quitó: solo
+ * sus claves se borran.
  */
 export interface ApplyRequest {
     "language": string;
@@ -12,6 +13,7 @@ export interface ApplyRequest {
     "codexProfiles": string[] | null;
     "minimaxProfiles": string[] | null;
     "providers": ProviderRequest[] | null;
+    "remove": string[] | null;
 }
 
 /**
@@ -28,7 +30,8 @@ export interface CalibrationTrial {
 
 /**
  * ClientState es un agente: Hook, si recibe hook; Skill, si tiene carpeta de skills de usuario
- * documentada (si no, solo el hook o nada); Detected, si su carpeta está en el home.
+ * documentada (si no, solo el hook o nada); Detected, si su carpeta está en el home; Note, lo
+ * que hay que hacer en el agente para que lea el hook ("" si nada).
  */
 export interface ClientState {
     "name": string;
@@ -36,6 +39,16 @@ export interface ClientState {
     "skill": boolean;
     "detected": boolean;
     "selected": boolean;
+    "note": string;
+}
+
+/**
+ * DataGroup es una parte de <home>: sessions (notas), relations (memoria de archivos), blink,
+ * gemma, llama (los llama-server propios) u other (binarios, configuración, cachés).
+ */
+export interface DataGroup {
+    "name": string;
+    "bytes": number;
 }
 
 /**
@@ -209,6 +222,22 @@ export interface ModelInfo {
     "sessions": boolean;
 }
 
+/**
+ * NextStep es algo que la persona tiene que hacer en un agente: una nota del cliente (aprobar
+ * los hooks, reiniciar) o un hook que no se pudo fusionar y va a mano (File y Snippet).
+ */
+export interface NextStep {
+    "client": string;
+
+    /**
+     * "note" o "manual"
+     */
+    "kind": string;
+    "text": string;
+    "file": string;
+    "snippet": string;
+}
+
 export interface PathStatus {
     "path": string;
     "exists": boolean;
@@ -306,6 +335,16 @@ export interface ProviderState {
     "problem": string;
 }
 
+/**
+ * Result es lo que la ventana muestra al terminar una operación que instala: lo que falta hacer
+ * en cada agente y los archivos de configuración que se recrearon con los predeterminados (solo
+ * al reemplazar desde otro ejecutable).
+ */
+export interface Result {
+    "next": NextStep[] | null;
+    "reset": string[] | null;
+}
+
 export interface SessionsLine {
     "text": string;
     "replaced": boolean;
@@ -375,6 +414,7 @@ export interface SessionsStatus {
     "args": string[] | null;
     "missing": string | null;
     "budget_mb": number;
+    "while_away": boolean;
     "size_bytes": number;
     "projects": SessionsProject[] | null;
     "running": number | null;
@@ -440,7 +480,12 @@ export interface Setting {
  * State es la foto de la instalación para la ventana.
  */
 export interface State {
+    /**
+     * Installed: hay una instalación completa. Partial: una instalación empezó y se cortó (por
+     * ejemplo, en la descarga de modelos); la ventana vuelve al asistente para terminarla.
+     */
     "installed": boolean;
+    "partial": boolean;
     "managerVersion": string;
 
     /**
@@ -462,6 +507,12 @@ export interface State {
      * ApisError es por qué no se pudo leer apis.toml (vacío si se leyó o no existe).
      */
     "apisError": string;
+
+    /**
+     * KeysError es por qué no se pudo leer el almacén seguro: los proveedores quedan sin
+     * configured y la ventana no deja aplicar hasta que responda.
+     */
+    "keysError": string;
     "freeEngines": string[] | null;
     "home": string;
     "config": string;
@@ -487,4 +538,49 @@ export interface Stats {
      * BucketsMS son los límites de Latency (uno menos: el último rango no tiene tope).
      */
     "bucketsMs": number[] | null;
+}
+
+/**
+ * UninstallPreview es lo que se borra al desinstalar, para mostrarlo antes de confirmar.
+ */
+export interface UninstallPreview {
+    /**
+     * Items son skills, hooks y accesos directos (registro más escaneo de todos los perfiles).
+     */
+    "items": installation[] | null;
+
+    /**
+     * Keys son los ids que hay en el almacén; KeysError, por qué no se pudo leer (igual se
+     * intentan borrar todas).
+     */
+    "keys": string[] | null;
+    "keysError": string;
+
+    /**
+     * Path es la carpeta que sale del PATH ("" si no estaba); Schedule, si hay tarea programada.
+     */
+    "path": string;
+    "schedule": boolean;
+
+    /**
+     * Home es <home> y Data, lo que tiene adentro, agrupado y con su tamaño.
+     */
+    "home": string;
+    "data": DataGroup[] | null;
+
+    /**
+     * Running son los procesos de unicorn (exploración, corrida de sesiones) que se terminan antes.
+     */
+    "running": number[] | null;
+}
+
+/**
+ * installation es la skill o los hooks de un cliente, o el acceso directo. File es la clave del
+ * registro.
+ */
+export interface installation {
+    "client": string;
+    "kind": string;
+    "file": string;
+    "installed_at": string;
 }

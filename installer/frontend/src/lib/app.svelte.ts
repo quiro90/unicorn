@@ -3,7 +3,7 @@
 import { Events, Window } from '@wailsio/runtime'
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
-import type { ApplyRequest, LogEvent, ProgressEvent, State } from '../../bindings/github.com/quiro90/unicorn/installer'
+import type { ApplyRequest, LogEvent, NextStep, ProgressEvent, State } from '../../bindings/github.com/quiro90/unicorn/installer'
 import { ManagerCloseRequested, ManagerLog, ManagerProgress } from '../../bindings/events'
 
 export type Lang = 'es' | 'en'
@@ -49,6 +49,8 @@ export interface Operation {
   error: string
   log: LogEvent[]
   progress: ProgressEvent | null
+  // next: lo que la persona tiene que hacer en cada agente al terminar (NextSteps.svelte)
+  next: NextStep[]
 }
 
 class AppState {
@@ -88,8 +90,11 @@ class AppState {
   }
   guard = $state<Guard | null>(null)
   leaving = $state<Leaving | null>(null)
-  // draftDirty: lo marcado en Agentes o Servicios API difiere de lo aplicado
-  draftDirty = $derived.by(() => this.#draftDiffers())
+  // agentsDirty y apiDirty: lo marcado en cada sección difiere de lo aplicado. Comparten un
+  // solo Aplicar cambios, que guarda las dos; cada página avisa si la otra también cambió.
+  agentsDirty = $derived.by(() => this.#agentsDiffer())
+  apiDirty = $derived.by(() => this.#apiDiffers())
+  draftDirty = $derived(this.agentsDirty || this.apiDirty)
   // unsaved: hay algo que se perdería al cerrar (Go lo sabe para Alt+F4 y la barra de tareas)
   unsaved = $derived(this.draftDirty || (this.guard?.dirty() ?? false))
   #toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -107,20 +112,28 @@ class AppState {
     else this.go(page, tab)
   }
 
-  #draftDiffers(): boolean {
+  #agentsDiffer(): boolean {
     const s = this.state, d = this.draft
     if (!s?.installed || this.setup) return false
-    const differs = (marked: Set<string>, applied: string[]) => marked.size !== applied.length || applied.some((x) => !marked.has(x))
-    if (differs(d.clients, (s.clients ?? []).filter((c) => c.selected).map((c) => c.name))) return true
-    if (differs(d.claude, (s.claudeProfiles ?? []).filter((p) => p.selected).map((p) => p.path))) return true
-    if (differs(d.codex, (s.codexProfiles ?? []).filter((p) => p.selected).map((p) => p.path))) return true
-    if (differs(d.minimax, (s.minimaxProfiles ?? []).filter((p) => p.selected).map((p) => p.path))) return true
-    if (differs(d.providers, (s.providers ?? []).filter((p) => p.configured).map((p) => p.name))) return true
+    return differs(d.clients, (s.clients ?? []).filter((c) => c.selected).map((c) => c.name))
+      || differs(d.claude, (s.claudeProfiles ?? []).filter((p) => p.selected).map((p) => p.path))
+      || differs(d.codex, (s.codexProfiles ?? []).filter((p) => p.selected).map((p) => p.path))
+      || differs(d.minimax, (s.minimaxProfiles ?? []).filter((p) => p.selected).map((p) => p.path))
+  }
+
+  #apiDiffers(): boolean {
+    const s = this.state, d = this.draft
+    if (!s?.installed || this.setup) return false
+    if (differs(d.providers, this.#configured())) return true
     if ([...d.keys.values()].some((k) => k.trim() !== '')) return true
     return (s.providers ?? []).some((p) => {
       const c = d.choices.get(p.name)
       return c != null && (c.model !== p.model || c.url !== p.url)
     })
+  }
+
+  #configured(): string[] {
+    return (this.state?.providers ?? []).filter((p) => p.configured).map((p) => p.name)
   }
 
   // takeTab devuelve la pestaña pedida si es una de las de la página, y la limpia.
@@ -166,6 +179,8 @@ class AppState {
         const choice = d.choices.get(name) ?? { model: '', url: '' }
         return { name, reuseFrom: d.reuse.get(name) ?? '', key: d.keys.get(name) ?? '', model: choice.model, url: choice.url }
       }),
+      // solo lo que la persona desmarcó de lo configurado: un proveedor que falta no se borra
+      remove: this.#configured().filter((name) => !d.providers.has(name)),
     }
   }
 
@@ -176,7 +191,7 @@ class AppState {
       this.say(this.t('Hay una operación en curso: esperá a que termine.', 'An operation is running: wait for it to finish.'), true)
       return false
     }
-    this.op = { title, place, running: true, error: '', log: [], progress: null }
+    this.op = { title, place, running: true, error: '', log: [], progress: null, next: [] }
     try {
       await call()
       this.op.running = false
@@ -238,6 +253,11 @@ class AppState {
     await Window.Close()
   }
 
+}
+
+// differs dice si lo marcado no es exactamente lo aplicado.
+function differs(marked: Set<string>, applied: string[]): boolean {
+  return marked.size !== applied.length || applied.some((x) => !marked.has(x))
 }
 
 function emptyDraft(): Draft {

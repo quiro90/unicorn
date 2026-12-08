@@ -202,7 +202,7 @@ fn build_matcher(q: &Query, mode: Mode) -> Result<(Vec<Term>, Regex)> {
         let re = RegexBuilder::new(&q.text)
             .multi_line(true)
             .build()
-            .map_err(|e| anyhow!("regex inválida: {e}"))?;
+            .map_err(|e| anyhow!("invalid regex: {e}"))?;
         return Ok((vec![], re));
     }
     let main = query_tokens(&q.text);

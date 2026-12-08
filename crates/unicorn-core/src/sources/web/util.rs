@@ -7,7 +7,7 @@ use super::{Ctx, Hit, Reply};
 
 /// Error de una respuesta que el adaptador no sabe leer (cambió el formato o es otra página).
 pub(super) fn unknown_format() -> anyhow::Error {
-    anyhow::anyhow!("formato desconocido")
+    anyhow::anyhow!("unknown format")
 }
 
 /// Codifica un componente de URL (todo salvo los caracteres no reservados).

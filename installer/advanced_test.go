@@ -30,7 +30,7 @@ func advancedService(t *testing.T) (*ManagerService, string, *[]string) {
 			}
 			checked = append(checked, string(data))
 			if strings.Contains(string(data), "max_candidates = 0") {
-				return nil, errors.New("error: output.max_candidates debe estar entre 1 y 30\n")
+				return nil, errors.New("error: output.max_candidates must be between 1 and 30\n")
 			}
 			return nil, nil
 		}
@@ -83,7 +83,7 @@ func TestSetAdvancedDoesNotWriteWhatRustRejects(t *testing.T) {
 	s, path, _ := advancedService(t)
 	before := readText(t, path)
 	err := s.SetAdvanced(map[string]any{"output.max_candidates": float64(0)})
-	if err == nil || !strings.Contains(err.Error(), "entre 1 y 30") || strings.HasPrefix(err.Error(), "error:") {
+	if err == nil || !strings.Contains(err.Error(), "between 1 and 30") || strings.HasPrefix(err.Error(), "error:") {
 		t.Fatalf("error %v", err)
 	}
 	if readText(t, path) != before || fileExists(path+".check") {

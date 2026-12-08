@@ -94,6 +94,18 @@ Lo que queda:
 
 `unicorn memory sessions` con `max_blocks = 2` provisorio: 2 bloques, 8 notas, 0 fallidos, 469 s (incluye levantar `llama-server`). Pedidos de 4.959 y 1.895 tokens, ningún rechazo por contexto: la red de seguridad (`pipeline::fit`) no llegó a usarse en real y queda cubierta por su test. Quedan 430 bloques pendientes, que procesa la tarea programada.
 
+## Ritmo y ausencia (2026-12-08, `dev-pace`, P3)
+
+Equipo del usuario: Windows 11, Vulkan sobre GPU integrada. Calibración: `-ngl 99 -ub 256 -fa off` elegido; leer 94 tok/s y escribir 3,3 tok/s (128: 72 y 2,9; 64: 69 y 2,8; CPU: 61 y 2,2). Carpeta aislada (`UNICORN_HOME`, memoria vacía, `max_minutes = 5`, `while_away = true`), con el atraso real: **529 bloques** listos en 362 historiales.
+
+- 00:12:56 → 01:01:04, 48 min: **17 bloques**, 49 notas, 0 fallidos, **un solo arranque** (7,6 s). Inferencia: 2.856 s de 2.888 (99 %).
+- Tanda base: 2 bloques hasta los 5 min. Después, una tanda extra de 15 bloques sin hueco entre bloques, con 54–70 min sin uso.
+- Bloque: mediana 149 s, rango 53–430 s. Con la PC inactiva, unos **24 bloques/h**.
+- **Regreso:** el bloque en curso (empezado 00:58:49) terminó y se guardó a las 01:01:04. En esa verificación `idle` = 2 s, así que no empezó otro, terminó la corrida (`paced`) y cerró `llama-server` enseguida. La espera fue la parte del bloque que faltaba, menos de un bloque.
+- **Comparación con hoy** (tarea cada 15 min con `IgnoreNew` y tanda de 30 min): unos 30 min de trabajo cada 45, ~16 bloques/h. El cambio da **~1,5×** con la PC inactiva. Con el `PT10M` del XML sin commitear habría sido ~8/h.
+- El atraso de la primera carga es grande: 512 bloques pendientes ≈ 21 h de cómputo. Las tandas extra hacen que una noche con la PC prendida rinda.
+- Hallazgo: quedaba un `llama-server` huérfano del 7/12 (antes del `tether`), sin corrida que lo usara. Se cerró a mano.
+
 ## Pendiente
 
 - Corrida sin cambios (< 1 s): se ve en `sessions-status` (`last_run.started`/`finished`) cuando ya no queden bloques pendientes.

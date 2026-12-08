@@ -68,15 +68,15 @@ impl Registry {
             return Ok(Arc::clone(source));
         }
         if let Some((_, reason)) = self.disabled(kind).find(|(n, _)| *n == name) {
-            bail!("fuente `{name}` desactivada por un rato: {reason}")
+            bail!("source `{name}` disabled for a while: {reason}")
         }
         let names: Vec<&str> = self.sources(kind).map(Source::name).collect();
         let available = if names.is_empty() {
-            "ninguna".to_owned()
+            "none".to_owned()
         } else {
             names.join(", ")
         };
-        bail!("fuente desconocida `{name}` en {flag}; disponibles: {available}")
+        bail!("unknown source `{name}` in {flag}; available: {available}")
     }
 
     /// Fuentes que busca `q`: lo nombrado en `web` y, si no hay nada nombrado o se pasó una

@@ -159,7 +159,7 @@ func TestMiniMaxProfileSelection(t *testing.T) {
 		t.Fatal("accepted program directory")
 	}
 	req.MiniMaxProfiles = []string{work}
-	if err := service.Apply(req); err != nil {
+	if _, err := service.Install(req); err != nil {
 		t.Fatal(err)
 	}
 	skill := func(p string) string { return filepath.Join(p, "skills", "unicorn", "SKILL.md") }
@@ -169,7 +169,7 @@ func TestMiniMaxProfileSelection(t *testing.T) {
 	if got := selectedPaths(service.State().MiniMaxProfiles); !slices.Equal(got, []string{work}) {
 		t.Fatalf("selection: %v", got)
 	}
-	if err := service.Reapply(); err != nil {
+	if _, err := service.Reapply(); err != nil {
 		t.Fatal(err)
 	}
 	if fileExists(skill(personal)) {

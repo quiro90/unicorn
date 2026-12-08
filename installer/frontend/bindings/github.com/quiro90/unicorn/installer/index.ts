@@ -10,6 +10,7 @@ export type {
     ApplyRequest,
     CalibrationTrial,
     ClientState,
+    DataGroup,
     Diagnostics,
     LlamaBuildOption,
     LlamaInventory,
@@ -22,6 +23,7 @@ export type {
     MemoryRelated,
     MemoryStatus,
     ModelInfo,
+    NextStep,
     PathStatus,
     PlanBuild,
     PlanModel,
@@ -30,6 +32,7 @@ export type {
     ProjectStats,
     ProviderRequest,
     ProviderState,
+    Result,
     SessionsLine,
     SessionsListing,
     SessionsNote,
@@ -41,5 +44,6 @@ export type {
     SessionsTopicView,
     Setting,
     State,
-    Stats
+    Stats,
+    UninstallPreview
 } from "./models.js";
