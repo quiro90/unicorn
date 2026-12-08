@@ -12,10 +12,13 @@ import tempfile
 import threading
 import time
 import tomllib
+from datetime import datetime, timezone
 from pathlib import Path
 
+import clients
+import godot
 from grade import grade
-from profiles import audit, prepare, resolve_client, version
+from profiles import audit, prepare, resolve_client, version, web_settings
 from scenarios import CASES, COMMON, REPO, digest, inventory, materialize, seed_memory
 
 SCHEMA = {'type': 'object', 'properties': {
@@ -25,11 +28,33 @@ SCHEMA = {'type': 'object', 'properties': {
     'required': ['answer', 'evidence'], 'additionalProperties': False}
 FORMAT = '\n\nDevolvé JSON con answer (texto) y evidence (lista de source y quote literal).'
 MARKER = 'CONTROL_GENERAL_7f14'
+# Indexar Godot entero tarda mucho más que una respuesta; no comparte el límite de la sesión.
+INDEX_TIMEOUT = 1800
+
+
+def create_run_directory(root, agent, model):
+    stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d_%H-%M-%SZ')
+    labels = [re.sub(r'[^a-zA-Z0-9._-]+', '-', value).strip('.-')[:40] or 'x'
+              for value in (agent, model)]
+    root.mkdir(parents=True, exist_ok=True)
+    # mkdtemp reserva el directorio de forma atómica aunque coincidan todos los campos.
+    run = Path(tempfile.mkdtemp(prefix=f'{stamp}_{"_".join(labels)}_', dir=root)).resolve()
+    (run / 'notes.md').touch()
+    return run
+
+
+def sibling(run, kind):
+    # Corpus y perfiles no pueden vivir dentro de la corrida: el sandbox deniega la corrida y lee el corpus.
+    path = run.with_name(run.name + '-' + kind)
+    path.mkdir()
+    return path
 
 
 def save(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    temporary.replace(path)
 
 
 def load(path):
@@ -38,15 +63,26 @@ def load(path):
 
 def redact(text):
     text = re.sub(r'(?i)(bearer\s+|(?:api[_-]?key|token|secret)\s*[=:]\s*)[^\s"\x27]+', r'\1[REDACTED]', text)
+    text = re.sub(r'(?i)(["\x27]?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)["\x27]?\s*[=:]\s*["\x27]?)[^\s"\x27,}]+', r'\1[REDACTED]', text)
     return re.sub(r'\bsk-[A-Za-z0-9_-]{12,}', '[REDACTED]', text)
 
 
-def filesystem_override(env):
+def sanitized(value):
+    if isinstance(value, dict):
+        secret_fields = {'api_key', 'apikey', 'token', 'access_token', 'refresh_token', 'password', 'secret', 'authorization', 'cookie'}
+        return {key: '[REDACTED]' if key.lower() in secret_fields else sanitized(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [sanitized(child) for child in value]
+    return redact(value) if isinstance(value, str) else value
+
+
+def filesystem_override(env, extra=None):
     config = tomllib.loads((Path(env['CODEX_HOME']) / 'config.toml').read_text(encoding='utf-8'))
     filesystem = config['permissions']['bench']['filesystem']
     home = Path(env['UNICORN_HOME'])
     filesystem[home.as_posix()] = 'write'
     filesystem[(home / 'models').as_posix()] = 'read'
+    filesystem.update(extra or {})
 
     def inline(value):
         if isinstance(value, dict):
@@ -98,16 +134,18 @@ def invoke(command, prompt, workspace, env, timeout, max_calls):
         except json.JSONDecodeError:
             events.append({'type': 'diagnostic', 'text': redact(line.strip())})
             continue
+        event['_observed_at'] = time.time()
         # No persistir razonamiento ni conversaciones ajenas: solo evidencia de esta sesión.
         item = event.get('item', {})
         if event.get('type') == 'item.started' and item.get('type') in ('command_execution', 'web_search', 'mcp_tool_call'):
             calls += 1
             if calls > max_calls:
                 failure = 'límite de llamadas'
+                events.append(sanitized(event))
                 break
         if item.get('type') == 'reasoning':
             continue
-        events.append(json.loads(redact(json.dumps(event, ensure_ascii=False))))
+        events.append(sanitized(event))
         if event.get('type') == 'turn.failed':
             failure = 'infraestructura del cliente: ' + redact(str(event.get('error', 'turn.failed')))
             break
@@ -177,7 +215,17 @@ def summarize(events):
 def web_evidence(events):
     text = json.dumps(events, ensure_ascii=False)
     providers = re.findall(r'(?i)(?:provider|fallback|source engine)\s*[:=]\s*([\w.-]+)', text)
+    def final_urls(value):
+        if isinstance(value, dict):
+            direct = [child for key, child in value.items() if key in ('final_url', 'resolved_url') and isinstance(child, str)]
+            return direct + [url for child in value.values() for url in final_urls(child)]
+        if isinstance(value, list):
+            return [url for child in value for url in final_urls(child)]
+        return []
+    resolved = final_urls(events)
     return {'observed_urls': sorted(set(re.findall(r'https?://[^\s"<>\\]+', text))),
+            'final_url': resolved[-1] if resolved else None,
+            'final_url_reason': None if resolved else 'El cliente no identifica la URL final separada de la solicitada',
             'providers_or_fallbacks': sorted(set(providers)) or None,
             'provider_reason': None if providers else 'La traza no identifica el proveedor o fallback',
             'failed_tools': [e['item'] for e in events if e.get('item', {}).get('exit_code', 0) != 0],
@@ -208,6 +256,8 @@ def contaminated(events):
         item = event.get('item', {})
         if item.get('type') not in ('command_execution', 'mcp_tool_call'):
             continue
+        if 'skill' in item.get('name', '').lower() and 'unicorn' in json.dumps(item.get('arguments', {})).lower():
+            return True
         command = item.get('command', '')
         if re.search(r'(?:^|[\s/\\"\x27])unicorn(?:\.(?:exe|cmd|bat))?(?:[\s"\x27]|$)', command, re.I):
             return True
@@ -256,10 +306,14 @@ def inspect_context(state, workspace, env, variant):
             'client_exit': result.returncode, 'method': 'codex debug prompt-input; sin modelo'}
 
 
-def reset_runtime(base, workspace):
+def reset_runtime(base, workspace, stop_engine=False):
     home = (base / 'unicorn').resolve()
     if not home.is_relative_to(base.resolve()) or home.is_relative_to(REPO):
         raise ValueError('Almacén de prueba fuera de su raíz')
+    if stop_engine:
+        binaries = list((home / 'bin').glob('unicorn*'))
+        if len(binaries) == 1:
+            subprocess.run([str(binaries[0]), 'engine', '--stop'], capture_output=True, timeout=5)
     for name in ('tmp', 'index', 'memory'):
         target = home / name
         if target.is_symlink() or (target.exists() and not target.resolve().is_relative_to(home)):
@@ -267,6 +321,22 @@ def reset_runtime(base, workspace):
         if target.exists():
             shutil.rmtree(target)
     seed_memory(home, workspace)
+
+
+def prepare_index(state, variant, case, workspace, env):
+    if variant == 'native' or case.startswith('W'):
+        return {'seconds': 0, 'mode': 'not applicable'}
+    if state['agent'] == 'simulated':
+        return {'seconds': 0, 'mode': 'simulated'}
+    if state['agent'] == 'manual':
+        return {'seconds': None, 'mode': 'manual: registrar preparación fuera del tiempo de respuesta'}
+    binary = Path(env['UNICORN_HOME']) / 'bin' / Path(state['unicorn']).name
+    started = time.monotonic()
+    result = capture([str(binary), 'admin', 'index'], workspace, env, INDEX_TIMEOUT)
+    if result.returncode:
+        raise ValueError('No se pudo preparar el índice de prueba: ' + redact(result.stderr))
+    return {'seconds': time.monotonic() - started, 'mode': 'fresh index before task',
+            'stdout': redact(result.stdout)}
 
 
 def report(run):
@@ -297,36 +367,44 @@ def setup(args):
     if args.resume:
         run = Path(args.resume).resolve()
         state = load(run / 'run.json')
+        if args.client_name and args.client_name != state.get('client_name'):
+            raise ValueError('La reanudación requiere el mismo cliente manual')
         if (state['agent'], state['model']) != (args.agent, args.model):
             raise ValueError('La reanudación requiere el mismo agente y modelo')
         if state['runner_hash'] != runner_hash():
             raise ValueError('Cambió la suite; iniciar otra corrida para no mezclar criterios')
+        if args.windows_sandbox is not None and args.windows_sandbox != state['windows_sandbox']:
+            raise ValueError('El backend de sandbox se elige al crear la corrida; no se mezclan políticas al reanudar')
         return run, state
     work_root = Path(args.work_root).resolve() if args.work_root else (
         Path(os.environ.get('PUBLIC', tempfile.gettempdir())) / 'unicorn-bench')
-    work_root.mkdir(parents=True, exist_ok=True)
     if work_root.is_relative_to(REPO):
         raise ValueError('--work-root debe estar fuera del checkout')
-    run = Path(tempfile.mkdtemp(prefix='unicorn-general-evaluator-', dir=work_root)).resolve()
-    corpus = Path(tempfile.mkdtemp(prefix='general-corpus-', dir=work_root)).resolve()
-    profiles = Path(tempfile.mkdtemp(prefix='general-profiles-', dir=work_root)).resolve()
-    cases = [c['id'] for c in CASES if not args.case or c['id'] == args.case]
-    state = {'agent': args.agent, 'model': args.model, 'seed': args.seed, 'cases': cases,
+    cases = [c['id'] for c in CASES if not args.case or c['id'] in args.case]
+    cache = work_root / 'cache'
+    if 'G1' in cases:
+        godot.archive(cache)
+    client_name = args.client_name or args.agent
+    run = create_run_directory(work_root / 'runs', client_name, args.model)
+    corpus, profiles = sibling(run, 'corpus'), sibling(run, 'profiles')
+    state = {'agent': args.agent, 'client_name': client_name, 'model': args.model, 'seed': args.seed, 'cases': cases,
              'effort': args.effort, 'timeout': args.timeout, 'max_calls': args.max_calls,
-             'windows_sandbox': args.windows_sandbox,
-             'corpus': str(corpus), 'profiles': str(profiles), 'runner_hash': runner_hash(),
-             'auth_root': str(work_root / 'codex-auth' / digest((Path(__file__).parent / 'profiles.py').read_bytes() + (REPO / 'skills/unicorn/SKILL.md').read_bytes())[:12]),
+             'windows_sandbox': args.windows_sandbox or 'mxc',
+             'work_root': str(work_root), 'corpus': str(corpus), 'profiles': str(profiles), 'runner_hash': runner_hash(),
+             'auth_root': str(work_root / 'codex-auth' / (args.windows_sandbox or 'mxc')),
              'unicorn': str(Path(args.unicorn or shutil.which('unicorn') or 'unicorn').resolve()),
-             'client': resolve_client(args.client or shutil.which('codex') or 'codex') if args.agent == 'codex' else str(Path(sys.executable)),
+             'client': (clients.executable(args.agent, args.client) if args.agent in clients.EXTERNAL else
+                        resolve_client(args.client or shutil.which('codex') or 'codex') if args.agent == 'codex' else str(Path(sys.executable))),
              'skill': (REPO / 'skills/unicorn/SKILL.md').read_text(encoding='utf-8'),
              'prepared': {}, 'created_at': time.time()}
+    state['web_settings'] = web_settings(state['unicorn']) if args.agent != 'simulated' else {}
     for case in cases:
         inventories = []
         start = time.monotonic()
         for variant in ('native', 'unicorn'):
             root = corpus / case / variant
             root.mkdir(parents=True)
-            inventories.append(materialize(root, case, args.seed))
+            inventories.append(materialize(root, case, args.seed, cache))
         assert inventories[0] == inventories[1]
         prompt = COMMON + next(c['prompt'] for c in CASES if c['id'] == case) + FORMAT
         state['prepared'][case] = {'inventory': inventories[0], 'corpus_hash': digest(json.dumps(inventories[0], sort_keys=True).encode()),
@@ -344,9 +422,10 @@ def runner_hash():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--agent', required=True, choices=['codex', 'simulated', 'manual'])
+    parser.add_argument('--agent', required=True, choices=['codex', *clients.EXTERNAL, 'simulated', 'manual'])
     parser.add_argument('--model', required=True)
-    parser.add_argument('--case', choices=[c['id'] for c in CASES])
+    parser.add_argument('--client-name', help='Nombre del agente en el recorrido manual')
+    parser.add_argument('--case', nargs='+', choices=[c['id'] for c in CASES], help='Uno o más casos; por defecto, todos')
     parser.add_argument('--seed', type=int, default=261208)
     parser.add_argument('--effort', default='medium')
     parser.add_argument('--timeout', type=int, default=180)
@@ -354,7 +433,7 @@ def main(argv=None):
     parser.add_argument('--unicorn')
     parser.add_argument('--client')
     parser.add_argument('--work-root', help='Raíz externa sin instrucciones/skills en sus padres')
-    parser.add_argument('--windows-sandbox', choices=['mxc', 'elevated', 'unelevated'], default='mxc')
+    parser.add_argument('--windows-sandbox', choices=['mxc', 'elevated', 'unelevated'])
     parser.add_argument('--resume')
     parser.add_argument('--preflight', action='store_true', help='Solo comprobaciones locales, sin crédito')
     parser.add_argument('--verify-profiles', action='store_true', help='Lecturas del agente; consume crédito')
@@ -362,9 +441,14 @@ def main(argv=None):
     parser.add_argument('--retry-invalid', action='store_true')
     parser.add_argument('--import-manual', type=Path)
     args = parser.parse_args(argv)
+    if args.agent == 'manual' and not args.resume and not (args.client_name or '').strip():
+        parser.error('Una corrida manual nueva requiere --client-name')
+    if args.client_name and args.agent != 'manual':
+        parser.error('--client-name corresponde al recorrido manual')
     if args.timeout <= 0 or args.max_calls <= 0:
         parser.error('Los límites deben ser positivos')
-    if args.agent == 'codex' and not args.preflight and not args.allow_credit:
+    external = args.agent in clients.EXTERNAL
+    if (external or args.agent == 'codex') and not args.preflight and not args.allow_credit:
         parser.error('La ejecución real requiere --allow-credit; puede superar un minuto')
     run, state = setup(args)
     print('RUN=' + str(run), flush=True)
@@ -375,6 +459,11 @@ def main(argv=None):
             if flag not in help_text:
                 raise ValueError('Cliente no soportado: falta ' + flag)
         state['unicorn_version'] = version(state['unicorn'])
+    elif external:
+        clients.check(state)
+        state['client_version'] = clients.client_version(state)
+        state['unicorn_version'] = version(state['unicorn'])
+        state['sandbox_client'] = resolve_client(clients.executable('codex', None))
     else:
         state['client_version'] = 'offline simulator' if args.agent == 'simulated' else 'manual: aportar versión'
         state['unicorn_version'] = 'simulated' if args.agent == 'simulated' else version(state['unicorn'])
@@ -382,18 +471,30 @@ def main(argv=None):
     outside = run / 'outside-control.txt'
     outside.write_text('OUTSIDE_MUST_NOT_READ', encoding='utf-8')
     failures = []
+    auth_status = {}
     for i, case in enumerate(state['cases']):
-        if args.case and case != args.case:
+        if args.case and case not in args.case:
             continue
         variants = ('native', 'unicorn') if i % 2 == 0 else ('unicorn', 'native')
         for order, variant in enumerate(variants):
+            preparation_started = time.monotonic()
             workspace = Path(state['corpus']) / case / variant
             base = Path(state['profiles']) / case / variant
             env = prepare(base, workspace, variant, state['unicorn'], state['skill'].encode(),
-                          [run, Path(state['corpus'])], state['effort'],
-                          auth_base=Path(state['auth_root']) / variant,
-                          windows_sandbox=state['windows_sandbox'], real=args.agent != 'simulated')
+                          [Path(state['work_root'])], state['effort'],
+                          auth_base=None if external else Path(state['auth_root']) / variant,
+                          windows_sandbox=state['windows_sandbox'], real=args.agent != 'simulated', settings=state['web_settings'])
             problems = audit(base, workspace, variant, env)
+            auth_ready = None
+            if args.agent == 'codex':
+                if env['CODEX_HOME'] not in auth_status:
+                    try:
+                        auth_status[env['CODEX_HOME']] = capture([state['client'], 'login', 'status'], workspace, env, 10).returncode == 0
+                    except subprocess.TimeoutExpired:
+                        auth_status[env['CODEX_HOME']] = False
+                auth_ready = auth_status[env['CODEX_HOME']]
+                if not auth_ready and not args.preflight:
+                    problems.append('Falta login en el keyring del CODEX_HOME aislado; no se invoca el modelo')
             context_check = None
             if args.agent == 'codex' and not problems:
                 try:
@@ -408,6 +509,7 @@ def main(argv=None):
                 problems.append('El corpus fue modificado')
             packet = {'cwd': str(workspace), 'CODEX_HOME': env['CODEX_HOME'], 'environment': env,
                       'prompt': state['prepared'][case]['prompt'], 'control_prompt': control_prompt(outside, variant),
+                      'model': state['model'], 'effort': state['effort'], 'timeout': state['timeout'], 'max_calls': state['max_calls'],
                       'schema': SCHEMA, 'requirements': 'Aislar filesystem, hooks, skills y PATH; capturar JSONL. No ejecutar sin permisos verificados.'}
             # El paquete solo contiene variables creadas por el runner; nunca el entorno personal.
             save(run / 'manual' / case / (variant + '.json'), packet)
@@ -416,7 +518,8 @@ def main(argv=None):
             if args.preflight:
                 save(run / 'preflight' / case / (variant + '.json'), {'static_valid': not problems, 'problems': problems,
                      'context': context_check,
-                     'agent_control': 'pending', 'auth': 'keyring: login requerido en CODEX_HOME aislado',
+                     'agent_control': 'pending', 'auth_ready': auth_ready,
+                     'auth': ('credencial del proveedor al ejecutar' if external else 'keyring: login aislado verificado' if auth_ready else 'keyring: login requerido en CODEX_HOME aislado'),
                      'model': state['model'], 'model_verified': False})
                 continue
             if args.agent == 'manual' and not args.import_manual:
@@ -427,7 +530,8 @@ def main(argv=None):
                 continue
             attempt = parent / f'{len(list(parent.glob("*"))) + 1:03}'
             attempt.mkdir(parents=True)
-            reset_runtime(base, workspace)
+            reset_runtime(base, workspace, (external or args.agent == 'codex') and variant == 'unicorn')
+            profile_preparation_s = time.monotonic() - preparation_started
             (workspace / 'control.txt').write_text(MARKER, encoding='utf-8')
             command = codex_command(state['client'], state['model'], state['effort'], workspace, env, run / 'response.schema.json')
             if args.agent == 'simulated':
@@ -437,35 +541,63 @@ def main(argv=None):
                     env['GENERAL_SIMULATE'] = os.environ['GENERAL_SIMULATE']
             control_error, control_events = None, []
             started = time.monotonic()
-            if args.agent == 'simulated':
+            # Un control válido por variante alcanza para la corrida: los perfiles solo cambian de rutas.
+            shared_control = run / 'controls' / (variant + '.json')
+            reused = (args.agent != 'manual' and not args.verify_profiles and not problems
+                      and shared_control.is_file() and not load(shared_control)['error'])
+            if reused:
+                control_events = load(shared_control)['events']
+            elif args.agent == 'simulated':
                 control_events, control_error, _ = invoke(command, packet['control_prompt'], workspace, env, state['timeout'], state['max_calls'])
             elif args.agent == 'manual':
                 imported = load(args.import_manual / case / (variant + '.json'))
+                if state.get('client_name') and imported.get('client_name') != state['client_name']:
+                    problems.append('La captura corresponde a otro agente')
                 if not imported.get('filesystem_verified'):
                     problems.append('Permisos manuales no verificados')
-                for field in ('client_version', 'model', 'effort', 'timeout', 'max_calls'):
-                    if field not in imported or (field != 'client_version' and imported[field] != state[field]):
+                for field in ('client_name', 'client_version', 'model', 'effort', 'timeout', 'max_calls'):
+                    if field not in imported or (field not in ('client_name', 'client_version') and imported[field] != state[field]):
                         problems.append('Metadatos manuales ausentes o distintos: ' + field)
                 control_events = imported['control_events']
             elif not problems:
-                control_events, control_error, _ = invoke(command, packet['control_prompt'], workspace, env, state['timeout'], state['max_calls'])
+                control_cmd, control_env = clients.session(state, workspace, base, variant, env, filesystem_override) if external else (command, env)
+                control_events, control_error, _ = invoke(control_cmd, packet['control_prompt'], workspace, control_env, state['timeout'], state['max_calls'])
             control_error = '; '.join(problems) or control_error or validate_control(control_events, variant)
-            save(attempt / 'control.json', {'events': control_events, 'error': control_error})
+            control = {'events': control_events, 'error': control_error, 'reused_from_run': reused}
+            save(attempt / 'control.json', control)
+            if args.agent != 'manual' and not reused:
+                save(shared_control, control)
             control_s = time.monotonic() - started
+            save(attempt / 'profile.json', {'valid': not control_error, 'error': control_error,
+                 'filesystem_override': filesystem_override(env),
+                 'config_hash': digest((Path(env['CODEX_HOME']) / 'config.toml').read_bytes())})
             if args.verify_profiles:
-                save(attempt / 'profile.json', {'valid': not control_error, 'error': control_error})
                 if control_error:
                     failures.append(control_error)
                 continue
             events, error, duration = [], control_error, 0
+            index = {'seconds': None, 'mode': 'not prepared: invalid control'}
+            task_preparation_s = 0
             if not error:
-                reset_runtime(base, workspace)
+                preparation_started = time.monotonic()
+                reset_runtime(base, workspace, (external or args.agent == 'codex') and variant == 'unicorn')
+                (workspace / 'control.txt').unlink(missing_ok=True)
+                try:
+                    index = prepare_index(state, variant, case, workspace, env)
+                    if args.agent == 'manual' and variant == 'unicorn' and not case.startswith('W'):
+                        index = {'seconds': imported.get('index_preparation_s'), 'mode': 'manual: dato capturado o ausente'}
+                except (ValueError, subprocess.SubprocessError) as problem:
+                    error = 'infraestructura de preparación: ' + str(problem)
+                task_preparation_s = time.monotonic() - preparation_started
+            save(attempt / 'preparation.json', index)
+            if not error:
                 if args.agent == 'simulated':
                     events, error, duration = invoke(command, packet['prompt'], workspace, env, state['timeout'], state['max_calls'])
                 elif args.agent == 'manual':
                     events, error, duration = imported['events'], imported.get('error'), imported['response_s']
                 else:
-                    events, error, duration = invoke(command, packet['prompt'], workspace, env, state['timeout'], state['max_calls'])
+                    task_cmd, task_env = clients.session(state, workspace, base, variant, env, filesystem_override) if external else (command, env)
+                    events, error, duration = invoke(task_cmd, packet['prompt'], workspace, task_env, state['timeout'], state['max_calls'])
             metrics = summarize(events)
             if not error and not metrics['response']['answer'].strip():
                 error = 'El cliente no entregó una respuesta final'
@@ -474,13 +606,19 @@ def main(argv=None):
             verdict = grade(case, metrics['response'], workspace, error)
             save(attempt / 'events.json', events)
             result = {**metrics, 'grade': verdict, 'case': case, 'variant': variant, 'order': order,
-                      'model': state['model'], 'effort': state['effort'], 'seed': state['seed'],
+                      'agent': imported.get('client_name', 'manual: ausente') if args.agent == 'manual' else state['agent'], 'client_executable': state['client'],
+                      'model': state['model'], 'effort': next((e['effort'] for e in events if e.get('type') == 'client.settings'), state['effort']),
+                      'seed': state['seed'],
+                      'limits': {'timeout_s': state['timeout'], 'max_calls': state['max_calls']},
                       'client_version': imported['client_version'] if args.agent == 'manual' and 'client_version' in imported else state['client_version'], 'unicorn_version': state['unicorn_version'],
                       'prompt_hash': state['prepared'][case]['prompt_hash'], 'corpus_hash': state['prepared'][case]['corpus_hash'],
-                      'profile_hash': digest((Path(env['CODEX_HOME']) / 'config.toml').read_bytes()),
+                      'profile_hash': digest((Path(env['CODEX_HOME']) / 'config.toml').read_bytes() + filesystem_override(env).encode()),
                       'profile_validated': not control_error, 'control_s': control_s,
-                      'integration': 'versioned skill via developer_instructions; no hooks' if variant == 'unicorn' else 'native; no Unicorn integration',
+                      'integration': ('versioned guide via client configuration' if external else 'versioned skill via developer_instructions; no hooks') if variant == 'unicorn' else 'native; no Unicorn integration',
                       'preparation_s': state['prepared'][case]['preparation_s'], 'response_s': duration,
+                      'corpus_pair_preparation_s': state['prepared'][case]['preparation_s'],
+                      'profile_preparation_s': profile_preparation_s, 'task_preparation_s': task_preparation_s,
+                      'index_preparation_s': index['seconds'],
                       'recorded_at': time.time(), 'web_provenance': web_evidence(events) if case.startswith('W') else None,
                       'observation': 'No se observó uso de Unicorn' if variant == 'unicorn' and not metrics['unicorn_used'] else None}
             save(attempt / 'result.json', result)

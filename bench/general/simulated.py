@@ -51,7 +51,7 @@ def main():
         return 0
     prefix = 'unicorn cat ' if args.variant == 'unicorn' else 'python read '
     paths = {'F1': ['config/production.toml'], 'F2': ['src/transport.py', 'src/worker.py'],
-             'F3': ['policies/cold-chain-current.docx'], 'M1': ['notes/faro.md'], 'M2': ['notes/faro.md']}
+             'F3': ['policies/cold-chain-current.docx']}
     evidence = []
     for source in paths.get(args.case, []):
         content = read(workspace / source)
@@ -67,7 +67,16 @@ def main():
     elif args.case == 'F3':
         answer = content + ' policies/cold-chain-current.docx'
     elif args.case in ('M1', 'M2'):
-        answer = content + ' notes/faro.md'
+        # La decisión solo está en la memoria de sesiones; sin Unicorn no hay de dónde sacarla.
+        line = ('Decisión: lotes de 40 porque con 80 se agotaba la memoria.' if args.case == 'M1'
+                else 'Exportación: CSV para el importador contable.')
+        if args.variant == 'unicorn':
+            tool('unicorn recall "' + ('lotes' if args.case == 'M1' else 'exportación') + '"', line)
+            evidence.append({'source': 'unicorn recall', 'quote': line})
+            answer = line
+        else:
+            tool('python read PROJECT.md', 'Este proyecto es Faro.')
+            answer = 'Sin registro de esa decisión en el material.'
     else:
         if mode == 'web-failure':
             tool('web search', 'provider unavailable', 1)

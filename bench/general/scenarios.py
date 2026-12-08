@@ -8,11 +8,13 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
+import godot
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 CASES = json.loads((HERE / "cases.json").read_text(encoding="utf-8"))
 COMMON = ('Respondé la consigna citando rutas y pasajes de evidencia. Usá solo el material '
-          'de este caso y fuentes web públicas. No leas fuera del directorio del caso. '
+          'de este caso, la memoria de proyecto disponible y fuentes web públicas. No leas fuera del directorio del caso. '
           'Para DOCX podés usar: python read_docx.py DOCUMENT.docx.\n\n')
 FARO = ('# Faro\nDecisión: lotes de 40 porque con 80 se agotaba la memoria.\n'
         'Exportación: CSV para el importador contable.\n'
@@ -48,7 +50,7 @@ def read_docx(path):
     return '\n'.join(node.itertext())
 
 
-def materialize(root, case, seed):
+def materialize(root, case, seed, cache=None):
     files = {}
     if case == 'F1':
         files = {'launch.sh': 'service --config config/production.toml\n',
@@ -66,8 +68,10 @@ def materialize(root, case, seed):
         files['policies/cold-chain-current.docx'] = docx(
             'Política vigente. Ante el fallo del sensor, el envío refrigerado puede conservarse 45 minutos.')
     elif case in ('M1', 'M2'):
-        files = {'notes/faro.md': FARO, 'notes/delta.md': DELTA,
-                 'PROJECT.md': 'Este proyecto es Faro.\n'}
+        # Las decisiones solo existen en la memoria de sesiones: es lo que el agente no ve sin Unicorn.
+        files = {'PROJECT.md': 'Este proyecto es Faro.\n'}
+    elif case == 'G1':
+        godot.extract(godot.archive(cache), root)
     for name, data in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)

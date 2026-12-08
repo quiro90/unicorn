@@ -2,12 +2,6 @@
 /out/
 .unicorn/
 bench/**/*.local.*
-bench/llama.cpp/
-bench/work/
-bench/archive/results/
-bench/archive/work/
-bench/archive/llama.cpp/
-bench/general/results/
 .agents/
 .claude/
 .codex/

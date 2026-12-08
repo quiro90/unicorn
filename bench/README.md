@@ -1,6 +1,11 @@
 # Benchmarks de Unicorn
 
-- **Suite actual:** [siete usos generales con y sin Unicorn](general/README.md). Autónoma, con runner Codex CLI y recorrido manual. Los escenarios e informes se generan fuera del checkout.
-- **Histórico:** [kit anterior y mediciones](archive/README.md), [guía de rutas preservadas](archive/ARCHIVE.md) y [mediciones de desarrollo](archive/dev/BENCHMARKS.md).
+Para medir un agente (Codex, Claude Code, MiniMax Code u OpenCode) con y sin Unicorn, abrilo en la raíz del repo y pedile:
 
-Los clones `llama.cpp/`, `work/`, los `*.local.*` y otros datos personales preexistentes permanecen en su ubicación original. Ninguno alimenta la suite nueva.
+```
+Leé bench/MEDIR.md y seguilo. Medí AGENTE con el modelo MODELO. Tenés autorización para el gasto.
+```
+
+[MEDIR.md](MEDIR.md) es el prompt. El agente corre las dos variantes solo, con Unicorn instalado y el login de siempre del cliente. La [guía de la suite](general/README.md) explica los casos, cómo se verifica cada variante y el informe.
+
+El kit anterior se borró del árbol. Se puede consultar en el historial de Git, bajo `bench/archive/`, en el commit `a5e8afe`.

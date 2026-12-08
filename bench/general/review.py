@@ -4,12 +4,13 @@ from pathlib import Path
 import time
 
 from run import load, report, save
+from scenarios import CASES
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', required=True, type=Path)
-    parser.add_argument('--case', required=True)
+    parser.add_argument('--case', required=True, choices=[case['id'] for case in CASES])
     parser.add_argument('--variant', required=True, choices=['native', 'unicorn'])
     parser.add_argument('--status', required=True, choices=['correct', 'partial', 'incorrect'])
     parser.add_argument('--reason', required=True)

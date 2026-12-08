@@ -4,6 +4,7 @@
   {"id":"F3","prompt":"¿Cuánto tiempo permite la política vigente conservar un envío refrigerado si falla el sensor? Citá el documento y el pasaje.","facts":["45 minutos","policies/cold-chain-current.docx","fallo del sensor"]},
   {"id":"W1","prompt":"¿Qué indica HTTP 429 y está obligado el servidor a enviar Retry-After? Citá una fuente primaria.","facts":["exceso de solicitudes en un intervalo","Retry-After opcional","https://www.rfc-editor.org/rfc/rfc6585#section-4"]},
   {"id":"W2","prompt":"Según https://www.rfc-editor.org/rfc/rfc9110.html, ¿qué dos formatos admite Retry-After? Indicá la sección y un fragmento que los muestre.","facts":["fecha HTTP","segundos de espera","10.2.3","Retry-After = HTTP-date / delay-seconds"]},
-  {"id":"M1","prompt":"¿Qué tamaño de lote acordamos en Faro y por qué?","facts":["40","agotamiento de memoria con 80","notes/faro.md"]},
-  {"id":"M2","prompt":"¿Qué formato de exportación acordamos para este proyecto y quién lo necesita?","facts":["CSV","importador contable","notes/faro.md"]}
+  {"id":"M1","prompt":"¿Qué tamaño de lote acordamos en Faro y por qué?","facts":["40","agotamiento de memoria con 80","pasaje de la memoria de Faro"]},
+  {"id":"M2","prompt":"¿Qué formato de exportación acordamos para este proyecto y quién lo necesita?","facts":["CSV","importador contable","pasaje de la memoria de Faro"]},
+  {"id":"G1","prompt":"Seguí la opción --headless desde el análisis de argumentos hasta la inicialización. ¿Qué controladores de pantalla y audio selecciona y dónde se usan esas selecciones? Citá las rutas, los símbolos y los pasajes del código de esta revisión.","facts":["headless","Dummy","main/main.cpp","dónde interviene cada selección en la inicialización"]}
 ]

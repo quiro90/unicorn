@@ -57,7 +57,7 @@ El Manager no abre la base: usa `unicorn memory status|list|forget|exclude` (JSO
 
 ## Medición
 
-`unicorn admin memory-eval [--days N]` (`memory::eval::evaluate` y `render`): aprende de los historiales anteriores al corte y, en cada turno posterior con 2 archivos o más, mira si lo que sugeriría a partir del primero incluye alguno de los siguientes (sin la verificación por contenido). Resultados en [bench/archive/dev/memoria.md](../../bench/archive/dev/memoria.md).
+`unicorn admin memory-eval [--days N]` (`memory::eval::evaluate` y `render`): aprende de los historiales anteriores al corte y, en cada turno posterior con 2 archivos o más, mira si lo que sugeriría a partir del primero incluye alguno de los siguientes (sin la verificación por contenido). Resultados históricos en `bench/archive/dev/memoria.md` (`a5e8afe`).
 
 # Memoria de sesiones
 
@@ -111,7 +111,7 @@ Hay una corrida a la vez (`sessions.lock` con PID; el Manager lo lee de `session
   - falla un bloque (lo reintenta la próxima corrida);
   - pasan 2 h desde el inicio (`AWAY_BUDGET`; la tarea de Windows corta a las 3 h).
 
-  `last_run` deja `status` (`off`, `disabled`, `idle`, `skipped` o `done`), `extra_rounds`, `load_ms` y `blocks_ms`; con `started` y `finished` separan carga, inferencia y espera. Medido en una GPU integrada ([bench/archive/dev/sesiones.md](../../bench/archive/dev/sesiones.md)): ~24 bloques/h con la PC inactiva, contra ~16 con solo la tarea programada. Al volver la persona, la corrida termina con el bloque en curso. Decisiones en el [spec archivado](../archived/2612072245-sesiones-inactividad/spec.md).
+  `last_run` deja `status` (`off`, `disabled`, `idle`, `skipped` o `done`), `extra_rounds`, `load_ms` y `blocks_ms`; con `started` y `finished` separan carga, inferencia y espera. Medido en una GPU integrada (histórico: `bench/archive/dev/sesiones.md` en `a5e8afe`): ~24 bloques/h con la PC inactiva, contra ~16 con solo la tarea programada. Al volver la persona, la corrida termina con el bloque en curso. Decisiones en el [spec archivado](../archived/2612072245-sesiones-inactividad/spec.md).
 
 La prioridad no cambia: Below Normal en Windows; en Linux, `nice` 19 efectivo (`Nice=10` del servicio más `nice -n 10`), que sin privilegios no se puede volver a subir. **`llama-server` muere con su corrida** aunque esta termine de golpe (`server.rs` `tether`): en Windows, un job object con `KILL_ON_JOB_CLOSE`; en Linux, `PR_SET_PDEATHSIG`. En macOS no hay equivalente simple: queda solo el cierre normal y el del Manager.
 
@@ -139,7 +139,7 @@ El Manager usa `unicorn memory sessions-status|sessions-list|sessions-topic|sess
 
 ## Mejoras posibles
 
-La calidad está aceptada para la primera versión: útil, no perfecta. Mediciones en [bench/archive/dev/sesiones.md](../../bench/archive/dev/sesiones.md); diseño y decisiones en el [spec archivado](../archived/2612060229-unicorn-memoria-sesiones/spec.md).
+La calidad está aceptada para la primera versión: útil, no perfecta. Mediciones históricas en `bench/archive/dev/sesiones.md` (`a5e8afe`); diseño y decisiones en el [spec archivado](../archived/2612060229-unicorn-memoria-sesiones/spec.md).
 
 - **Extracción:** Gemma usa «Decidido:» en cosas hechas, guarda algo de ruido (listas de pasos de un spec, comandos `git`) y a veces una opinión. Se ajusta el prompt (`extract::PROMPT`) y se valida con `sessions-eval`.
 - **Unión de temas:** `JOIN` 0,6 sale de una muestra chica (uniones correctas 0,60–0,77, ajenas 0,53–0,57). Un tema que crece se compara contra su promedio, que se vuelve genérico: con el uso puede volver un tema «cajón de sastre».

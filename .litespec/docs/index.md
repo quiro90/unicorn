@@ -21,7 +21,7 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le 
 | [memoria.md](memoria.md) | Memoria de archivos (exploración, eventos, línea `often used with`) y de sesiones (LLM local en segundo plano, temas, `recall`). |
 | [instalador.md](instalador.md) | Unicorn Manager: flujo de instalación, servicio, clientes y hooks, claves, registro, desinstalación, opciones avanzadas. |
 | [estado.md](estado.md) | Cada archivo que deja Unicorn (en `~/.unicorn`, el proyecto y los clientes), quién lo escribe y quién lo lee. |
-| [benchmarks.md](benchmarks.md) | Dónde están las mediciones (`bench/`, `bench/dev/`) y qué se concluyó. |
+| [benchmarks.md](benchmarks.md) | La suite con y sin Unicorn (`bench/general/`), cómo correrla y qué se concluyó. |
 
 Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 
@@ -33,7 +33,7 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 - **Memoria de sesiones:** primera versión cerrada; mejoras posibles y lo que falta verificar (semana de uso real) en [memoria.md](memoria.md#mejoras-posibles). Agentes nuevos: probar «Procesar ahora» con MiniMax y OpenCode en el Manager, y confirmar con sesiones reales Qoder, Qwen, Copilot CLI, Gemini CLI, Cursor y Antigravity ([memoria.md](memoria.md#sin-verificar), [spec](../archived/2612070550-sesiones-orden-y-agentes/spec.md)).
 - **Memoria corta por agente:** probar en Linux y macOS (solo se probó en Windows con Claude Code) y con Codex u otro agente sin variable de sesión ([memoria.md](memoria.md#memoria-corta-memoryrecentrs-agentrs)).
 - **Tests que escriben en `~/.unicorn/tmp`:** una corrida de `cargo test` dejó `tmp/strikes.json` en la carpeta real (rutas `unicorn-run-*` de los fixtures de `run/`). Los tests no tienen que tocar el estado real.
-- **Medición semántica:** `admin eval` con Blink y la prueba con opencode y un modelo chico; formato en [bench/archive/dev/BENCHMARKS.md](../../bench/archive/dev/BENCHMARKS.md).
+- **Medición semántica:** `admin eval` con Blink y la prueba con opencode y un modelo chico; formato histórico en `bench/archive/dev/BENCHMARKS.md` (`a5e8afe`).
 - **Recall semántico:** índice de vectores incremental con Blink para lo que el léxico no trae en el top 30 ([semantica.md](semantica.md)); medir antes el tiempo de indexar un repo mediano.
 - **Línea `often used with`:** verificar los candidatos también con Blink, no solo por palabras ([memoria.md](memoria.md)).
 - **Bench con agentes y trazas:** feature de Cargo `trace` (solo a pedido) con tiempos por etapa en JSONL; ahí entra lo no medido de la memoria de archivos y del Manager.

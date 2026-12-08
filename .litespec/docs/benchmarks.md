@@ -4,13 +4,16 @@ Lo medido son pruebas de desarrollo, no resultados definitivos. La medición com
 
 ## Dónde está
 
-- **Suite actual:** [bench/general](../../bench/general/README.md), siete usos generales en dos perfiles del mismo agente/modelo. Python 3.11+, Codex CLI automático o paquetes manuales para otros clientes. Escenarios, perfiles e informes se generan fuera del checkout; la rúbrica y las soluciones quedan fuera del sandbox del agente.
-- **Entrada e histórico:** [bench](../../bench/README.md) y [archivo](../../bench/archive/ARCHIVE.md). Los 166 archivos versionados anteriores están en archive; CSV e informes originales se conservan. Clones y privados siguen donde estaban. El histórico no alimenta la suite nueva.
-- **Ejecución:** `python bench/general/run.py --agent codex --model MODELO --case F1 --preflight` comprueba localmente. `--verify-profiles --allow-credit` ejecuta controles reales; `--resume R --allow-credit` mide y `--retry-invalid` conserva intentos previos. Para preparar las siete, omitir `--case`. Autenticación aislada en keyring, sin copiar claves. Ver comandos completos en el README de la suite.
-- **Aislamiento:** la lectura de control exige terminal nativa limpia, lectura explícita por Unicorn en el perfil habilitado y denegación de una lectura externa. Un hook/skill filtrado o sandbox no verificable invalida el intento. En Windows, el modo unelevated no soporta las denegaciones requeridas; se necesita MXC o sandbox elevado provisionado. No se toca el perfil personal.
-- **Informe:** `R/report.md` y JSON por caso/variante/intento, con hashes, respuesta/citas, calidad, tiempo de preparación/control/respuesta, llamadas y caracteres observables. Las citas web y formulaciones equivalentes requieren revisión; `review.py` registra una decisión humana sin reemplazar evidencia. No se generaliza a partir de una pasada.
-- **Costo y tiempo:** preflight no llama un modelo. Las lecturas de control y corridas Codex reales consumen crédito y pueden superar un minuto: solo las lanza la persona con autorización explícita. La suite offline no usa red ni crédito, pero también puede superar un minuto creando documentos. No hay descargas automáticas.
-- **Desarrollo:** [mediciones anteriores](../../bench/archive/dev/BENCHMARKS.md). Los comandos históricos ahora usan `python bench/archive/...`; los corpus locales continúan en `bench/llama.cpp` y `bench/work`.
+- **Suite:** [bench/general](../../bench/general/README.md). El mismo agente y modelo resuelven ocho casos, cada uno en dos perfiles aislados: sin Unicorn y con Unicorn. Siete son chicos y el octavo, G1, recorre Godot. [bench/MEDIR.md](../../bench/MEDIR.md) es el prompt que se le pasa al agente (Codex CLI, Claude Code, MiniMax Code u OpenCode) para que corra todo solo, sin desinstalar Unicorn. Los adaptadores de Claude Code, MiniMax y OpenCode todavía no se validaron con un modelo real.
+- **Corridas:** fuera del checkout, en `unicorn-bench/runs/<fecha UTC>_<agente>_<modelo>_<id>/`, con el corpus y los perfiles en carpetas hermanas que `clean.py` borra. Claude Code, MiniMax y OpenCode usan el login de siempre, con su configuración personal apagada por flags. Codex usa un login aislado, que se hace una vez por equipo en `unicorn-bench/codex-auth/`.
+- **Legitimidad:** un control por variante al inicio de la corrida.
+  - Lee un testigo dentro del corpus (con `unicorn cat` en el perfil con Unicorn) y debe fallar al leer uno de afuera.
+  - En el perfil nativo, cualquier rastro de hook, skill o Unicorn invalida la variante.
+  - El perfil con Unicorn carga la guía versionada como instrucciones de sistema, sin hooks.
+  - La auditoría busca instrucciones heredadas de Codex, Claude Code y OpenCode en las carpetas padre.
+- **Informe:** `RUN/report.md` y JSON por caso, variante e intento: calidad, llamadas, caracteres de salida, tiempos separados y hashes. W1, W2 y G1 piden revisión humana con `review.py`. No se generaliza a partir de una pasada.
+- **Costo:** una corrida completa son 18 sesiones: 2 controles y 16 tareas. La de G1 es la más cara. El preflight no llama a ningún modelo. La suite offline usa un cliente simulado.
+- **Histórico:** el kit anterior y sus mediciones están en el historial de Git, bajo `bench/archive/`, en el commit `a5e8afe`.
 
 ## Features de compilación para medir
 
@@ -32,7 +35,7 @@ Código que solo existe en compilaciones de desarrollo. Nunca se activa en `unic
   | P2 | `while_away = true` | No tocar la PC 12–15 min | Un solo `loaded`; tandas extra sin hueco |
   | P3 | `while_away = true` | Mover el mouse a los ~8 min y anotar la hora | Cuánto tarda el bloque en curso y la liberación (`stop` − `check` < 2 s) |
 
-  La ganancia en una hora se calcula y no hace falta correrla. Hoy son `60 / intervalo efectivo` bloques por hora, según el calendario de la tarea; con la PC inactiva, `3600 / s por bloque`. Los resultados van en [bench/archive/dev/sesiones.md](../../bench/archive/dev/sesiones.md).
+  La ganancia en una hora se calcula y no hace falta correrla. Hoy son `60 / intervalo efectivo` bloques por hora, según el calendario de la tarea; con la PC inactiva, `3600 / s por bloque`. Los resultados históricos están en `bench/archive/dev/sesiones.md` (`a5e8afe`); los nuevos se anotan en el spec que los pida.
 
 ## Reglas
 

@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 from profiles import environment, isolated_install
-from scenarios import materialize, seed_memory
+from scenarios import docx, materialize, seed_memory
 
 
 def main():
@@ -34,6 +34,12 @@ def main():
         ok = result.returncode == 0 and all(word in result.stdout for word in required) and not any(word in result.stdout for word in forbidden)
         results[case] = {'ok': ok, 'stdout': result.stdout, 'stderr': result.stderr, 'exit_code': result.returncode}
         subprocess.run([binary, 'engine', '--stop'], env=env, capture_output=True, timeout=5)
+    document = root / 'policy.docx'
+    document.write_bytes(docx('Política vigente. Ante el fallo del sensor, el envío refrigerado puede conservarse 45 minutos.'))
+    result = subprocess.run([binary, 'cat', str(document)], cwd=root, env=env, capture_output=True,
+                            text=True, encoding='utf-8', errors='replace', timeout=10)
+    results['F3-reader'] = {'ok': result.returncode == 0 and '45 minutos' in result.stdout,
+                            'stdout': result.stdout, 'stderr': result.stderr, 'exit_code': result.returncode}
     (root / 'result.json').write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf-8')
     print(root / 'result.json')
     print({case: row['ok'] for case, row in results.items()})

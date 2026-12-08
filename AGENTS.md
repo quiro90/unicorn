@@ -26,7 +26,7 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**. Le 
 | `skills/unicorn/SKILL.md` | La skill; también es la guía que da el hook al iniciar sesión. Siempre LF y menos de 450 tokens (hay test) |
 | `.litespec/docs/` | **Documentación viva**: empezá por [index.md](.litespec/docs/index.md) (recorrido, notas y pendientes) |
 | `.litespec/specs/`, `.litespec/archived/` | Specs en curso y cerrados |
-| `bench/` | Entrada a la suite autónoma `bench/general/` y al histórico `bench/archive/`; clones y privados preexistentes quedan en su ubicación (`*.local.*` no se versiona) |
+| `bench/` | Suite `bench/general/`: mismo agente y modelo con y sin Unicorn; [bench/MEDIR.md](bench/MEDIR.md) es el prompt para el agente. Corridas fuera del checkout |
 
 Las notas de `.litespec/docs/` son: [cli](.litespec/docs/cli.md) (superficie, salida por etapas, `unicorn.toml`), [hook](.litespec/docs/hook.md), [memoria](.litespec/docs/memoria.md), [busqueda](.litespec/docs/busqueda.md), [fuentes](.litespec/docs/fuentes.md) (web), [reduccion](.litespec/docs/reduccion.md) (páginas), [semantica](.litespec/docs/semantica.md), [instalador](.litespec/docs/instalador.md), [estado](.litespec/docs/estado.md) (qué archivos deja Unicorn y quién los usa) y [benchmarks](.litespec/docs/benchmarks.md). Cada nota identifica el flujo, sus límites y el código que lo implementa.
 

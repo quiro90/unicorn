@@ -12,6 +12,10 @@ from pathlib import Path
 from scenarios import REPO, seed_memory
 
 
+INHERITED = ('AGENTS.md', 'AGENTS.override.md', '.agents/skills', '.codex/config.toml',
+             'CLAUDE.md', 'CLAUDE.local.md', '.claude', 'opencode.json', 'opencode.jsonc', '.opencode')
+
+
 def quoted(value):
     return json.dumps(str(value), ensure_ascii=False)
 
@@ -69,38 +73,68 @@ def isolated_install(binary, home):
     if not target.exists():
         shutil.copy2(source, target)
     models = source.parent.parent / 'models'
-    if models.exists() and not (home / 'models').exists():
-        # Los hardlinks comparten pesos sin copiar bytes ni introducir junctions en el sandbox.
-        for item in models.rglob('*'):
-            target_model = home / 'models' / item.relative_to(models)
-            if item.is_dir():
-                target_model.mkdir(parents=True, exist_ok=True)
-            elif item.is_file():
-                target_model.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    os.link(item, target_model)
-                except OSError as error:
-                    raise ValueError('Para compartir modelos sin copiarlos, elegí --work-root en el mismo volumen de Unicorn') from error
+    for name in ('blink-code-16m', 'blink-multilingual-64m'):
+        for filename in ('config.json', 'model.safetensors', 'tokenizer.json'):
+            if not (models / name / filename).is_file():
+                raise ValueError('Falta el recurso instalado ' + name + '/' + filename + '; usá el Manager antes de medir (no se descarga automáticamente)')
+    # Los hardlinks comparten solo Blink sin copiar bytes ni introducir junctions.
+    for item in [p for name in ('blink-code-16m', 'blink-multilingual-64m') for p in (models / name).rglob('*')]:
+        target_model = home / 'models' / item.relative_to(models)
+        if not target_model.resolve().is_relative_to(home.resolve()):
+            raise ValueError('El almacén de modelos contiene un enlace externo inesperado')
+        if item.is_dir():
+            target_model.mkdir(parents=True, exist_ok=True)
+        elif item.is_file():
+            target_model.parent.mkdir(parents=True, exist_ok=True)
+            if target_model.exists():
+                if not os.path.samefile(item, target_model):
+                    raise ValueError('Un recurso de prueba fue sustituido')
+                continue
+            try:
+                os.link(item, target_model)
+            except OSError as error:
+                raise ValueError('Para compartir modelos sin copiarlos, elegí --work-root en el mismo volumen de Unicorn') from error
+    return str(target), models
+
+
+def web_settings(binary):
+    source = Path(os.environ.get('UNICORN_HOME', Path(binary).parent.parent))
+    result = {'web': {}, 'apis': {}}
+    config = source / 'unicorn.toml'
+    if config.exists():
+        result['web'] = tomllib.loads(config.read_text(encoding='utf-8')).get('web', {})
+        allowed = {'language', 'candidates', 'timeout_secs', 'page_bytes', 'content_tokens', 'footer_tokens',
+                   'top', 'suggestions', 'answer_tokens', 'answer_top', 'answer_suggestions', 'answer_content_tokens'}
+        if set(result['web']) - allowed:
+            raise ValueError('Configuración web no reconocida; revisar antes de medir')
     # apis.toml solo admite ids, modelos y URLs sin credenciales.
-    apis = source.parent.parent / 'apis.toml'
+    apis = source / 'apis.toml'
     if apis.exists():
         data = tomllib.loads(apis.read_text(encoding='utf-8'))
-        lines = []
         for provider, options in data.items():
             if not isinstance(options, dict) or set(options) - {'model', 'url'}:
                 raise ValueError('apis.toml contiene campos no permitidos para el bench')
-            lines.append('[' + quoted(provider) + ']')
             for key, value in options.items():
                 if key == 'url':
                     url = urlsplit(value)
                     if url.username or url.password or url.query or url.fragment:
                         raise ValueError('El bench requiere URL de API sin credenciales ni query')
-                lines.append(key + ' = ' + quoted(value))
-        (home / 'apis.toml').write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    return str(target), models
+        result['apis'] = data
+    return result
 
 
-def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=None, windows_sandbox='mxc', real=False):
+def write_settings(home, settings):
+    lines = ['[sessions]', 'enabled = true', '[web]']
+    lines += [key + ' = ' + json.dumps(value, ensure_ascii=False) for key, value in settings.get('web', {}).items()]
+    (home / 'unicorn.toml').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    lines = []
+    for provider, options in settings.get('apis', {}).items():
+        lines.append('[' + quoted(provider) + ']')
+        lines.extend(key + ' = ' + quoted(value) for key, value in options.items())
+    (home / 'apis.toml').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=None, windows_sandbox='mxc', real=False, settings=None):
     home = (auth_base or base) / 'home'
     config_home = home / '.codex'
     config_home.mkdir(parents=True, exist_ok=True)
@@ -135,9 +169,8 @@ def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=
         roots.add(str(Path(unicorn).resolve().parent))
     for root in sorted(roots):
         config.append(quoted(root) + ' = "read"')
-    if models.exists():
-        config.append(quoted(models.resolve()) + ' = "read"')
-    for item in [REPO, Path(denied[-1]).parent]:
+    # La raíz de trabajo cubre otras corridas, el evaluador y el testigo; el corpus se vuelve a abrir abajo.
+    for item in [REPO, *denied]:
         config.append(quoted(Path(item).resolve()) + ' = "deny"')
     # Las credenciales se reutilizan por perfil; la memoria se abre solo por sesión.
     profiles_root = (auth_base or base).parent
@@ -161,10 +194,10 @@ def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=
     config_file = config_home / 'config.toml'
     expected = '\n'.join(config) + '\n'
     tomllib.loads(expected)
-    if config_file.exists() and config_file.read_text(encoding='utf-8') != expected:
-        raise ValueError('El perfil cambió: crear otra corrida; no se sobrescribe ' + str(config_file))
+    # El login vive en el keyring y se conserva entre corridas; la configuración se rehace en cada una
+    # y cada intento guarda su hash.
     config_file.write_text(expected, encoding='utf-8')
-    (unicorn_home / 'unicorn.toml').write_text('[sessions]\nenabled = true\n', encoding='utf-8')
+    write_settings(unicorn_home, settings or {})
     if not (unicorn_home / 'memory/sessions.db').exists():
         seed_memory(unicorn_home, workspace)
     return environment(home, unicorn_home, path)
@@ -174,16 +207,18 @@ def audit(base, workspace, variant, env):
     problems = []
     for root in (Path(env['CODEX_HOME']).parent, workspace):
         for item in root.rglob('*'):
-            if item.name in ('hooks.json', 'AGENTS.md', 'AGENTS.override.md') or item.suffix == '.rules':
+            if item.name in ('hooks.json', 'AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md') or item.suffix == '.rules':
                 problems.append('instrucción/hook inesperado: ' + str(item))
             if item.name == 'SKILL.md':
                 problems.append('skill inesperada: ' + str(item))
+    # Cada cliente sube por los padres buscando sus instrucciones; cualquiera contaminaría el perfil nativo.
     for parent in workspace.parents:
-        for name in ('AGENTS.md', 'AGENTS.override.md', '.agents/skills', '.codex/config.toml'):
+        for name in INHERITED:
             if (parent / name).exists():
                 problems.append('instrucción de un padre: ' + str(parent / name))
     if variant == 'native' and shutil.which('unicorn', path=env['PATH']):
         problems.append('Unicorn visible en PATH nativo')
-    if not Path(env['CODEX_HOME']).is_relative_to(base.parents[2]):
+    # base = raíz/runs/<corrida>-profiles/<caso>/<variante>: el home de Codex debe colgar de la raíz de trabajo.
+    if not Path(env['CODEX_HOME']).is_relative_to(base.parents[3]):
         problems.append('CODEX_HOME heredado')
     return problems

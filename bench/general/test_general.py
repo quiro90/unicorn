@@ -4,15 +4,35 @@ import os
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
 import run
+from grade import grade
 from profiles import audit
 from scenarios import CASES, REPO, inventory, materialize, read_docx
 
 
+LOCAL = [case for case in CASES if case['id'] != 'G1']
+
+
 class GeneralTests(unittest.TestCase):
+    def test_concurrent_runs_keep_distinct_notes(self):
+        def write_notes(index):
+            folder = run.create_run_directory(Path(self.work.name), 'codex', 'provider/model')
+            self.assertTrue((folder / 'notes.md').is_file())
+            (folder / 'notes.md').write_text(str(index))
+            return folder
+
+        with patch('run.datetime') as clock, ThreadPoolExecutor(max_workers=4) as pool:
+            clock.now.return_value.strftime.return_value = '2026-12-08_12-00-00Z'
+            folders = list(pool.map(write_notes, range(8)))
+        self.assertEqual(len(set(folders)), 8)
+        for index, folder in enumerate(folders):
+            self.assertTrue(folder.name.startswith('2026-12-08_12-00-00Z_codex_provider-model_'))
+            self.assertEqual((folder / 'notes.md').read_text(), str(index))
+
     def setUp(self):
         # Cada prueba tiene sus propios perfiles; el negativo no contamina a las demás.
         self.work = tempfile.TemporaryDirectory(prefix='general-tests-', dir=os.environ.get('PUBLIC', tempfile.gettempdir()))
@@ -31,16 +51,24 @@ class GeneralTests(unittest.TestCase):
             sentinel.write_text('personal hook; do not change')
             before = inventory(Path(personal))
             with patch.dict(os.environ, {'CODEX_HOME': personal}):
-                root = self.execute()
+                # G1 necesita la descarga de Godot; tiene su propia prueba.
+                root = self.execute('--case', *(case['id'] for case in LOCAL))
                 state = run.load(root / 'run.json')
                 self.assertFalse(Path(state['corpus']).is_relative_to(REPO))
                 self.assertFalse(root.is_relative_to(Path(state['corpus'])))
                 self.assertEqual(len(list((root / 'attempts').glob('*/*/*/result.json'))), 14)
-                for case in CASES:
+                controls = [run.load(path)['reused_from_run'] for path in (root / 'attempts').glob('*/*/*/control.json')]
+                self.assertEqual(controls.count(False), 2)
+                for case in LOCAL:
                     a, b = self.result(root, case['id']), self.result(root, case['id'], 'unicorn')
                     self.assertEqual(a['prompt_hash'], b['prompt_hash'])
                     self.assertEqual(a['corpus_hash'], b['corpus_hash'])
                     self.assertTrue(a['profile_validated'])
+                    if case['id'].startswith('M'):
+                        # La decisión solo está en la memoria: sin Unicorn no hay de dónde sacarla.
+                        self.assertEqual(a['grade']['status'], 'incorrect')
+                        self.assertEqual(b['grade']['status'], 'correct')
+                        continue
                     self.assertEqual(a['grade']['status'], 'partial' if case['id'].startswith('W') else 'correct')
                     self.assertEqual(a['tool_chars'], b['tool_chars'])
                     for variant in ('native', 'unicorn'):
@@ -104,9 +132,13 @@ class GeneralTests(unittest.TestCase):
         self.assertIsNone(metric['tool_chars'])
         self.assertIsNone(metric['usage'])
         self.assertNotIn('sk-abcdefghijklmnop', run.redact('Bearer sk-abcdefghijklmnop'))
+        cleaned = run.sanitized({'headers': {'Authorization': 'Bearer private'}, 'usage': {'input_tokens': 5}, 'text': '{"api_key":"private-value"}'})
+        self.assertEqual(cleaned['headers']['Authorization'], '[REDACTED]')
+        self.assertEqual(cleaned['usage']['input_tokens'], 5)
+        self.assertNotIn('private-value', cleaned['text'])
 
     def test_frozen_consignas(self):
-        spec = (REPO / '.litespec/specs/261208-bench-usos-generales/02-escenarios.md').read_text(encoding='utf-8')
+        spec = (REPO / '.litespec/archived/2612081200-bench-usos-generales/02-escenarios.md').read_text(encoding='utf-8')
         for case in CASES:
             self.assertIn('«' + case['prompt'] + '»', spec)
 
@@ -117,6 +149,51 @@ class GeneralTests(unittest.TestCase):
         with patch.dict(os.environ, {'GENERAL_SIMULATE': 'timeout'}):
             root = self.execute('--case', 'F1', '--timeout', '1')
         self.assertEqual(self.result(root, 'F1')['grade']['reason'], 'timeout')
+
+    def test_backend_profiles_do_not_collide_or_change_on_resume(self):
+        first = self.execute('--case', 'F1', '--preflight', '--windows-sandbox', 'mxc')
+        second = self.execute('--case', 'F1', '--preflight', '--windows-sandbox', 'elevated')
+        self.assertNotEqual(run.load(first / 'run.json')['auth_root'], run.load(second / 'run.json')['auth_root'])
+        with self.assertRaisesRegex(ValueError, 'backend'):
+            self.execute('--resume', str(first), '--preflight', '--windows-sandbox', 'elevated')
+
+    def test_grading_requires_relevant_passages(self):
+        workspace = Path(self.work.name) / 'case'
+        workspace.mkdir()
+        materialize(workspace, 'M2', 1)
+        response = {'answer': 'Faro usa CSV para el importador contable; Delta usa JSON.',
+                    'evidence': [{'source': 'unicorn recall', 'quote': 'Exportación: CSV para el importador contable.'}]}
+        self.assertEqual(grade('M2', response, workspace)['status'], 'correct')
+        response['evidence'][0]['quote'] = 'Otras decisiones: interfaz azul; reuniones los martes.'
+        self.assertEqual(grade('M2', response, workspace)['status'], 'partial')
+        materialize(workspace, 'F1', 1)
+        wrong = {'answer': '200 ms en config/production.toml', 'evidence': [
+            {'source': 'config/production.toml', 'quote': 'retry_delay_ms = 750'}]}
+        self.assertEqual(grade('F1', wrong, workspace)['status'], 'incorrect')
+
+    def test_godot_requires_explicit_download(self):
+        with self.assertRaisesRegex(ValueError, 'Falta el código de Godot'):
+            self.execute('--case', 'G1', '--preflight')
+
+    def test_manual_import_uses_same_grader_and_checks_metadata(self):
+        simulated = self.execute('--case', 'F1')
+        captures = Path(self.work.name) / 'captures'
+        for variant in ('native', 'unicorn'):
+            attempt = simulated / 'attempts/F1' / variant / '001'
+            run.save(captures / 'F1' / (variant + '.json'), {
+                'control_events': run.load(attempt / 'control.json')['events'],
+                'events': run.load(attempt / 'events.json'), 'response_s': 1,
+                'filesystem_verified': True, 'client_name': 'manual-fixture', 'client_version': 'manual-fixture',
+                'model': 'offline', 'effort': 'medium', 'timeout': 180, 'max_calls': 30})
+        fake = Path(self.work.name) / 'fake-bin/unicorn'
+        fake.parent.mkdir()
+        fake.write_text('fixture')
+        with patch('run.version', return_value='fixture'), patch('run.web_settings', return_value={}), patch('profiles.isolated_install', return_value=(str(fake), fake.parent)), contextlib.redirect_stdout(io.StringIO()):
+            root = run.main(['--agent', 'manual', '--client-name', 'manual-fixture', '--model', 'offline', '--case', 'F1',
+                             '--work-root', str(Path(self.work.name) / 'manual-work'),
+                             '--unicorn', str(fake), '--import-manual', str(captures)])
+        self.assertEqual(self.result(root, 'F1')['grade']['status'], 'correct')
+        self.assertEqual(self.result(root, 'F1')['client_version'], 'manual-fixture')
 
 
 if __name__ == '__main__':
