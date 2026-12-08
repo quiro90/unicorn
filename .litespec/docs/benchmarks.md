@@ -14,7 +14,7 @@ Lo medido son pruebas de desarrollo, no resultados definitivos. La medición com
 Código que solo existe en compilaciones de desarrollo. Nunca se activa en `unicorn_build` ni en una release:
 
 - **`test-loopback`** (`unicorn-core`): el cliente web deja pasar 127.0.0.1. Lo activan las pruebas de `unicorn-cli` (`[dev-dependencies]`).
-- **`dev-pace`** (`unicorn-core` y `unicorn-cli`): ritmo de la memoria de sesiones (`sessions/pace.rs`). La ausencia cuenta desde **1 min** sin entrada (no 10), y cada corrida agrega a `~/.unicorn/memory/sessions-pace.jsonl` una línea por evento (`start`, `loaded`, `check`, `block`, `round`, `stop`, con `at_ms`). Sin el feature, `pace::trace` es un cuerpo vacío y el registro no está en el binario.
+- **`dev-pace`** (`unicorn-core` y `unicorn-cli`): ritmo de la memoria de sesiones. La ausencia cuenta desde **1 min** sin entrada, no 10 (`sessions/pace.rs` `AWAY_AFTER`). Cada corrida agrega a `~/.unicorn/memory/sessions-pace.jsonl` una línea por evento (`start`, `loaded`, `check`, `block`, `round`, `stop`, con `at_ms`; `sessions/trace.rs`). Sin el feature, `trace::trace` es un cuerpo vacío y el registro no está en el binario.
 
   ```
   cargo build --release -p unicorn-cli --features dev-pace

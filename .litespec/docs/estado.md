@@ -24,7 +24,7 @@ Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario
 | `tmp/semantic.db` | caché de vectores cuando el proyecto no tiene índice | CLI | CLI |
 | `tmp/strikes.json` | strikes por proyecto | CLI | CLI |
 | `memory/sessions.db`, `sessions-events.jsonl` (y sus lotes `sessions-events.<pid>-<hora>.jsonl`), `sessions.lock` | memoria de sesiones ([memoria.md](memoria.md#memoria-de-sesiones)) | `unicorn memory sessions`, `recall` (eventos) | `recall`, hook, `unicorn memory` |
-| `memory/sessions-pace.jsonl` | ritmo de cada corrida de la memoria de sesiones (`pace::trace`); **solo existe con una compilación `--features dev-pace`** ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir)) | `unicorn memory sessions` | la persona |
+| `memory/sessions-pace.jsonl` | ritmo de cada corrida de la memoria de sesiones (`sessions/trace.rs`); **solo existe con una compilación `--features dev-pace`** ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir)) | `unicorn memory sessions` | la persona |
 | `memory/sessions-setup.json`, `memory/calibrate/` | intervalo y última calibración; registros de cada prueba de `llama-server` | Manager, `sessions-calibrate` | Manager, la persona |
 | `llama/<vulkan\|cpu\|metal>/`, `models/gemma-4-e4b/` | `llama-server` y el modelo de la memoria de sesiones | Manager | `unicorn memory sessions` |
 | `tmp/recent.json` | memoria corta: rutas mostradas o sugeridas a cada agente por proyecto durante `[memory] recent_secs` (sin texto) | CLI, hook | CLI, hook |

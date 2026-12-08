@@ -47,7 +47,7 @@ The Manager writes:
 - `~/.unicorn/bin/unicorn`, added to the user PATH, and a copy of the Manager next to it (`unicorn-manager`);
 - `~/.unicorn/unicorn.toml` with the language;
 - the two Blink models (~318 MB) in `~/.unicorn/models/`, downloaded from a pinned Hugging Face revision and verified with sha256;
-- with session memory on, `llama-server` in `~/.unicorn/llama/` (or one you already have), the Gemma model in `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` in `unicorn.toml` and a scheduled task (Task Scheduler, systemd user timer or LaunchAgent) that processes conversations every 15 minutes by default, while you are logged in and without opening the Manager (it skips on low battery or little free RAM);
+- with session memory on, `llama-server` in `~/.unicorn/llama/` (or one you already have), the Gemma model in `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` in `unicorn.toml` and a scheduled task (Task Scheduler, systemd user timer or LaunchAgent) that processes conversations every 15 minutes by default, while you are logged in and without opening the Manager (it skips on low battery or little free RAM). If the PC is idle and plugged in, the run keeps going with the model loaded instead of waiting for the next one; when you are back, it finishes the current block and stops;
 - each API key in the system secure store (Credential Manager, Keychain, Secret Service), never in a file;
 - for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries and keeps a `.bak-unicorn` backup. Codex asks once to approve the hook with `/hooks`;
 - a shortcut on the desktop and in the system menu: Start menu (Windows), `~/.local/share/applications` (Linux) or `~/Applications` (macOS).
@@ -156,8 +156,9 @@ server = "/path/to/llama-server"
 model = "/path/to/gemma-4-E4B-it-Q5_K_M.gguf"
 args = "-ngl 99 -ub 256 -fa off"   # flags chosen by calibration
 budget_mb = 500          # sessions.db cap (300–3072)
-max_blocks = 20          # per run
-max_minutes = 30
+max_blocks = 20          # per round
+max_minutes = 30         # the base round
+while_away = true        # PC idle and plugged in: keep going with more rounds, model loaded
 [ui]
 language = "en"          # language of `unicorn stats` (written by the Manager; default: the OS language); the AI always reads English
 ```

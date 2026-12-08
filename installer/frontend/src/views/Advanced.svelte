@@ -27,13 +27,23 @@
   let tab = $state<Tab>(app.takeTab(TABS, 'search'))
   let saving = $state(false)
   let confirmReset = $state(false)
+  // lo de la memoria de sesiones que no está en el catálogo, y cómo lo guarda Go cada uno (el
+  // intervalo reprograma la tarea; el tope y la opción escriben [sessions])
+  type SessionsValues = { interval: number; budget: number; whileAway: boolean }
+  type SessionsField = keyof SessionsValues
+  const SESSIONS_SAVE: { [K in SessionsField]: (v: SessionsValues[K]) => Promise<unknown> } = {
+    interval: (v) => ManagerService.SessionsSetInterval(v),
+    budget: (v) => ManagerService.SessionsSetBudget(v),
+    whileAway: (v) => ManagerService.SessionsSetWhileAway(v),
+  }
+  const SESSIONS_FIELDS = Object.keys(SESSIONS_SAVE) as SessionsField[]
   // lo de la memoria de sesiones se ve siempre, pero solo se edita con ella activa
-  let sessions = $state<{ enabled: boolean; interval: number; budget: number; whileAway: boolean } | null>(null)
+  let sessions = $state<({ enabled: boolean } & SessionsValues) | null>(null)
   const sessionsOn = $derived(!!sessions?.enabled)
   // lo editado sin guardar, por clave
   const draft = new SvelteMap<string, Value>()
-  // intervalo, tope y «seguir mientras no uso la PC» de la memoria de sesiones sin guardar
-  let sessionsDraft = $state<{ interval?: number; budget?: number; whileAway?: boolean }>({})
+  // lo de la memoria de sesiones sin guardar
+  let sessionsDraft = $state<Partial<SessionsValues>>({})
 
   // título y descripción breve de cada clave: qué hace y en qué afecta
   const texts: Record<string, [string, string, string, string]> = {
@@ -109,10 +119,9 @@
     return out
   })
   const pending = $derived([...draft.entries()].filter(([k, v]) => !same(v, item(k)?.value as Value)))
-  const newInterval = $derived(sessionsDraft.interval !== undefined && sessionsDraft.interval !== sessions?.interval ? sessionsDraft.interval : null)
-  const newBudget = $derived(sessionsDraft.budget !== undefined && sessionsDraft.budget !== sessions?.budget ? sessionsDraft.budget : null)
-  const newWhileAway = $derived(sessionsDraft.whileAway !== undefined && sessionsDraft.whileAway !== sessions?.whileAway ? sessionsDraft.whileAway : null)
-  const changes = $derived(pending.length + [newInterval, newBudget, newWhileAway].filter((v) => v !== null).length)
+  // los campos de sesiones con un borrador distinto de lo guardado
+  const sessionsChanged = $derived(SESSIONS_FIELDS.filter((k) => sessionsDraft[k] !== undefined && sessionsDraft[k] !== sessions?.[k]))
+  const changes = $derived(pending.length + sessionsChanged.length)
   const memoryGroup = (group: string) => (items ?? []).filter((s) => s.tab === 'memory' && s.group === group)
 
   load()
@@ -188,23 +197,23 @@
       }
     }
     if (pending.length) await attempt(() => ManagerService.SetAdvanced(Object.fromEntries(pending)), () => load())
-    if (newInterval !== null) {
-      const minutes = newInterval
-      await attempt(() => ManagerService.SessionsSetInterval(minutes), () => (sessionsDraft.interval = undefined))
-    }
-    if (newBudget !== null) {
-      const mb = newBudget
-      await attempt(() => ManagerService.SessionsSetBudget(mb), () => (sessionsDraft.budget = undefined))
-    }
-    if (newWhileAway !== null) {
-      const on = newWhileAway
-      await attempt(() => ManagerService.SessionsSetWhileAway(on), () => (sessionsDraft.whileAway = undefined))
+    for (const key of [...sessionsChanged]) {
+      await attempt(() => saveSessions(key), () => (sessionsDraft[key] = undefined))
     }
     await loadSessions()
     saving = false
     if (failed.length) app.say(failed.join(' · '), true)
     else app.say(app.t('Guardado', 'Saved'))
     return failed.length === 0
+  }
+
+  function saveSessions<K extends SessionsField>(key: K) {
+    return SESSIONS_SAVE[key](sessionsDraft[key] as SessionsValues[K])
+  }
+
+  // lo que muestra un campo de sesiones: el borrador o, si no hay, lo guardado
+  function sessionsValue<K extends SessionsField>(key: K): SessionsValues[K] | undefined {
+    return sessionsDraft[key] ?? sessions?.[key]
   }
 
   function discard() {
@@ -301,16 +310,30 @@
   </div>
 {/snippet}
 
-{#snippet choice(id: string, title: [string, string], text: [string, string], options: number[], unit: string, current: number, onpick: (v: number) => void)}
+{#snippet choice(key: 'interval' | 'budget', title: [string, string], text: [string, string], options: number[], unit: string)}
+  {@const id = `s-${key}`}
   <div class="listrow setting">
     <div class="body">
       <label for={id}><h3>{app.t(...title)}</h3></label>
       <p>{app.t(...text)}</p>
     </div>
     <div class="control">
-      <select {id} class="inline" value={current} disabled={!sessionsOn} onchange={(e) => onpick(Number(e.currentTarget.value))}>
+      <select {id} class="inline" value={sessionsValue(key) ?? 0} disabled={!sessionsOn} onchange={(e) => (sessionsDraft[key] = Number(e.currentTarget.value))}>
         {#each options as o}<option value={o}>{o} {unit}</option>{/each}
       </select>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet toggleRow(key: 'whileAway', configKey: string, title: [string, string], text: [string, string])}
+  <div class="listrow setting">
+    <div class="body">
+      <h3>{app.t(...title)}</h3>
+      <p>{app.t(...text)}</p>
+      <p class="key mono">{configKey}</p>
+    </div>
+    <div class="control">
+      <Toggle on={sessionsValue(key) ?? true} label={configKey} disabled={!sessionsOn} onchange={(on) => (sessionsDraft[key] = on)} />
     </div>
   </div>
 {/snippet}
@@ -338,22 +361,13 @@
           <button type="button" class="link" onclick={() => app.requestPage('memory', 'sessions')}>{app.t('Ir a Memorias', 'Go to Memories')}</button></span></div>
       {/if}
       <div class="list">
-        {@render choice('s-interval', ['Cada cuánto procesa', 'How often it runs'], ['Cada cuántos minutos se procesan las conversaciones que quedaron quietas.', 'Every how many minutes the conversations that went quiet are processed.'],
-          INTERVALS, 'min', sessionsDraft.interval ?? sessions?.interval ?? 0, (v) => (sessionsDraft.interval = v))}
-        {@render choice('s-budget', ['Tope de espacio', 'Space limit'], ['Cuánto pueden ocupar las notas. Al pasar el 90 % se olvida primero lo reemplazado y lo menos usado.', 'How much the notes may take. Past 90%, what was replaced and the least used go first.'],
-          SESSION_BUDGETS, 'MB', sessionsDraft.budget ?? sessions?.budget ?? 0, (v) => (sessionsDraft.budget = v))}
-        <div class="listrow setting">
-          <div class="body">
-            <h3>{app.t('Seguir procesando cuando no uso la PC', 'Keep processing while I am away')}</h3>
-            <p>{app.t('Si la PC lleva 10 minutos sin uso y está enchufada, sigue con lo pendiente sin esperar a la próxima corrida. Al volver, termina el bloque en curso y se detiene.',
-              'If the PC has been unused for 10 minutes and is plugged in, it keeps going with what is pending instead of waiting for the next run. When you are back, it finishes the current block and stops.')}</p>
-            <p class="key mono">sessions.while_away</p>
-          </div>
-          <div class="control">
-            <Toggle on={sessionsDraft.whileAway ?? sessions?.whileAway ?? true} label="sessions.while_away" disabled={!sessionsOn}
-              onchange={(on) => (sessionsDraft.whileAway = on)} />
-          </div>
-        </div>
+        {@render choice('interval', ['Cada cuánto procesa', 'How often it runs'], ['Cada cuántos minutos se procesan las conversaciones que quedaron quietas.', 'Every how many minutes the conversations that went quiet are processed.'],
+          INTERVALS, 'min')}
+        {@render choice('budget', ['Tope de espacio', 'Space limit'], ['Cuánto pueden ocupar las notas. Al pasar el 90 % se olvida primero lo reemplazado y lo menos usado.', 'How much the notes may take. Past 90%, what was replaced and the least used go first.'],
+          SESSION_BUDGETS, 'MB')}
+        {@render toggleRow('whileAway', 'sessions.while_away', ['Seguir procesando cuando no uso la PC', 'Keep processing while I am away'],
+          ['Si la PC lleva 10 minutos sin uso y está enchufada, sigue con lo pendiente sin esperar a la próxima corrida. Al volver, termina el bloque en curso y se detiene.',
+            'If the PC has been unused for 10 minutes and is plugged in, it keeps going with what is pending instead of waiting for the next run. When you are back, it finishes the current block and stops.'])}
         {#each memoryGroup('recall') as s (s.key)}{@render row(s, !sessionsOn)}{/each}
       </div>
     </section>

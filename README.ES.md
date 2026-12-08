@@ -47,7 +47,7 @@ El Manager escribe:
 - `~/.unicorn/bin/unicorn`, agregado al PATH del usuario, y al lado una copia del Manager (`unicorn-manager`);
 - `~/.unicorn/unicorn.toml` con el idioma;
 - los dos modelos Blink (~318 MB) en `~/.unicorn/models/`, descargados de una revisión fija de Hugging Face y verificados con sha256;
-- con la memoria de sesiones activada, `llama-server` en `~/.unicorn/llama/` (o uno que ya tengas), el modelo Gemma en `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` en `unicorn.toml` y una tarea programada (Programador de tareas, timer de systemd de usuario o LaunchAgent) que procesa las conversaciones cada 15 minutos por defecto, con tu sesión abierta y sin abrir el Manager (se saltea con batería baja o poca RAM libre);
+- con la memoria de sesiones activada, `llama-server` en `~/.unicorn/llama/` (o uno que ya tengas), el modelo Gemma en `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` en `unicorn.toml` y una tarea programada (Programador de tareas, timer de systemd de usuario o LaunchAgent) que procesa las conversaciones cada 15 minutos por defecto, con tu sesión abierta y sin abrir el Manager (se saltea con batería baja o poca RAM libre). Si la PC está inactiva y enchufada, la corrida sigue con el modelo cargado en vez de esperar a la próxima; al volver, termina el bloque en curso y se detiene;
 - cada clave de API en el almacén seguro del sistema (Administrador de credenciales, Llavero, Secret Service), nunca en un archivo;
 - para cada cliente, la skill y, si lo soporta, el hook. En el archivo de configuración de cada cliente escribe solo las entradas de `unicorn hook` y deja una copia `.bak-unicorn`. Codex pide aprobar el hook una vez con `/hooks`;
 - un acceso directo en el Escritorio y en el menú del sistema: Menú Inicio (Windows), `~/.local/share/applications` (Linux) o `~/Applications` (macOS).
@@ -156,8 +156,9 @@ server = "/ruta/a/llama-server"
 model = "/ruta/a/gemma-4-E4B-it-Q5_K_M.gguf"
 args = "-ngl 99 -ub 256 -fa off"   # flags que eligió la calibración
 budget_mb = 500          # tope de sessions.db (300–3072)
-max_blocks = 20          # por corrida
-max_minutes = 30
+max_blocks = 20          # por tanda
+max_minutes = 30         # la tanda base
+while_away = true        # PC inactiva y enchufada: sigue con más tandas, con el modelo cargado
 [ui]
 language = "es"          # idioma de `unicorn stats` (lo escribe el Manager; por defecto, el del sistema); la IA siempre lee inglés
 ```

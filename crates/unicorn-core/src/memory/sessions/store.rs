@@ -241,6 +241,11 @@ pub fn set_state(c: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn clear_state(c: &Connection, key: &str) -> Result<()> {
+    c.execute("DELETE FROM state WHERE key = ?1", [key])?;
+    Ok(())
+}
+
 // ---- tamaño ----
 
 /// Bytes en uso: páginas menos las libres (lo borrado se cuenta como libre antes del vacuum).
