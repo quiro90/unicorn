@@ -19,8 +19,6 @@
   const agents = $derived(app.state?.clients?.filter((c) => c.selected).length ?? 0)
   const services = $derived(app.state?.providers?.filter((p) => p.configured).length ?? 0)
   const modelsOk = $derived((diag?.models ?? []).filter((m) => !m.sessions).every((m) => m.present))
-  const delivered = $derived(total ? total.tokensOut + total.tokensAvoided : 0)
-  const savedPct = $derived(delivered ? Math.round((100 * (total?.tokensAvoided ?? 0)) / delivered) : 0)
 </script>
 
 <section class="glass hero">
@@ -46,9 +44,9 @@
   {#if total}
     <div class="glass card">
       <h2>{app.t('Uso', 'Usage')}</h2>
-      <small>{app.t('Tokens evitados frente a entregados al agente', 'Tokens avoided versus delivered to the agent')}</small>
-      <div class="split" role="img" aria-label={`${savedPct}%`}><i class="a" style="width:{savedPct}%"></i><i class="b" style="width:{100 - savedPct}%"></i></div>
-      <p>{savedPct}% {app.t('evitado', 'avoided')} · {fmt.num(total.queries)} {app.t('consultas', 'queries')} · {fmt.ms(total.avgMs)} {app.t('de media', 'average')} · {total.cacheHitPct}% {app.t('de caché', 'cache')}</p>
+      <small>{app.t('Tokens ahorrados frente a lo que habría recibido el agente', 'Tokens saved versus what the agent would have received')}</small>
+      <div class="split" role="img" aria-label={`${total.savedPct}%`}><i class="a" style="width:{total.savedPct}%"></i><i class="b" style="width:{100 - total.savedPct}%"></i></div>
+      <p>{total.savedPct}% {app.t('ahorrado', 'saved')} · {fmt.num(total.queries)} {app.t('consultas', 'queries')} · {fmt.ms(total.avgMs)} {app.t('de media', 'average')} · {total.cacheHitPct}% {app.t('de caché', 'cache')}</p>
       <div class="foot"><button type="button" class="btn small" onclick={() => app.go('stats')}>{app.t('Ver estadísticas', 'See statistics')}<Icon name="arrow" /></button></div>
     </div>
   {/if}

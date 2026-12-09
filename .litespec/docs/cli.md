@@ -90,11 +90,31 @@ Si el agente repite una búsqueda dentro de la ventana de la [memoria corta](mem
 
 `~/.unicorn/unicorn.toml` y `.unicorn/unicorn.toml` del proyecto (el más cercano hacia arriba; `~/.unicorn` nunca cuenta como proyecto, ni con `UNICORN_HOME` redirigido), campo a campo (se fusionan las tablas antes de leerlas; una lista del proyecto reemplaza entera la del usuario; cada archivo se valida por separado y el error lo nombra): `[output]` (también `related_max` 3 y `often_used_max` 3: largo de cada anexo, 0 lo apaga), `[search]` (`max_files` 300, `test_weight` 0.6, `noise_weight` 0.5, `docs_weight` 0.75, `omit_unrelated_from` 2 y `exclude`, ver [busqueda.md](busqueda.md)), `[recall]` (`topics` 3, `tokens` 600), `[semantic]` (`candidates` 30, `timeout_secs` 15, `idle_minutes` 2; solo en el archivo del usuario, [semantica.md](semantica.md)), `[run]`, `[strikes]`, `[web]` ([fuentes.md](fuentes.md); el modelo y la URL de cada API van aparte, en `apis.toml`), `[memory] relations_mb` (300 por defecto, entre 300 y 1024) y `recent_secs` (120, entre 30 y 900: [memoria corta](memoria.md#memoria-corta-memoryrecentrs-agentrs)), `[sessions]` (`enabled`, `server`, `model`, `args`, `budget_mb` 300–3072, `max_blocks` 20 por tanda, `max_minutes` 30 de la tanda base, `while_away` `true`: más tandas con la PC inactiva, ver [memoria.md](memoria.md#corrida-unicorn-memory-sessions-la-lanza-la-tarea-programada); solo en el archivo del usuario, en uno de proyecto es un error) y `[ui] language` (`es` o `en`, solo para `stats`; sin la clave, el del sistema: `es*` → `es`, si no `en`). Cada clave numérica tiene su rango en `config::BOUNDS` (lo usa también el Manager); un valor fuera de rango es un error. Los pesos internos calibrados con `admin eval` no se configuran. Dónde se busca: [estado.md](estado.md).
 
-## Estadísticas (`stats.rs`, `unicorn-cli/src/stats_view/`)
+## Estadísticas (`stats/`, `unicorn-cli/src/stats_view/`)
 
-- `run::execute_in_measured` mide cada consulta sin cambiar la salida: tiempo, archivos y fragmentos (`stats::note_page`), caracteres entregados, tamaño del archivo top, aciertos de caché (`stats::note_cache`).
-- `stats::record` lee `stats.json`, suma y escribe a un temporal que renombra; si falla, descarta esa actualización (nunca lo acumulado). Por proyecto: consultas, ms e histograma de 16 rangos, archivos, fragmentos, tokens entregados y evitados (archivo top − entregado), búsquedas e intentos (consulta parecida dentro de 10 minutos), huella de 8 hashes de raíces (nunca texto), caché e índice (`admin index` → `stats::record_index`). `UNICORN_STATS=0` lo desactiva.
-- **Vista** (`unicorn stats` y `admin stats [--reset]`): secciones a la izquierda y links de donación; a la derecha, la mascota en medios bloques de 24 bits con una frase al azar del idioma de `[ui]`. Nunca corta texto: si no entra va arriba, y con menos de 30 columnas no se muestra. Anima ~2,5 s si entra en la pantalla. Con salida redirigida o `NO_COLOR`: texto plano.
+- Módulos de `stats/`:
+  - `mod.rs`: API y `apply`;
+  - `project.rs`: acumulado, intentos y crudo de la búsqueda en curso;
+  - `usage.rs`: `Kind` y `Usage`, la única cuenta de ahorro;
+  - `measure.rs`: la anotación por hilo;
+  - `fingerprint.rs`: la huella;
+  - `store.rs`: el archivo.
+- `run::execute_in_measured` mide cada consulta sin cambiar la salida: tiempo, archivos y fragmentos (`stats::note_page`), caracteres entregados, tipo y crudo (`stats::note_raw`) y aciertos de caché (`stats::note_cache`).
+- **Crudo:** lo que habría dado la herramienta sola, con lo que ya está en memoria.
+  - Salidas locales: `Found::raw_chars`, anotado una vez en `run::note_found`, que decide el tipo: `search`, `list`, `read`, o `document` si la ruta es `content::is_opaque`.
+  - Web: el texto entero de la página leída, o de las páginas con extracto (`Wsm.raw_chars`), más la respuesta de la API.
+  - Sin anotación (errores, descargas): `other`, con crudo = entregado.
+  - Tope por llamada: `RAW_CAP_TOKENS` (25 000).
+- **Una búsqueda** (consulta parecida dentro de 10 minutos) suma el crudo de su intento mayor (`Project::track_search`) y el entregado de todos sus intentos. Si hace falta reintentar, el ahorro baja.
+- **Hook:** `stats::record_reduced(root, before, after)` anota `hook` con los tokens exactos.
+- **Escritura:** `stats::record` bloquea `stats.lock` (`try_lock`; si está ocupado, descarta la muestra sin esperar), lee `stats.json`, suma y escribe a un temporal que renombra. Si falla, descarta esa actualización (nunca lo acumulado). Un archivo de otra `v` se descarta y se empieza de cero.
+- **Por proyecto se guarda:**
+  - consultas, ms e histograma de 16 rangos, archivos y fragmentos;
+  - búsquedas e intentos, y la huella de 8 hashes de raíces (nunca texto);
+  - caché e índice (`admin index` → `stats::record_index`);
+  - `kinds`: llamadas, crudo y entregado por tipo. Es la única fuente de los tokens; ahorro = crudo − entregado.
+- `UNICORN_STATS=0` lo desactiva.
+- **Vista** (`unicorn stats` y `admin stats [--reset]`): "Tokens entregados" son los de las consultas (sin el hook). "Tokens ahorrados" da el total y una línea por tipo con llamadas. Secciones a la izquierda y links de donación; a la derecha, la mascota en medios bloques de 24 bits con una frase al azar del idioma de `[ui]`. Nunca corta texto: si no entra va arriba, y con menos de 30 columnas no se muestra. Anima ~2,5 s si entra en la pantalla. Con salida redirigida o `NO_COLOR`: texto plano.
 
 ## Tests
 

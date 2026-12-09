@@ -18,7 +18,7 @@ Unicorn keeps two local memories for each project. **File memory** learns which 
 - **Agent integration:** every client (14 in total) gets a short skill, and those that allow it also get a **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… go through Unicorn on their own, the agent's own web search (WebSearch, WebFetch) is sent to `unicorn web`, and each session starts with the short usage guide (plus, with session memory on, the project's open topics).
 - **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, `.env*` files, keys and certificates never appear in results, and session memory masks secrets (API keys, tokens, `Bearer …`, passwords, private keys) before the local model reads a conversation. Unicorn only goes online when the agent runs `unicorn web`, `curl`, `wget` or `Invoke-WebRequest`; local search and both memories never leave your machine.
 
-> **Experimental (v0.5.8).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.5.9).** Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## How Unicorn uses models
 
@@ -163,7 +163,7 @@ while_away = true        # PC idle and plugged in: keep going with more rounds, 
 language = "en"          # language of `unicorn stats` (written by the Manager; default: the OS language); the AI always reads English
 ```
 
-**Local stats:** `unicorn stats` shows all projects (with a path, just that one): queries, searches and tries per search, average and p95 time, files and snippets per query, tokens delivered, tokens avoided (an estimate: the top file of each search, not read in full), cache and indexing. `unicorn admin stats --reset` clears them (with `--all`, every project). Only numbers are kept, in `~/.unicorn/stats.json`: never queries or code, and nothing leaves your machine. `UNICORN_STATS=0` turns them off.
+**Local stats:** `unicorn stats` shows all projects (with a path, just that one): queries, searches and tries per search, average and p95 time, files and snippets per query, tokens delivered, tokens saved (what each tool would have printed on its own minus what Unicorn delivered, roughly, by kind: search, list, read, document, web and the AI's own commands), cache and indexing. `unicorn admin stats --reset` clears them (with `--all`, every project). Only numbers are kept, in `~/.unicorn/stats.json`: never queries or code, and nothing leaves your machine. `UNICORN_STATS=0` turns them off.
 
 Keys live in the system secure store (Credential Manager, Keychain, Secret Service) under each provider's id (`UNICORN_KEY_GEMINI`, `UNICORN_KEY_BRAVE`…); an environment variable with the same name takes priority.
 

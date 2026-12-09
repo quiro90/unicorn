@@ -369,6 +369,7 @@ fn local(
         recent: recent.as_ref(),
         suggested: Default::default(),
     };
+    note_found(&out.found);
     let (text, shown) = match &out.found {
         Found::Lines(hits) => paging.lines(hits),
         Found::Files(files) => paging.files(files),
@@ -385,6 +386,19 @@ fn local(
         recent.save();
     }
     Ok(text)
+}
+
+/// Anota para las estadísticas el tipo de la consulta y lo que habría dado la herramienta sola.
+fn note_found(found: &Found) {
+    let kind = match found {
+        Found::Lines(_) => crate::stats::Kind::Search,
+        Found::Files(_) | Found::Counts(_) => crate::stats::Kind::List,
+        Found::Content(c) if c.path.as_deref().is_some_and(crate::content::is_opaque) => {
+            crate::stats::Kind::Document
+        }
+        Found::Content(_) => crate::stats::Kind::Read,
+    };
+    crate::stats::note_raw(kind, found.raw_chars());
 }
 
 /// Lo que ya se le dio a este agente va al final, en su orden. Devuelve la línea que lo dice

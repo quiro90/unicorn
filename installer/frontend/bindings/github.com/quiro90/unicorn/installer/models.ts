@@ -71,6 +71,18 @@ export interface Diagnostics {
 }
 
 /**
+ * KindStats es el ahorro de un tipo de llamada.
+ */
+export interface KindStats {
+    "kind": string;
+    "calls": number;
+    "raw": number;
+    "out": number;
+    "saved": number;
+    "savedPct": number;
+}
+
+/**
  * LlamaBuildOption es una build del catálogo para este sistema.
  */
 export interface LlamaBuildOption {
@@ -279,18 +291,27 @@ export interface ProjectStats {
     "avgMs": number;
     "latency": number[];
     "files": number;
-    "tokensOut": number;
-    "tokensAvoided": number;
     "searches": number;
     "cacheHitPct": number;
     "indexRuns": number;
     "indexMs": number;
 
     /**
-     * ReducedRuns: salidas de comandos que la IA corrió por su cuenta y unicorn achicó.
+     * TokensOut es lo entregado al responder consultas (sin el hook).
      */
-    "reducedRuns": number;
-    "reducedTokens": number;
+    "tokensOut": number;
+
+    /**
+     * TokensRaw, TokensSaved y SavedPct suman todos los tipos, el hook incluido.
+     */
+    "tokensRaw": number;
+    "tokensSaved": number;
+    "savedPct": number;
+
+    /**
+     * Kinds son los tipos con llamadas, en el orden de statsKinds.
+     */
+    "kinds": KindStats[] | null;
 }
 
 /**
@@ -575,8 +596,8 @@ export interface UninstallPreview {
 }
 
 /**
- * installation es la skill o los hooks de un cliente, o el acceso directo. File es la clave del
- * registro.
+ * installation es la skill o los hooks de un cliente, o el acceso directo. La clave del registro
+ * es Client y File: una carpeta de skills compartida tiene una entrada por cliente.
  */
 export interface installation {
     "client": string;

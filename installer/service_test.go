@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -237,13 +238,15 @@ func TestStatsReadsTheFileWithoutWriting(t *testing.T) {
 	if got := readStats(home); got.Available || got.Reason != "missing" {
 		t.Fatalf("sin archivo: %+v", got)
 	}
-	writeText(t, statsPath(home), `{"v":2,"projects":{}}`)
+	writeText(t, statsPath(home), `{"v":1,"projects":{"/a":{"tokens_avoided":150}}}`)
 	if got := readStats(home); got.Available || got.Reason != "format" {
 		t.Fatalf("otra versión: %+v", got)
 	}
-	writeText(t, statsPath(home), `{"v":1,"projects":{
-		"/a":{"since":100,"last":200,"queries":4,"ms_total":400,"ms_hist":[1,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0],"tokens_out":50,"tokens_avoided":150,"searches":2,"cache_hit":3,"cache_miss":1},
-		"/b":{"since":50,"last":150,"queries":6,"ms_total":120,"ms_hist":[0,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"tokens_out":10,"tokens_avoided":0,"searches":1,"cache_hit":0,"cache_miss":4}}}`)
+	writeText(t, statsPath(home), `{"v":2,"projects":{
+		"/a":{"since":100,"last":200,"queries":4,"ms_total":400,"ms_hist":[1,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0],"searches":2,"cache_hit":3,"cache_miss":1,
+			"kinds":{"read":{"calls":4,"raw":1000,"out":200},"hook":{"calls":1,"raw":500,"out":100}}},
+		"/b":{"since":50,"last":150,"queries":6,"ms_total":120,"ms_hist":[0,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"searches":1,"cache_hit":0,"cache_miss":4,
+			"kinds":{"search":{"calls":6,"raw":100,"out":300},"read":{"calls":0,"raw":0,"out":0}}}}}`)
 	before := readText(t, statsPath(home))
 	got := readStats(home)
 	if !got.Available || len(got.Projects) != 2 || got.Projects[0].Path != "/b" {
@@ -251,11 +254,28 @@ func TestStatsReadsTheFileWithoutWriting(t *testing.T) {
 	}
 	total := got.Total
 	if total.Queries != 10 || total.AvgMS != 52 || total.Since != 50 || total.Last != 200 ||
-		total.TokensAvoided != 150 || total.CacheHitPct != 37 || total.Latency[1] != 6 || total.Latency[6] != 3 {
+		total.CacheHitPct != 37 || total.Latency[1] != 6 || total.Latency[6] != 3 {
 		t.Errorf("total: %+v", total)
 	}
-	if got.Projects[1].AvgMS != 100 || got.Projects[1].CacheHitPct != 75 {
-		t.Errorf("proyecto /a: %+v", got.Projects[1])
+	// el ahorro neto suma todos los tipos; lo entregado al responder deja afuera el hook
+	if total.TokensRaw != 1600 || total.TokensSaved != 1000 || total.SavedPct != 63 || total.TokensOut != 500 {
+		t.Errorf("ahorro total: %+v", total)
+	}
+	wantKinds := []KindStats{
+		{Kind: "search", Calls: 6, Raw: 100, Out: 300, Saved: 0, SavedPct: 0},
+		{Kind: "read", Calls: 4, Raw: 1000, Out: 200, Saved: 800, SavedPct: 80},
+		{Kind: "hook", Calls: 1, Raw: 500, Out: 100, Saved: 400, SavedPct: 80},
+	}
+	if !reflect.DeepEqual(total.Kinds, wantKinds) {
+		t.Errorf("tipos: %+v", total.Kinds)
+	}
+	a := got.Projects[1]
+	if a.AvgMS != 100 || a.CacheHitPct != 75 || a.TokensSaved != 1200 || len(a.Kinds) != 2 {
+		t.Errorf("proyecto /a: %+v", a)
+	}
+	// un tipo sin llamadas no se muestra
+	if b := got.Projects[0]; len(b.Kinds) != 1 || b.SavedPct != 0 {
+		t.Errorf("proyecto /b: %+v", b)
 	}
 	if readText(t, statsPath(home)) != before {
 		t.Error("readStats no debe escribir")

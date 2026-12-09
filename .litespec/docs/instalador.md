@@ -117,7 +117,7 @@ Una instalación interrumpida muestra la causa, **Reintentar** (el mismo pedido:
 
 ### Resumen y Estadísticas
 
-- Resumen: métricas, **Uso** (tokens evitados frente a entregados, consultas, tiempo medio y caché; solo si hay `stats.json`), **Estado de instalación** (CLI, Blink, memoria de sesiones con el motor en uso, búsqueda web) y accesos rápidos. No se muestran funciones que no existen.
+- Resumen: métricas, **Uso** (% de tokens ahorrados frente a lo que habría recibido el agente, consultas, tiempo medio y caché; solo si hay `stats.json`), **Estado de instalación** (CLI, Blink, memoria de sesiones con el motor en uso, búsqueda web) y accesos rápidos. No se muestran funciones que no existen.
 
 ### Avanzado (`advanced.go`, `views/Advanced.svelte`)
 
@@ -134,7 +134,13 @@ Una instalación interrumpida muestra la causa, **Reintentar** (el mismo pedido:
 
 ### Estadísticas, diagnóstico y modelos
 
-- `stats.go` lee `stats.json` **sin escribirlo** (`v: 1`): totales y por proyecto (consultas, búsquedas, tiempo medio, histograma de 16 rangos, tokens entregados y evitados, % de caché, indexaciones). Sin archivo → `reason: missing`; otra versión o JSON inválido → `reason: format`. No hay datos por día ni por agente.
+- `stats.go` lee `stats.json` **sin escribirlo** (`v: 2`): totales y por proyecto.
+  - Cifras: consultas, búsquedas, tiempo medio, histograma de 16 rangos, % de caché e indexaciones.
+  - Tokens: entregados al responder (sin el hook); crudo, ahorrados y % de todos los tipos; y `kinds`, una fila por tipo con llamadas, en el orden de `statsKinds`.
+  - `statsUsage` es la única cuenta de ahorro en Go; los porcentajes se calculan ahí (`finish`), no en las vistas.
+  - Sin archivo → `reason: missing`; otra versión o JSON inválido → `reason: format`.
+  - No hay datos por día ni por agente.
+- Estadísticas (`views/Stats.svelte`): un selector **Todos | proyecto** en la cabecera, o un clic en la fila del proyecto, elige qué cifras mostrar (el total y cada proyecto traen lo mismo). Muestra la tabla **Por tipo** (llamadas, sin Unicorn, entregados, ahorrados, %) y **Por proyecto**.
 - `diagnostics.go`: `unicorn --version` (tope de 5 s), si existen binario, Manager, `unicorn.toml`, `stats.json` y los dos accesos directos, PATH, y por modelo si están sus archivos con el tamaño del catálogo (el sha256 lo comprueba `VerifyModels`). Si el GGUF de `[sessions] model` está en disco, suma esa entrada con `sessions: true`; «Revisar modelos» no la toca (su descarga y su sha256 son de `sessions.go`) e Instalados muestra Gemma desde `SessionsPlan`. El estado del daemon no se informa.
 - Catálogo embebido `models.json`: `blink-code-16M` (~63 MB) y `blink-multilingual-64M` (~255 MB; MB de 1.048.576 bytes, como en la pantalla), revisión fija de Hugging Face, tamaño y sha256 por archivo. Se descarga a `<archivo>.part` y se renombra solo si el sha256 coincide; lo correcto se reutiliza.
 

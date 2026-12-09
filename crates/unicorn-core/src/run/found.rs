@@ -44,6 +44,26 @@ impl Found {
             Found::Content(c) => c.lines.is_empty(),
         }
     }
+
+    /// Caracteres que habría impreso la herramienta sola, en su formato (`ruta:línea:texto`,
+    /// `ruta`, `ruta:n` o las líneas), con el salto de línea de cada una.
+    pub fn raw_chars(&self) -> usize {
+        let len = |s: &str| s.chars().count();
+        match self {
+            Found::Lines(hits) => hits
+                .iter()
+                .map(|h| len(&h.path) + digits(u64::from(h.line)) + len(&h.text) + 3)
+                .sum(),
+            Found::Files(files) => files.iter().map(|f| len(f) + 1).sum(),
+            Found::Counts(counts) => counts.iter().map(|(p, n)| len(p) + digits(*n) + 2).sum(),
+            Found::Content(c) => c.lines.iter().map(|l| len(l) + 1).sum(),
+        }
+    }
+}
+
+/// Cifras de `n` en decimal.
+fn digits(n: u64) -> usize {
+    n.checked_ilog10().map_or(1, |d| d as usize + 1)
 }
 
 /// Salida de una herramienta, ya leída.
@@ -171,5 +191,26 @@ mod tests {
             vec![("a.rs".into(), 3), ("b:c.rs".into(), 4)]
         );
         assert_eq!(parse_files(&s(&["./x/y.rs", ""]), cwd), vec!["x/y.rs"]);
+    }
+
+    #[test]
+    fn raw_size_is_what_the_tool_would_print() {
+        let hit = Hit {
+            path: "a.rs".into(),
+            line: 12,
+            text: "fn x()".into(),
+            context: false,
+        };
+        // "a.rs:12:fn x()\n"
+        assert_eq!(Found::Lines(vec![hit]).raw_chars(), 15);
+        assert_eq!(Found::Files(s(&["a.rs", "b/"])).raw_chars(), 8);
+        assert_eq!(Found::Counts(vec![("a.rs".into(), 0)]).raw_chars(), 7);
+        let content = Content {
+            path: None,
+            first_line: 1,
+            lines: s(&["ñu", ""]),
+            total_lines: None,
+        };
+        assert_eq!(Found::Content(content).raw_chars(), 4);
     }
 }

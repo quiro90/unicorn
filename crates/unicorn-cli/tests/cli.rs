@@ -296,7 +296,7 @@ fn a_large_listing_that_already_ran_comes_back_reduced() {
     assert_eq!(replaced["stderr"], "aviso");
     assert_eq!(replaced["isImage"], false);
     let stats = std::fs::read_to_string(home.0.join("stats.json")).unwrap();
-    assert!(stats.contains("\"reduced_runs\":1"), "{stats}");
+    assert!(stats.contains("\"hook\":{\"calls\":1"), "{stats}");
 
     // Copilot CLI: `toolArgs` como texto JSON y `modifiedResult`
     let copilot = json!({"cwd": cwd, "toolName": "bash",

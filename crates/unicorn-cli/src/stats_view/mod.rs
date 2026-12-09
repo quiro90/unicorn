@@ -171,9 +171,14 @@ fn show(window: &Window, phrase: &str, term: Term) {
 mod tests {
     use super::text::{DONATIONS, PHRASES_EN, PHRASES_ES};
     use super::*;
+    use unicorn_core::stats::{Kind, Usage};
 
     const ES: Lang = Lang { es: true };
     const EN: Lang = Lang { es: false };
+
+    fn usage(calls: u64, raw: u64, out: u64) -> Usage {
+        Usage { calls, raw, out }
+    }
 
     fn sample_project() -> Project {
         Project {
@@ -184,8 +189,6 @@ mod tests {
             ms_hist: [0, 0, 0, 10, 100, 250, 40, 12, 0, 0, 0, 0, 0, 0, 0, 0],
             files: 1_730,
             parts: 2_513,
-            tokens_out: 410_000,
-            tokens_avoided: 1_900_000,
             searches: 229,
             tries_min: 1,
             tries_max: 3,
@@ -194,8 +197,13 @@ mod tests {
             cache_miss: 120,
             index_runs: 12,
             index_ms: 16_800,
-            reduced_runs: 7,
-            reduced_tokens: 52_000,
+            kinds: [
+                (Kind::Search, usage(300, 1_900_000, 300_000)),
+                (Kind::Read, usage(100, 600_000, 100_000)),
+                (Kind::Web, usage(12, 120_000, 10_000)),
+                (Kind::Hook, usage(7, 60_000, 8_000)),
+            ]
+            .into(),
             ..Project::default()
         }
     }
@@ -250,12 +258,12 @@ Por consulta
 Tokens entregados
 ~410 k (promedio ~995 por consulta)
 
-Tokens evitados (estimado)
-~1,9 M
-archivo top de cada búsqueda no leído entero
-
-Salidas achicadas
-7 · ~52 k tokens ahorrados
+Tokens ahorrados
+~2,3 M · 84 % de lo que habría recibido
+búsqueda: ~1,6 M · 84 % (300 llamadas)
+lectura: ~500 k · 83 % (100 llamadas)
+web: ~110 k · 92 % (12 llamadas)
+salidas de la IA: ~52 k · 87 % (7 llamadas)
 
 Caché
 71 % aciertos (300 de 420)
@@ -286,12 +294,12 @@ Per query
 Tokens delivered
 ~410 k (average ~995 per query)
 
-Tokens avoided (estimate)
-~1.9 M
-top file of each search not read in full
-
-Reduced outputs
-7 · ~52 k tokens saved
+Tokens saved
+~2.3 M · 84 % of what it would have received
+search: ~1.6 M · 84 % (300 calls)
+read: ~500 k · 83 % (100 calls)
+web: ~110 k · 92 % (12 calls)
+AI outputs: ~52 k · 87 % (7 calls)
 
 Cache
 71 % hits (300 of 420)

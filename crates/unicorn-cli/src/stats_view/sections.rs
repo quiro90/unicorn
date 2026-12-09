@@ -1,5 +1,5 @@
 //! Las secciones de la ventana: cada una es un título (es/en) y sus métricas.
-use unicorn_core::stats::{self, Project};
+use unicorn_core::stats::{self, Project, Usage};
 
 use super::layout::{Line, Style, Window, line};
 use super::text::{Lang, date};
@@ -7,17 +7,12 @@ use super::text::{Lang, date};
 type Metrics = fn(&Project, Lang) -> Vec<Line>;
 
 /// Las secciones, en orden: título en español, en inglés y sus métricas.
-const SECTIONS: [(&str, &str, Metrics); 8] = [
+const SECTIONS: [(&str, &str, Metrics); 7] = [
     ("Consultas", "Queries", queries),
     ("Tiempo", "Time", time),
     ("Por consulta", "Per query", per_query),
     ("Tokens entregados", "Tokens delivered", tokens_out),
-    (
-        "Tokens evitados (estimado)",
-        "Tokens avoided (estimate)",
-        tokens_avoided,
-    ),
-    ("Salidas achicadas", "Reduced outputs", reduced),
+    ("Tokens ahorrados", "Tokens saved", tokens_saved),
     ("Caché", "Cache", cache),
     ("Índice", "Index", index),
 ];
@@ -108,36 +103,50 @@ fn per_query(p: &Project, lang: Lang) -> Vec<Line> {
 }
 
 fn tokens_out(p: &Project, lang: Lang) -> Vec<Line> {
+    let out = p.queries_usage().out;
     vec![metric(format!(
         "~{} ({} ~{} {})",
-        lang.compact(p.tokens_out),
+        lang.compact(out),
         lang.t("promedio", "average"),
-        lang.compact(per_q(p, p.tokens_out).round() as u64),
+        lang.compact(per_q(p, out).round() as u64),
         lang.t("por consulta", "per query")
     ))]
 }
 
-fn tokens_avoided(p: &Project, lang: Lang) -> Vec<Line> {
-    vec![
-        metric(format!("~{}", lang.compact(p.tokens_avoided))),
-        note(lang.t(
-            "archivo top de cada búsqueda no leído entero",
-            "top file of each search not read in full",
-        )),
-    ]
+/// Lo ahorrado frente a lo que habría dado cada herramienta sola: el total y, debajo, cada tipo
+/// usado (también los que no ahorran: eso también es información).
+fn tokens_saved(p: &Project, lang: Lang) -> Vec<Line> {
+    let total = p.usage();
+    if total.calls == 0 {
+        return vec![metric(lang.t("nada todavía", "nothing yet"))];
+    }
+    let mut lines = vec![metric(format!(
+        "{} {}",
+        amount(&total, lang),
+        lang.t(
+            "de lo que habría recibido",
+            "of what it would have received"
+        )
+    ))];
+    lines.extend(p.kinds.iter().map(|(kind, u)| {
+        note(format!(
+            "{}: {} ({} {})",
+            lang.kind(*kind),
+            amount(u, lang),
+            lang.compact(u.calls),
+            if u.calls == 1 {
+                lang.t("llamada", "call")
+            } else {
+                lang.t("llamadas", "calls")
+            }
+        ))
+    }));
+    lines
 }
 
-/// Salidas de comandos que la IA corrió por su cuenta y el hook post-ejecución achicó.
-fn reduced(p: &Project, lang: Lang) -> Vec<Line> {
-    vec![metric(match p.reduced_runs {
-        0 => lang.t("ninguna todavía", "none yet").to_owned(),
-        n => format!(
-            "{} · ~{} {}",
-            lang.compact(n),
-            lang.compact(p.reduced_tokens),
-            lang.t("tokens ahorrados", "tokens saved")
-        ),
-    })]
+/// `~1,9 M · 82 %`: tokens ahorrados y su porcentaje del crudo.
+fn amount(u: &Usage, lang: Lang) -> String {
+    format!("~{} · {} %", lang.compact(u.saved()), u.saved_pct())
 }
 
 fn cache(p: &Project, lang: Lang) -> Vec<Line> {

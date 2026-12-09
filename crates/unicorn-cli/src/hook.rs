@@ -153,8 +153,7 @@ fn post_tool_main(args: &[String], event: Option<&Value>) {
     }
     if let Some(r) = reduced {
         let root = unicorn_core::stats::project_root(&ran.cwd);
-        let saved = r.tokens_before.saturating_sub(r.tokens_after);
-        unicorn_core::stats::record_reduced(&root, saved as u64);
+        unicorn_core::stats::record_reduced(&root, r.tokens_before as u64, r.tokens_after as u64);
     }
 }
 

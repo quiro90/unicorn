@@ -12,6 +12,7 @@ export type {
     ClientState,
     DataGroup,
     Diagnostics,
+    KindStats,
     LlamaBuildOption,
     LlamaInventory,
     LlamaServer,

@@ -6,6 +6,7 @@ use super::found::Found;
 use super::tool::Tool;
 use super::{builtin, exec, execute_in, execute_in_measured, real};
 use crate::config::Run;
+use crate::stats::Kind;
 use crate::tokens::estimate_tokens;
 
 fn s(v: &[&str]) -> Vec<String> {
@@ -353,17 +354,23 @@ fn measuring_counts_what_the_page_showed() {
         "medir no cambia la salida"
     );
     assert!(sample.files > 0 && sample.parts > 0, "{sample:?}");
-    assert!(
-        sample.top_bytes > 0 && !sample.fingerprint.is_empty(),
-        "{sample:?}"
-    );
+    assert!(!sample.fingerprint.is_empty(), "{sample:?}");
     assert_eq!(sample.chars_out, out.chars().count());
-    // el texto tal cual no anota: 0 archivos, 0 fragmentos y sin archivo top
+    assert_eq!(sample.kind, Kind::Search);
+    assert!(sample.raw_chars > 0, "{sample:?}");
+    // el texto tal cual no anota archivos ni fragmentos, pero su crudo es el archivo entero
     let (_, plain) = execute_in_measured(&s(&["cat", "src/layer.rs"]), &cwd).unwrap();
+    assert_eq!((plain.files, plain.parts, plain.kind), (0, 0, Kind::Read));
+    let file = std::fs::read_to_string(cwd.join("src/layer.rs")).unwrap();
     assert_eq!(
-        (plain.files, plain.parts, plain.top_bytes),
-        (0, 0, 0),
-        "{plain:?}"
+        plain.raw_chars,
+        file.lines().map(|l| l.chars().count() + 1).sum::<usize>()
+    );
+    // un error no da una salida medible: su crudo es lo entregado
+    let (out, missing) = execute_in_measured(&s(&["cat", "no-such.rs"]), &cwd).unwrap();
+    assert_eq!(
+        (missing.kind, missing.raw_chars),
+        (Kind::Other, out.chars().count())
     );
 }
 

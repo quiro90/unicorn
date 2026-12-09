@@ -17,7 +17,7 @@ Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario
 | `models/<modelo>/` + `manifest.json` | los dos Blink, con revisión, tamaños y sha256 | Manager (`models.go`) | `neural.rs` |
 | `unicorn.toml` | configuración de usuario (`[output]`, `[run]`, `[strikes]`, `[web]`, `[memory]`, `[sessions]`, `[ui]`) | la persona; el Manager `[ui] language`, `[memory]` y `[sessions]` | `config/`, Manager |
 | `apis.toml` | modelo y URL elegidos para cada API inteligente y motor de pago (sin claves) | Manager (`apis.go`), la persona | `sources/apis.rs`, Manager (`unicorn apis`) |
-| `stats.json` | estadísticas por proyecto (`v: 1`), sin texto | CLI (`stats::record`) | `unicorn stats`, Manager (solo lectura) |
+| `stats.json`, `stats.lock` | estadísticas por proyecto y por tipo de llamada (`v: 2`), sin texto; el bloqueo de su escritura | CLI y hook (`stats::record`, `record_reduced`) | `unicorn stats`, Manager (solo lectura) |
 | `installations.json` | registro del Manager: `completed_at` (instalación terminada o a medias) y la skill, los hooks y los accesos directos que escribió (las claves no: se consultan en el almacén) | Manager | Manager |
 | `memory/relations.db`, `events.jsonl` (y sus lotes `events.<pid>-<hora>.jsonl`), `explore.json`, `explore.lock` | memoria de archivos ([memoria.md](memoria.md)) | CLI, hook, daemon, `unicorn memory explore` | CLI (solo lectura), `unicorn memory` |
 | `tmp/sources.db` | caché web y salud de cada fuente | CLI | CLI |

@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Lo que unicorn anota en stats.json (solo lectura).
+  // Lo que unicorn anota en stats.json (solo lectura). El total y cada proyecto traen las
+  // mismas cifras, así que el filtro por proyecto solo elige cuál mostrar.
   import { app, fmt } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { Stats } from '../../bindings/github.com/quiro90/unicorn/installer'
@@ -8,13 +9,25 @@
   import Icon from '../components/Icon.svelte'
 
   let stats = $state<Stats | null>(null)
+  // '' es Todos; si no, la ruta del proyecto elegido
+  let selected = $state('')
   const refresh = () => ManagerService.Stats().then((s) => (stats = s))
   $effect(() => { refresh() })
 
-  const total = $derived(stats?.total)
-  const peak = $derived(Math.max(1, ...(total?.latency ?? [0])))
-  const delivered = $derived(total ? total.tokensOut + total.tokensAvoided : 0)
-  const savedPct = $derived(delivered ? Math.round((100 * (total?.tokensAvoided ?? 0)) / delivered) : 0)
+  const view = $derived(stats?.projects?.find((p) => p.path === selected) ?? stats?.total)
+  const peak = $derived(Math.max(1, ...(view?.latency ?? [0])))
+
+  // Nombres de los tipos de llamada (stats/usage.rs `Kind`).
+  const KINDS: Record<string, [string, string]> = {
+    search: ['Búsqueda', 'Search'],
+    list: ['Listado', 'List'],
+    read: ['Lectura', 'Read'],
+    document: ['Documento', 'Document'],
+    web: ['Web', 'Web'],
+    other: ['Otros', 'Other'],
+    hook: ['Salidas de la IA', 'AI outputs'],
+  }
+  const kindName = (kind: string) => app.t(...(KINDS[kind] ?? [kind, kind]))
 
   // bucket es la etiqueta corta del rango i: su límite superior ("200ms", "2s"), o "+30s" el último.
   function bucket(i: number): string {
@@ -26,7 +39,17 @@
 
 <Heading eyebrow={app.t('Actividad local', 'Local activity')} title={app.t('Estadísticas', 'Statistics')}
   text={app.t('Lo que Unicorn anota en tu equipo, sin telemetría: solo números por proyecto.', 'What Unicorn records on your machine, no telemetry: only numbers per project.')}>
-  {#snippet action()}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar datos', 'Reload data')}</button>{/snippet}
+  {#snippet action()}
+    <div class="actions">
+      {#if stats?.available}
+        <select class="inline" aria-label={app.t('Proyecto', 'Project')} bind:value={selected}>
+          <option value="">{app.t('Todos los proyectos', 'All projects')}</option>
+          {#each stats.projects as p (p.path)}<option value={p.path}>{p.path}</option>{/each}
+        </select>
+      {/if}
+      <button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar datos', 'Reload data')}</button>
+    </div>
+  {/snippet}
 </Heading>
 
 {#if stats && !stats.available}
@@ -37,19 +60,19 @@
       ? app.t('Se llenan solas cuando tu agente usa unicorn.', 'They fill up on their own when your agent uses unicorn.')
       : app.t('stats.json tiene un formato que este Manager no conoce. Actualizá el Manager o usá unicorn stats en la terminal.', 'stats.json has a format this Manager does not know. Update the Manager or use unicorn stats in the terminal.')}</p>
   </div>
-{:else if stats && total}
+{:else if stats && view}
   <div class="grid four">
-    <Metric label={app.t('Consultas', 'Queries')} value={fmt.num(total.queries)} sub={`${fmt.num(total.searches)} ${app.t('búsquedas', 'searches')} · ${app.t('desde', 'since')} ${fmt.date(total.since)}`} icon="search" />
-    <Metric label={app.t('Tiempo medio', 'Average time')} value={fmt.ms(total.avgMs)} sub={app.t('Por consulta', 'Per query')} icon="clock" />
-    <Metric label={app.t('Tokens evitados', 'Tokens avoided')} value={fmt.num(total.tokensAvoided)} sub={`${savedPct}% ${app.t('de lo que habría leído', 'of what it would have read')}`} icon="coins" />
-    <Metric label={app.t('Caché', 'Cache')} value={`${total.cacheHitPct}%`} sub={app.t('Aciertos de embeddings', 'Embedding hits')} icon="database" />
+    <Metric label={app.t('Consultas', 'Queries')} value={fmt.num(view.queries)} sub={`${fmt.num(view.searches)} ${app.t('búsquedas', 'searches')} · ${app.t('desde', 'since')} ${fmt.date(view.since)}`} icon="search" />
+    <Metric label={app.t('Tiempo medio', 'Average time')} value={fmt.ms(view.avgMs)} sub={app.t('Por consulta', 'Per query')} icon="clock" />
+    <Metric label={app.t('Tokens ahorrados', 'Tokens saved')} value={fmt.num(view.tokensSaved)} sub={`${view.savedPct}% ${app.t('de lo que habría recibido', 'of what it would have received')}`} icon="coins" />
+    <Metric label={app.t('Caché', 'Cache')} value={`${view.cacheHitPct}%`} sub={app.t('Aciertos de embeddings', 'Embedding hits')} icon="database" />
   </div>
 
   <div class="grid two" style="margin-top:14px">
     <div class="glass chart">
       <div class="chart-head"><div><h2>{app.t('Latencia', 'Latency')}</h2><small>{app.t('Consultas por rango de tiempo', 'Queries per time range')}</small></div></div>
       <div class="bars" role="img" aria-label={app.t('Histograma de latencia', 'Latency histogram')}>
-        {#each total.latency as n, i (i)}
+        {#each view.latency as n, i (i)}
           {#if n > 0 || i < 10}
             <div class="barcol" title={`${bucket(i)}: ${n}`}><div class="bar" style="height:{(n / peak) * 100}%"></div><small>{bucket(i)}</small></div>
           {/if}
@@ -58,18 +81,35 @@
     </div>
     <div class="glass card">
       <h2>{app.t('Tokens', 'Tokens')}</h2>
-      <small>{app.t('Entregados al agente frente a evitados', 'Delivered to the agent versus avoided')}</small>
-      <div class="split" role="img" aria-label={`${savedPct}%`}>
-        <i class="a" style="width:{savedPct}%"></i><i class="b" style="width:{100 - savedPct}%"></i>
+      <small>{app.t('Ahorrados frente a lo que habría recibido sin Unicorn (aproximado)', 'Saved versus what it would have received without Unicorn (approximate)')}</small>
+      <div class="split" role="img" aria-label={`${view.savedPct}%`}>
+        <i class="a" style="width:{view.savedPct}%"></i><i class="b" style="width:{100 - view.savedPct}%"></i>
       </div>
       <div class="list">
-        <div class="listrow"><div class="body"><h3>{app.t('Evitados', 'Avoided')}</h3></div><b>{fmt.num(total.tokensAvoided)}</b></div>
-        <div class="listrow"><div class="body"><h3>{app.t('Entregados', 'Delivered')}</h3></div><b>{fmt.num(total.tokensOut)}</b></div>
-        <div class="listrow"><div class="body"><h3>{app.t('Archivos', 'Files')}</h3></div><b>{fmt.num(total.files)}</b></div>
-        <div class="listrow"><div class="body"><h3>{app.t('Indexaciones', 'Index runs')}</h3></div><b>{fmt.num(total.indexRuns)}</b></div>
-        <div class="listrow"><div class="body"><h3>{app.t('Salidas achicadas', 'Reduced outputs')}</h3><p>{app.t('Comandos que la IA corrió por su cuenta', 'Commands the AI ran on its own')}</p></div><b>{fmt.num(total.reducedRuns)} · {fmt.num(total.reducedTokens)} tokens</b></div>
+        <div class="listrow"><div class="body"><h3>{app.t('Ahorrados', 'Saved')}</h3></div><b>{fmt.num(view.tokensSaved)}</b></div>
+        <div class="listrow"><div class="body"><h3>{app.t('Entregados', 'Delivered')}</h3><p>{app.t('Al responder consultas', 'Answering queries')}</p></div><b>{fmt.num(view.tokensOut)}</b></div>
+        <div class="listrow"><div class="body"><h3>{app.t('Archivos', 'Files')}</h3></div><b>{fmt.num(view.files)}</b></div>
+        <div class="listrow"><div class="body"><h3>{app.t('Indexaciones', 'Index runs')}</h3></div><b>{fmt.num(view.indexRuns)}</b></div>
       </div>
     </div>
+  </div>
+
+  <div class="section-title"><h2>{app.t('Por tipo', 'By kind')}</h2></div>
+  <div class="glass card">
+    <table>
+      <thead><tr>
+        <th>{app.t('Tipo', 'Kind')}</th><th class="num">{app.t('Llamadas', 'Calls')}</th><th class="num">{app.t('Sin Unicorn', 'Without Unicorn')}</th>
+        <th class="num">{app.t('Entregados', 'Delivered')}</th><th class="num">{app.t('Ahorrados', 'Saved')}</th><th class="num">%</th>
+      </tr></thead>
+      <tbody>
+        {#each view.kinds as k (k.kind)}
+          <tr><td>{kindName(k.kind)}</td><td class="num">{fmt.num(k.calls)}</td><td class="num">{fmt.num(k.raw)}</td>
+            <td class="num">{fmt.num(k.out)}</td><td class="num">{fmt.num(k.saved)}</td><td class="num">{k.savedPct}%</td></tr>
+        {:else}
+          <tr><td colspan="6">{app.t('Sin llamadas todavía', 'No calls yet')}</td></tr>
+        {/each}
+      </tbody>
+    </table>
   </div>
 
   <div class="section-title"><h2>{app.t('Por proyecto', 'By project')}</h2></div>
@@ -77,14 +117,21 @@
     <table>
       <thead><tr>
         <th>{app.t('Proyecto', 'Project')}</th><th class="num">{app.t('Consultas', 'Queries')}</th><th class="num">{app.t('Tiempo medio', 'Avg time')}</th>
-        <th class="num">{app.t('Tokens evitados', 'Tokens avoided')}</th><th class="num">{app.t('Caché', 'Cache')}</th><th class="num">{app.t('Última', 'Last')}</th>
+        <th class="num">{app.t('Tokens ahorrados', 'Tokens saved')}</th><th class="num">{app.t('Caché', 'Cache')}</th><th class="num">{app.t('Última', 'Last')}</th>
       </tr></thead>
       <tbody>
         {#each stats.projects as p (p.path)}
-          <tr><td class="mono">{p.path}</td><td class="num">{fmt.num(p.queries)}</td><td class="num">{fmt.ms(p.avgMs)}</td>
-            <td class="num">{fmt.num(p.tokensAvoided)}</td><td class="num">{p.cacheHitPct}%</td><td class="num">{fmt.date(p.last)}</td></tr>
+          <tr class:current={p.path === selected}>
+            <td class="mono"><button type="button" class="mutedlink mono" onclick={() => (selected = p.path === selected ? '' : p.path)}>{p.path}</button></td>
+            <td class="num">{fmt.num(p.queries)}</td><td class="num">{fmt.ms(p.avgMs)}</td>
+            <td class="num">{fmt.num(p.tokensSaved)} · {p.savedPct}%</td><td class="num">{p.cacheHitPct}%</td><td class="num">{fmt.date(p.last)}</td></tr>
         {/each}
       </tbody>
     </table>
   </div>
 {/if}
+
+<style>
+  .actions { display: flex; gap: 8px; align-items: center }
+  tr.current td { background: #d9f5eb60 }
+</style>

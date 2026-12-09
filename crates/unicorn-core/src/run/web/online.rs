@@ -94,6 +94,11 @@ fn web(argv: &[String], words: &[String], cwd: &Path, config: &Config) -> Result
     search(&question(argv, words), cwd, config)
 }
 
+/// Anota para las estadísticas lo que habrían dado las páginas leídas sin reducir.
+fn note_web(chars: usize) {
+    crate::stats::note_raw(crate::stats::Kind::Web, chars);
+}
+
 /// Caché de fuentes. `open_default` ya cae a una base en memoria: solo falla si tampoco puede
 /// abrir esa.
 fn store() -> Arc<Store> {
@@ -261,6 +266,7 @@ fn footer(lines: Vec<String>, footer_tokens: usize) -> String {
 fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
     let reader = WebReader::new(store(), &config.web);
     let mut doc = reader.read(url)?;
+    note_web(doc.content.chars().count());
     // el lector baja la página sin el ancla; la reducción la usa para leer solo esa sección
     if let Some(anchor) = fragment(url) {
         doc.url = format!("{}#{anchor}", doc.url);
@@ -378,6 +384,8 @@ pub(super) struct Wsm {
     pub used: Vec<String>,
     /// Pie de la primera página: lo omitido y los enlaces relacionados.
     pub foot: Vec<String>,
+    /// Caracteres de las páginas con extracto, enteras (el crudo de las estadísticas).
+    pub raw_chars: usize,
 }
 
 /// Lo que juntó el WSM antes de armar la salida: resultados ordenados y páginas leídas.
@@ -513,6 +521,7 @@ fn compose(
         answered: false,
         used: vec![],
         foot: vec![],
+        raw_chars: 0,
     };
     let mut shown: Vec<&str> = vec![];
     // un párrafo que ya salió en un resultado anterior no se repite en los siguientes
@@ -555,6 +564,7 @@ fn compose(
         }
         shown.push(&hit.url);
         out.read += 1;
+        out.raw_chars += doc.content.chars().count();
     }
     for h in hits
         .iter()
@@ -640,6 +650,7 @@ fn answer_or_wsm(q: &str, cwd: &Path, config: &Config, apis: &Apis) -> Result<St
             limits.suggestions,
             limits.content_tokens,
         );
+        note_web(found.raw_chars);
         return Ok(render_wsm(&found, cwd, config));
     };
     let cited: Vec<String> = answer.citations.iter().map(|(_, u)| u.clone()).collect();
@@ -656,6 +667,9 @@ fn answer_or_wsm(q: &str, cwd: &Path, config: &Config, apis: &Apis) -> Result<St
     });
     let tally = strikes::record(cwd, Status::Ok, &config.strikes);
     let mut out = render_answer(&answer);
+    // la respuesta de la API llega tal cual: su crudo es ella misma, más las páginas del anexo
+    let pages = found.as_ref().map_or(0, |f| f.raw_chars);
+    note_web(out.chars().count() + pages);
     if let Some(found) = found.filter(|f| f.results > 0) {
         out.push_str(&header(&format!(
             "more from the web ({} of {} results read, {})",
@@ -1055,6 +1069,12 @@ mod tests {
         let out = compose("speculative decoding", &hits, &read, 3, 5, 600);
         assert_eq!(out.read, 3);
         assert_eq!(out.top.matches("\n[").count() + 1, 3, "{}", out.top);
+        // el crudo son las tres páginas con extracto, enteras (no las sugerencias)
+        let pages: usize = read[..3]
+            .iter()
+            .map(|(_, d)| d.content.chars().count())
+            .sum();
+        assert_eq!(out.raw_chars, pages);
         assert_eq!(out.more.lines().count(), 5);
         // lo leído no se repite entre las sugerencias
         assert!(!out.more.contains("site0.dev") && out.more.contains("site3.dev"));

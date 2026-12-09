@@ -281,8 +281,7 @@ pub fn lines(
         .filter(|&&i| !hits[i].context)
         .map(|&i| hits[i].path.as_str())
         .collect();
-    let top = visible.first().map(|u| u.path.as_str());
-    crate::stats::note_page(shown_files.len(), level1, top);
+    crate::stats::note_page(shown_files.len(), level1);
     if let Some(line) = omitted_line(ranked.omitted_files, ("file", "files"), intent) {
         page.foot.push(line);
     }
@@ -419,7 +418,7 @@ pub fn paths(
         page.push(&line);
         listed += 1;
     }
-    crate::stats::note_page(listed, 0, None);
+    crate::stats::note_page(listed, 0);
     if let Some(line) = omitted {
         page.foot.push(line);
     }
@@ -617,7 +616,7 @@ pub fn content_words(
             plural(level1, "part", "parts")
         ));
     }
-    crate::stats::note_page(1, level1, c.path.as_deref().filter(|_| level1 > 0));
+    crate::stats::note_page(1, level1);
     if !rest.is_empty() {
         page.push("-- low relevance:\n");
         let mut listed = 0;

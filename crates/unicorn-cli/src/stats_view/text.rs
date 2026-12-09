@@ -1,6 +1,8 @@
 //! Textos de la ventana: idioma, números, fechas, ancho y ajuste de línea, frases y links.
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use unicorn_core::stats::Kind;
+
 /// Links de donación: siempre al final, también en texto plano.
 pub(super) const DONATIONS: [&str; 2] = [
     "☕ https://cafecito.app/juanquiroga",
@@ -74,6 +76,19 @@ impl Lang {
             format!("{ms} ms")
         } else {
             format!("{} s", self.dec(ms as f64 / 1e3))
+        }
+    }
+
+    /// Nombre de un tipo de llamada de las estadísticas.
+    pub(super) fn kind(self, kind: Kind) -> &'static str {
+        match kind {
+            Kind::Search => self.t("búsqueda", "search"),
+            Kind::List => self.t("listado", "list"),
+            Kind::Read => self.t("lectura", "read"),
+            Kind::Document => self.t("documento", "document"),
+            Kind::Web => "web",
+            Kind::Other => self.t("otros", "other"),
+            Kind::Hook => self.t("salidas de la IA", "AI outputs"),
         }
     }
 
