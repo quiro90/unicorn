@@ -27,13 +27,12 @@ type hookEvent struct {
 	when               []string
 }
 
-// hookSpec describe dónde y cómo registra hooks un cliente. El archivo es uno de tres: uno
-// por perfil elegido (profileFile), uno de aplicación (appConfig) o uno de usuario (userFile).
+// hookSpec describe dónde y cómo registra hooks un cliente: por perfil elegido
+// (profileFile) o por usuario (userFile).
 type hookSpec struct {
 	agent       string // --agent de `unicorn hook`
 	profileFile string // dentro de cada perfil elegido (Claude Code, Codex)
-	appConfig   string // relativo a %APPDATA% o ~/.config (Devin)
-	userFile    string // relativo al home del usuario
+	userFile    string // relativo a la raíz de usuario del cliente
 	root        []string
 	events      []hookEvent
 	file        hookFile
@@ -101,8 +100,6 @@ func (env environment) userHookFiles(client Client, chosen profiles) []hookTarge
 			targets[i] = hookTarget{filepath.Join(dir, spec.profileFile), spec.root}
 		}
 		return targets
-	case spec.appConfig != "":
-		return []hookTarget{{env.appConfigPath(spec.appConfig), spec.root}}
 	}
 	return []hookTarget{{env.userPath(client, spec.userFile), spec.root}}
 }

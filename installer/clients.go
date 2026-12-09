@@ -12,9 +12,10 @@ import (
 // manager sabe de un cliente está en su fila de clients.
 type Client struct {
 	Name string
-	// UserSkills es la carpeta de skills relativa al home del usuario; vacía si el cliente no
-	// tiene una confirmada.
+	// UserSkills es la carpeta de skills relativa a la raíz de usuario del cliente.
 	UserSkills string
+	// appConfig usa la configuración de aplicaciones del sistema como raíz de usuario.
+	appConfig bool
 	// detectDir es la carpeta que delata al cliente cuando la de sus skills es compartida
 	// (~/.agents): sin ella, todos los que la comparten se verían instalados. Los clientes con
 	// perfiles no la necesitan: se detectan por sus perfiles.
@@ -58,8 +59,8 @@ const (
 
 // clients son los agentes que conoce el manager, en el orden de la ventana. Las carpetas de
 // usuario, las variables de directorio y los formatos de hooks salen de la documentación
-// oficial de cada cliente (2026-11-28; Zed, DAEX y Pi, 2026-12-08); Devin Local no tiene
-// carpeta de skills confirmada. Codex, Zed, DAEX y Pi comparten ~/.agents/skills.
+// oficial de cada cliente (2026-11-28; Zed, DAEX, Pi y Devin Local, 2026-12-08).
+// Codex, Zed, DAEX y Pi comparten ~/.agents/skills.
 var clients = []Client{
 	{Name: codexName, UserSkills: ".agents/skills", profile: codexProfile, // CODEX_HOME: codexProfiles
 		hook: &hookSpec{agent: "codex", profileFile: "hooks.json", root: hooksRoot,
@@ -88,8 +89,8 @@ var clients = []Client{
 		hook: &hookSpec{agent: "qwen", userFile: ".qwen/settings.json", root: hooksRoot,
 			events: []hookEvent{preTool("PreToolUse", "run_shell_command|grep_search|glob|list_directory|web_search|web_fetch"), sessionStart}}},
 	{Name: "Cline", UserSkills: ".cline/skills"},
-	{Name: "Devin Local",
-		hook: &hookSpec{agent: "devin", appConfig: "devin/config.json", root: hooksRoot,
+	{Name: "Devin Local", UserSkills: "devin/skills", appConfig: true,
+		hook: &hookSpec{agent: "devin", userFile: "devin/config.json", root: hooksRoot,
 			events: []hookEvent{preTool("PreToolUse", "exec"), sessionStart}}},
 	// DAEX (antes ADE) guarda sus datos en ~/.daex; Zed, su configuración en la de aplicaciones.
 	{Name: "DAEX", UserSkills: ".agents/skills", detectDir: inHome(".daex")},
@@ -147,10 +148,12 @@ func defaultClients(env environment) []Client {
 	return []Client{clients[indexOfClient(defaultClientName)]}
 }
 
-// userPath resuelve una ruta de usuario del cliente (relativa al home): si su
-// variable de directorio está definida, la carpeta de configuración se mueve
-// allí; si no, queda bajo el home.
+// userPath resuelve las rutas desde la configuración de aplicaciones o desde el home,
+// con la variable de directorio del cliente cuando corresponde.
 func (env environment) userPath(client Client, rel string) string {
+	if client.appConfig {
+		return env.appConfigPath(rel)
+	}
 	if client.ConfigEnv != "" {
 		if base := env.getenv(client.ConfigEnv); base != "" {
 			// la carpeta de configuración misma o algo adentro
@@ -162,7 +165,7 @@ func (env environment) userPath(client Client, rel string) string {
 	return filepath.Join(env.userHome, filepath.FromSlash(rel))
 }
 
-// appConfigPath es un archivo de configuración de aplicación: bajo %APPDATA% en Windows y
+// appConfigPath resuelve rutas de configuración de aplicación: bajo %APPDATA% en Windows y
 // bajo ~/.config en los demás sistemas.
 func (env environment) appConfigPath(rel string) string {
 	if appData := env.getenv("APPDATA"); runtime.GOOS == "windows" && appData != "" {

@@ -77,6 +77,7 @@ func TestInstallSkillsForEveryClient(t *testing.T) {
 		filepath.Join(personal, "skills", "unicorn", "SKILL.md"),
 		filepath.Join(env.userHome, ".agents", "skills", "unicorn", "SKILL.md"),
 		filepath.Join(env.userHome, ".cursor", "skills", "unicorn", "SKILL.md"),
+		filepath.Join(env.userHome, ".config", "devin", "skills", "unicorn", "SKILL.md"),
 	}
 	if strings.Join(files, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("skills escritas:\n%s", strings.Join(files, "\n"))
@@ -86,8 +87,8 @@ func TestInstallSkillsForEveryClient(t *testing.T) {
 			t.Errorf("%s no es la skill", file)
 		}
 	}
-	if !ui.contains("Devin Local") || ui.contains("Zed") {
-		t.Errorf("el aviso sin carpeta de usuario es solo para Devin Local: %v", ui.messages)
+	if ui.contains("Devin Local") || ui.contains("Zed") {
+		t.Errorf("aviso inesperado de carpeta de skills: %v", ui.messages)
 	}
 }
 

@@ -29,7 +29,7 @@ func TestClientTargets(t *testing.T) {
 	qoderNote := [2]string{"Qoder: reinicia el IDE para que lea los hooks.", "Qoder: restart the IDE so it loads the hooks."}
 	copilotNote := [2]string{"Copilot CLI: reinicia la CLI para que lea el hook.", "Copilot CLI: restart the CLI so it loads the hook."}
 	piNote := [2]string{"Pi: reinicia Pi o usa /reload para cargar la extensión.", "Pi: restart Pi or run /reload to load the extension."}
-	devinDefault := at(".config", "devin", "config.json")
+	devinDefault := at(".config", "devin")
 
 	base := map[string]clientTargets{
 		codexName:        {skills: []string{at(".agents", "skills")}, hooks: []string{at(".codex", "hooks.json"), at(".codex-b", "hooks.json")}, note: codexNote},
@@ -42,7 +42,7 @@ func TestClientTargets(t *testing.T) {
 		"Antigravity":    {skills: []string{at(".gemini", "config", "skills")}},
 		"Qwen Code":      {skills: []string{at(".qwen", "skills")}, hooks: []string{at(".qwen", "settings.json")}},
 		"Cline":          {skills: []string{at(".cline", "skills")}},
-		"Devin Local":    {hooks: []string{devinDefault}},
+		"Devin Local":    {skills: []string{filepath.Join(devinDefault, "skills")}, hooks: []string{filepath.Join(devinDefault, "config.json")}},
 		"DAEX":           {skills: []string{at(".agents", "skills")}},
 		"Zed":            {skills: []string{at(".agents", "skills")}},
 		"Pi":             {skills: []string{at(".agents", "skills")}, hooks: []string{at(".pi", "agent", "extensions", "unicorn.ts")}, note: piNote},
@@ -60,7 +60,7 @@ func TestClientTargets(t *testing.T) {
 	})
 	devinMoved := devinDefault
 	if runtime.GOOS == "windows" {
-		devinMoved = filepath.Join(vars, "appdata", "devin", "config.json")
+		devinMoved = filepath.Join(vars, "appdata", "devin")
 	}
 	withEnv := map[string]clientTargets{}
 	for name, want := range base {
@@ -70,7 +70,7 @@ func TestClientTargets(t *testing.T) {
 		hooks: []string{filepath.Join(vars, "copilot", "hooks", "unicorn.json")}, note: copilotNote}
 	withEnv["Gemini CLI"] = clientTargets{skills: []string{filepath.Join(vars, "gemini", ".gemini", "skills")}, hooks: []string{filepath.Join(vars, "gemini", ".gemini", "settings.json")}}
 	withEnv["Qwen Code"] = clientTargets{skills: []string{filepath.Join(vars, "qwen", "skills")}, hooks: []string{filepath.Join(vars, "qwen", "settings.json")}}
-	withEnv["Devin Local"] = clientTargets{hooks: []string{devinMoved}}
+	withEnv["Devin Local"] = clientTargets{skills: []string{filepath.Join(devinMoved, "skills")}, hooks: []string{filepath.Join(devinMoved, "config.json")}}
 	withEnv["Pi"] = clientTargets{skills: []string{at(".agents", "skills")}, hooks: []string{filepath.Join(vars, "pi", "extensions", "unicorn.ts")}, note: piNote}
 	check(t, moved, chosen, withEnv)
 }
@@ -116,6 +116,7 @@ func TestDetectEffectiveClientDirectory(t *testing.T) {
 		{"GitHub Copilot", "COPILOT_HOME", "custom"},
 		{"Gemini CLI", "GEMINI_CLI_HOME", "custom/.gemini"},
 		{"Qwen Code", "QWEN_HOME", "custom"},
+		{"Devin Local", "", ".config/devin"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, _ := testEnvironment(t)

@@ -68,6 +68,6 @@ El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|
 
 - Prueba a mano en cada cliente instalado, después de reinstalar los hooks: una búsqueda nativa, un `rg … | head` y una búsqueda web pasan por Unicorn.
 - `fd` con el programa real; en la PC de desarrollo no está instalado y solo se probó el error.
-- Qoder y Devin: campos de sus herramientas de búsqueda y web sin confirmar, por eso quedan solo con la skill.
+- Qoder y Devin: falta confirmar los campos de sus herramientas nativas de búsqueda y web. El hook se registra para los comandos de terminal y el inicio de sesión.
 - Pi real: la extensión se probó con un Pi simulado en Node 26 y el binario de debug (reescritura, bloqueo de `grep`, achique de 386 KB a 3 KB, binario ausente); falta en un Pi instalado.
 - `post-tool` en un Claude Code y un Copilot CLI reales (la forma de la respuesta se probó con eventos armados según la documentación). Latencia medida en build de depuración: ~20–80 ms con salidas chicas o medianas; 5–8 s con 4 MB (44k rutas) o con el ranking de 2.300 coincidencias. Falta medir en release.

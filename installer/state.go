@@ -154,7 +154,7 @@ func clientDetected(env environment, client Client) bool {
 		return dirExists(client.detectDir(env, client))
 	}
 	folder, _, _ := strings.Cut(client.UserSkills, "/")
-	root := filepath.Join(env.userHome, folder)
+	root := env.userPath(client, folder)
 	if client.ConfigDir != "" {
 		root = filepath.Dir(env.userPath(client, client.UserSkills))
 	}
