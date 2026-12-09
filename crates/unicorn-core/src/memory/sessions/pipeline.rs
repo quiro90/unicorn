@@ -167,10 +167,11 @@ fn fit(messages: &[Message], asked: usize, available: usize) -> Vec<Message> {
         .collect()
 }
 
-type Vectors = (Note, Option<Vec<f32>>, Vec<Option<Vec<f32>>>);
+pub(super) type Vectors = (Note, Option<Vec<f32>>, Vec<Option<Vec<f32>>>);
 
-/// Vector de la nota entera y de cada línea, en una sola llamada al motor.
-fn with_vectors(note: Note, embed: Embed) -> Vectors {
+/// Vector de la nota entera y de cada línea, en una sola llamada al motor. Lo usan la corrida y
+/// las correcciones del Manager (`edit`), así una línea corregida se busca igual que una nueva.
+pub(super) fn with_vectors(note: Note, embed: Embed) -> Vectors {
     let mut texts = vec![extract::render(&note, None)];
     texts.extend(note.lines.iter().cloned());
     let Some(embedded) = embed("", &texts) else {

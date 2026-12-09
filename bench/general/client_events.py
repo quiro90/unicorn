@@ -38,6 +38,24 @@ def message(text):
     emit('item.completed', item=dict(type='agent_message', text=text))
 
 
+def exit_code(raw):
+    """El código de salida del comando, según lo que reporta el cliente.
+
+    ACP no lo fija en un lugar único: Codex lo manda en `exitCode` y OpenCode en
+    `rawOutput.metadata.exit`. Un comando denegado por el sandbox vuelve con salida
+    distinta de cero y eso es lo que prueba el aislamiento.
+    """
+    if not isinstance(raw, dict):
+        return None
+    for value in (raw.get('exitCode'), raw.get('exit_code')):
+        if isinstance(value, int):
+            return value
+    metadata = raw.get('metadata')
+    if isinstance(metadata, dict) and isinstance(metadata.get('exit'), int):
+        return metadata['exit']
+    return None
+
+
 def claude(process, prompt):
     process.stdin.write(prompt)
     process.stdin.close()
@@ -120,7 +138,7 @@ class ACP:
             if current.get('status') in ('completed', 'failed'):
                 raw = current.get('rawOutput')
                 output = current.get('content') or raw
-                code = raw.get('exitCode', raw.get('exit_code')) if isinstance(raw, dict) else None
+                code = exit_code(raw)
                 tool(identity, name, args, done=True, output=output,
                      failed=current['status'] == 'failed', exit_code=code)
         elif ('hook' in kind or 'skill' in kind) and 'unicorn' in json.dumps(update).lower():

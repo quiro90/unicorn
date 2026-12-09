@@ -9,7 +9,7 @@ import tomllib
 from urllib.parse import urlsplit
 from pathlib import Path
 
-from scenarios import REPO, seed_memory
+from scenarios import REPO, case_siblings, seed_memory
 
 
 INHERITED = ('AGENTS.md', 'AGENTS.override.md', '.agents/skills', '.codex/config.toml',
@@ -134,7 +134,8 @@ def write_settings(home, settings):
     (home / 'apis.toml').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
-def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=None, windows_sandbox='mxc', real=False, settings=None):
+def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=None, windows_sandbox='mxc',
+            real=False, settings=None, work_root=None):
     home = (auth_base or base) / 'home'
     config_home = home / '.codex'
     config_home.mkdir(parents=True, exist_ok=True)
@@ -152,11 +153,13 @@ def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=
         '[history]', 'persistence = "none"', '[skills.bundled]', 'enabled = false',
         '[memories]', 'generate_memories = false', 'use_memories = false',
         '[shell_environment_policy]', 'inherit = "all"', 'experimental_use_profile = false',
-        '[permissions.bench.filesystem]', '":root" = "deny"', '":minimal" = "read"',
-        '":tmpdir" = "deny"', '":slash_tmp" = "deny"',
+        '[permissions.bench.filesystem]',
     ]
     if variant == 'unicorn':
         config.insert(0, 'developer_instructions = ' + quoted(skill.decode('utf-8')))
+    # La tabla de permisos se arma en un solo diccionario: una ruta repetida rompe el TOML.
+    # Las rutas van con el separador del sistema; en formato POSIX el sandbox no las resuelve.
+    table = {':root': 'deny', ':minimal': 'read', ':tmpdir': 'deny', ':slash_tmp': 'deny'}
     # Las herramientas necesitan sus bibliotecas, pero no el checkout ni otros casos.
     roots = {str(Path(sys.executable).parent.resolve())}
     for tool in ('python', 'python3', 'node', 'pwsh', 'powershell', 'bash'):
@@ -168,19 +171,31 @@ def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=
     if Path(unicorn).is_file():
         roots.add(str(Path(unicorn).resolve().parent))
     for root in sorted(roots):
-        config.append(quoted(root) + ' = "read"')
-    # La raíz de trabajo cubre otras corridas, el evaluador y el testigo; el corpus se vuelve a abrir abajo.
+        table[root] = 'read'
+    # El checkout y lo que el runner marca como cerrado quedan denegados; el corpus se vuelve a abrir abajo.
     for item in [REPO, *denied]:
-        config.append(quoted(Path(item).resolve()) + ' = "deny"')
+        table[str(Path(item).resolve())] = 'deny'
     # Las credenciales se reutilizan por perfil; la memoria se abre solo por sesión.
-    profiles_root = (auth_base or base).parent
-    config.append(quoted(profiles_root.resolve()) + ' = "deny"')
+    table[str((auth_base or base).parent.resolve())] = 'deny'
     if variant == 'native':
-        config.append(quoted(Path(unicorn).resolve()) + ' = "deny"')
+        table[str(Path(unicorn).resolve())] = 'deny'
         for name in ('unicorn', 'unicorn.exe', 'unicorn.cmd', 'unicorn.bat'):
             candidate = Path(unicorn).parent / name
             if candidate.resolve() != Path(unicorn).resolve():
-                config.append(quoted(candidate.resolve()) + ' = "deny"')
+                table[str(candidate.resolve())] = 'deny'
+        # El almacén del perfil nativo tiene la memoria sembrada: sin Unicorn no hay de dónde sacarla.
+        table[str(unicorn_home.resolve())] = 'deny'
+    if work_root:
+        # La raíz de trabajo se concede en lectura: el sandbox de Windows solo resuelve el
+        # directorio de trabajo si toda la cadena de ancestros está concedida. Lo que esté
+        # denegado por debajo (la corrida, la caché, los logins) sigue cerrado.
+        table[str(Path(work_root).resolve())] = 'read'
+    # El directorio del caso se abre en escritura: el runtime del cliente entra a él al arrancar.
+    table[str(Path(workspace).resolve())] = 'write'
+    # El material de los otros casos y de la otra variante no se puede leer desde el perfil.
+    for other in case_siblings(workspace):
+        table[str(other.resolve())] = 'deny'
+    config += [quoted(key) + ' = ' + quoted(value) for key, value in table.items()]
     config += ['[permissions.bench.filesystem.":workspace_roots"]', '"." = "read"',
                '[permissions.bench.network]', 'enabled = true',
                '[permissions.bench.network.domains]', '"*" = "allow"',

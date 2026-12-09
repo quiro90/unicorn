@@ -10,10 +10,11 @@
   import { onMount } from 'svelte'
   import { app } from '../lib/app.svelte'
   import Icon from './Icon.svelte'
-  // `tools` va en la cabecera, entre el título y la cruz: un buscador queda fijo mientras la lista scrollea
-  let { title, subtitle = '', size = 'normal', closable = true, onclose, children, actions, tools }: {
+  // `tools` va en la cabecera, entre el título y la cruz: un buscador queda fijo mientras la lista scrollea.
+  // `heading` reemplaza el texto del título (un título que se edita); `title` sigue nombrando el diálogo.
+  let { title, subtitle = '', size = 'normal', closable = true, onclose, children, actions, tools, heading }: {
     title: string; subtitle?: string; size?: 'normal' | 'wide' | 'large'; closable?: boolean
-    onclose: () => void; children: Snippet; actions?: Snippet; tools?: Snippet
+    onclose: () => void; children: Snippet; actions?: Snippet; tools?: Snippet; heading?: Snippet
   } = $props()
   let box: HTMLDivElement
   // los diálogos se pueden encimar (un tema sobre la lista de temas): cada título con su id
@@ -57,7 +58,7 @@
   <div class="modal {size}" role="dialog" aria-modal="true" aria-labelledby={titleId} bind:this={box}>
     <div class="modal-head">
       <div class="modal-title">
-        <h2 id={titleId}>{title}</h2>
+        <h2 id={titleId} aria-label={heading ? title : undefined}>{#if heading}{@render heading()}{:else}{title}{/if}</h2>
         {#if subtitle}<p class="mono" title={subtitle}>{subtitle}</p>{/if}
       </div>
       {#if tools}<div class="modal-tools">{@render tools()}</div>{/if}

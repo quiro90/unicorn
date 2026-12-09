@@ -26,8 +26,8 @@ const FLOOR: f64 = 1.0;
 /// Lo más que suma que `recall` lo muestre, por muchas veces que sea (menos que un «trabajado»).
 const MAX_RETRIEVED: f64 = 1.0;
 /// Topes de lo que se guarda de una nota (un modelo chico a veces se extiende).
-const MAX_TITLE: usize = 200;
-const MAX_LINE: usize = 400;
+pub(super) const MAX_TITLE: usize = 200;
+pub(super) const MAX_LINE: usize = 400;
 const MAX_LINES: usize = 30;
 const MAX_TAGS: usize = 12;
 /// Tags que junta un tema como mucho.
@@ -341,14 +341,8 @@ fn add_lines(c: &Connection, topic: i64, note: i64, new: &NewNote) -> Result<usi
     Ok(replaced)
 }
 
-/// Vector promedio de las notas del tema (normalizado), tags acumulados y fecha.
+/// Tags acumulados, fecha y vector del tema después de sumarle una nota.
 fn refresh_topic(c: &Connection, topic: i64, tags: &[String], at: &str) -> Result<()> {
-    let vectors: Vec<Vec<f32>> = {
-        let mut stmt =
-            c.prepare("SELECT vector FROM notes WHERE topic = ?1 AND vector IS NOT NULL")?;
-        let rows = stmt.query_map([topic], |r| Ok(from_blob(r.get(0)?)))?;
-        rows.filter_map(|r| r.ok().flatten()).collect()
-    };
     let mut all = tags_from(&c.query_row(
         "SELECT tags FROM topics WHERE id = ?1",
         [topic],
@@ -360,13 +354,24 @@ fn refresh_topic(c: &Connection, topic: i64, tags: &[String], at: &str) -> Resul
         }
     }
     c.execute(
-        "UPDATE topics SET tags = ?2, vector = ?3, updated = MAX(updated, ?4) WHERE id = ?1",
-        params![
-            topic,
-            tags_to(&all),
-            to_blob(centroid(&vectors).as_deref()),
-            at
-        ],
+        "UPDATE topics SET tags = ?2, updated = MAX(updated, ?3) WHERE id = ?1",
+        params![topic, tags_to(&all), at],
+    )?;
+    refresh_vector(c, topic)
+}
+
+/// Vector del tema: el promedio (normalizado) de los de sus notas. Lo usan la corrida y las
+/// correcciones del Manager (`edit`).
+pub(super) fn refresh_vector(c: &Connection, topic: i64) -> Result<()> {
+    let vectors: Vec<Vec<f32>> = {
+        let mut stmt =
+            c.prepare("SELECT vector FROM notes WHERE topic = ?1 AND vector IS NOT NULL")?;
+        let rows = stmt.query_map([topic], |r| Ok(from_blob(r.get(0)?)))?;
+        rows.filter_map(|r| r.ok().flatten()).collect()
+    };
+    c.execute(
+        "UPDATE topics SET vector = ?2 WHERE id = ?1",
+        params![topic, to_blob(centroid(&vectors).as_deref())],
     )?;
     Ok(())
 }
@@ -397,17 +402,19 @@ fn normalized(tags: &[String]) -> Vec<String> {
 }
 
 fn clamp(note: &mut Note) {
-    let cut = |s: &mut String, n: usize| {
-        if let Some((i, _)) = s.char_indices().nth(n) {
-            s.truncate(i);
-        }
-    };
     cut(&mut note.title, MAX_TITLE);
     note.lines.truncate(MAX_LINES);
     for l in &mut note.lines {
         cut(l, MAX_LINE);
     }
     note.tags.truncate(MAX_TAGS);
+}
+
+/// Recorta `s` a `max` caracteres (no bytes). Lo usan `clamp` y las correcciones (`edit`).
+pub(super) fn cut(s: &mut String, max: usize) {
+    if let Some((i, _)) = s.char_indices().nth(max) {
+        s.truncate(i);
+    }
 }
 
 /// Vista de un tema para `recall` y el Manager.
@@ -431,6 +438,7 @@ pub struct NoteView {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct LineView {
+    pub id: i64,
     pub text: String,
     pub replaced: bool,
 }
@@ -460,15 +468,17 @@ pub fn view(c: &Connection, topic: i64, history: bool) -> Result<Option<TopicVie
             r.get::<_, String>(4)?,
         ))
     })?;
-    let mut lines =
-        c.prepare("SELECT text, replaced_by IS NOT NULL FROM lines WHERE note = ?1 ORDER BY id")?;
+    let mut lines = c.prepare(
+        "SELECT id, text, replaced_by IS NOT NULL FROM lines WHERE note = ?1 ORDER BY id",
+    )?;
     for row in rows {
         let (id, at, agent, session, unverified) = row?;
         let all: Vec<LineView> = lines
             .query_map([id], |r| {
                 Ok(LineView {
-                    text: r.get(0)?,
-                    replaced: r.get(1)?,
+                    id: r.get(0)?,
+                    text: r.get(1)?,
+                    replaced: r.get(2)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -493,18 +503,19 @@ pub fn view(c: &Connection, topic: i64, history: bool) -> Result<Option<TopicVie
     }))
 }
 
+// `edit` usa los mismos ayudantes para armar su base de prueba
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::test_util::TempPath;
 
-    fn unit(x: [f32; 2]) -> Option<Vec<f32>> {
+    pub(in super::super) fn unit(x: [f32; 2]) -> Option<Vec<f32>> {
         let n = (x[0] * x[0] + x[1] * x[1]).sqrt();
         Some(vec![x[0] / n, x[1] / n])
     }
 
     /// Una nota con su vector y uno por línea (`None`: sin vectores).
-    fn new(
+    pub(in super::super) fn new(
         title: &str,
         lines: &[&str],
         tags: &[&str],
@@ -528,7 +539,7 @@ mod tests {
         }
     }
 
-    fn store(name: &str) -> (TempPath, store::Store, i64) {
+    pub(in super::super) fn store(name: &str) -> (TempPath, store::Store, i64) {
         let tmp = TempPath::new(name);
         let mut s = store::Store::open(&tmp.join("sessions.db")).unwrap();
         let p = s

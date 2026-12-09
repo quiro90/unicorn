@@ -131,7 +131,7 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-
 .subhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 19px 0 10px }
 .field { display: grid; gap: 6px; margin: 12px 0 }
 .field label { font-weight: 650; font-size: 12px }
-.field input, .field select, .search, select.inline { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #ffffffa0; min-width: 0 }
+.field input, .field select, .search, select.inline, .inline-edit { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #ffffffa0; min-width: 0 }
 select.inline { width: auto; padding: 7px 10px }
 .search { max-width: 280px }
 .notice { padding: 12px 14px; background: #d9f5eb85; border: 1px solid #bce9db; border-radius: 12px; display: flex; gap: 10px; color: #36756a; font-size: 12px; align-items: center; margin-bottom: 16px }
@@ -188,6 +188,7 @@ select.inline { width: auto; padding: 7px 10px }
 .check { display: flex; gap: 10px; align-items: center; padding: 8px 0 }
 .toast { position: fixed; bottom: 20px; right: 24px; background: #173e35; color: #fff; box-shadow: 0 10px 25px #0002; border-radius: 13px; padding: 13px 18px; font-size: 13px; z-index: 30 }
 .toast.error { background: #7c2731 }
+.toast-action { margin-left: 14px; padding: 0; border: 0; background: none; color: inherit; font-weight: 650; text-decoration: underline; cursor: pointer }
 table { width: 100%; border-collapse: collapse; font-size: 12px }
 th, td { text-align: left; padding: 9px 6px; border-bottom: 1px solid var(--line) }
 th { color: var(--muted); font-weight: 650; font-size: 11px }
@@ -198,7 +199,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums }
 .dark .sidebar { background: #14191b; border-color: #343d3b }
 .dark .hero { background: linear-gradient(115deg, #191e20 40%, #153e36) }
 .dark .mark { background: #222a2b; border-color: #3b4945 }
-.dark .btn:not(.primary), .dark .pill, .dark .field input, .dark .field select, .dark .search, .dark select.inline, .dark kbd { background: #242a2c; border-color: #3d4946 }
+.dark .btn:not(.primary), .dark .pill, .dark .field input, .dark .field select, .dark .search, .dark select.inline, .dark .inline-edit, .dark kbd { background: #242a2c; border-color: #3d4946 }
 .dark .nav button { color: #d1ddda }
 .dark .nav button.active { background: #1c4c41; color: #9af5dc; box-shadow: none }
 .dark .nav button:hover { background: #ffffff15 }

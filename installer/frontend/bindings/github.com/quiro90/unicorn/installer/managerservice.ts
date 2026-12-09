@@ -172,6 +172,13 @@ export function SessionsDisable(): $CancellablePromise<void> {
 }
 
 /**
+ * SessionsEditNote corrige las líneas vigentes de una nota y el núcleo recalcula sus vectores.
+ */
+export function SessionsEditNote(note: number, lines: $models.SessionsLineEdit[] | null): $CancellablePromise<void> {
+    return $Call.ByID(2334237379, note, lines);
+}
+
+/**
  * SessionsEnable deja todo listo: `server` es un `llama-server` elegido ("" baja la build del
  * catálogo), verifica o descarga el modelo, calibra, escribe [sessions] y programa la tarea.
  * La ventana ya mostró los tamaños y pidió confirmación.
@@ -215,6 +222,13 @@ export function SessionsRecalibrate(): $CancellablePromise<void> {
  */
 export function SessionsRemoveModel(): $CancellablePromise<void> {
     return $Call.ByID(2569572848);
+}
+
+/**
+ * SessionsRenameTopic corrige el título de un tema. Las reglas (vacío, largo) son del núcleo.
+ */
+export function SessionsRenameTopic(topic: number, title: string): $CancellablePromise<void> {
+    return $Call.ByID(3634569156, topic, title);
 }
 
 /**

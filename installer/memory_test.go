@@ -120,3 +120,32 @@ func TestMemoryErrorsFromTheBinaryReachTheWindow(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 }
+
+func TestSessionsEditsReachTheBinaryWithTheirArguments(t *testing.T) {
+	fake := &fakeMemory{}
+	s := memoryService(t, fake)
+	if err := s.SessionsRenameTopic(4, "Interfaz «gráfica»"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SessionsEditNote(9, []SessionsLineEdit{{ID: 12, Text: "Se eligió \"iced\""}, {ID: 13}}); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"memory", "sessions-edit", "--topic", "4", "--title", "Interfaz «gráfica»"},
+		{"memory", "sessions-edit", "--note", "9", "--lines", `[{"id":12,"text":"Se eligió \"iced\""},{"id":13,"text":""}]`},
+	}
+	if !slices.EqualFunc(fake.calls, want, slices.Equal) {
+		t.Fatalf("comandos\n%q\nquería\n%q", fake.calls, want)
+	}
+}
+
+func TestSessionsEditErrorsFromTheBinaryReachTheWindow(t *testing.T) {
+	env, _ := testEnvironment(t)
+	env.memory = memoryRunner{run: func(string, ...string) ([]byte, error) {
+		return nil, errors.New("a session memory run is in progress")
+	}}
+	s := newManagerService(env, func(string, any) {})
+	if err := s.SessionsRenameTopic(1, "x"); err == nil || !strings.Contains(err.Error(), "in progress") {
+		t.Fatalf("error %v", err)
+	}
+}

@@ -5,6 +5,10 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
 import type { ApplyRequest, LogEvent, NextStep, ProgressEvent, State } from '../../bindings/github.com/quiro90/unicorn/installer'
 import { ManagerCloseRequested, ManagerLog, ManagerProgress } from '../../bindings/events'
+import { errorText } from './errors'
+import { Pending } from './pending.svelte'
+
+export { errorText }
 
 export type Lang = 'es' | 'en'
 export type Page = 'home' | 'agents' | 'api' | 'stats' | 'memory' | 'installed' | 'settings' | 'advanced'
@@ -38,6 +42,9 @@ export interface Guard {
   discard: () => void
 }
 
+// ToastAction es el botón de un aviso (Deshacer).
+export type ToastAction = { label: string; run: () => void }
+
 // Leaving es una salida en espera de respuesta: cerrar la app o ir a otra página.
 export type Leaving = { close: true } | { close: false; page: Page; tab: string }
 
@@ -63,7 +70,9 @@ class AppState {
   tab = $state('')
   draft = $state<Draft>(emptyDraft())
   op = $state<Operation | null>(null)
-  toast = $state<{ text: string; error: boolean } | null>(null)
+  toast = $state<{ text: string; error: boolean; action?: ToastAction } | null>(null)
+  // el cambio que se guarda en unos segundos, con Deshacer (lib/pending.svelte.ts)
+  pending = new Pending(this)
   uninstalled = $state(false)
   // setup muestra el asistente: sin instalación al abrir, hasta que la persona lo cierra
   setup = $state(false)
@@ -96,7 +105,7 @@ class AppState {
   apiDirty = $derived.by(() => this.#apiDiffers())
   draftDirty = $derived(this.agentsDirty || this.apiDirty)
   // unsaved: hay algo que se perdería al cerrar (Go lo sabe para Alt+F4 y la barra de tareas)
-  unsaved = $derived(this.draftDirty || (this.guard?.dirty() ?? false))
+  unsaved = $derived(this.draftDirty || (this.guard?.dirty() ?? false) || this.pending.active)
   #toastTimer: ReturnType<typeof setTimeout> | undefined
 
   t = (es: string, en: string) => (this.lang === 'en' ? en : es)
@@ -213,10 +222,15 @@ class AppState {
     localStorage.setItem('theme', this.dark ? 'dark' : 'light')
   }
 
-  say(text: string, error = false) {
-    this.toast = { text, error }
+  say(text: string, error = false, action?: ToastAction, ms = 3500) {
+    this.toast = { text, error, action }
     clearTimeout(this.#toastTimer)
-    this.#toastTimer = setTimeout(() => (this.toast = null), 3500)
+    this.#toastTimer = setTimeout(() => (this.toast = null), ms)
+  }
+
+  dismiss() {
+    clearTimeout(this.#toastTimer)
+    this.toast = null
   }
 
   listen() {
@@ -236,12 +250,14 @@ class AppState {
   minimise = () => Window.Minimise()
   toggleMaximise = () => Window.ToggleMaximise()
   // con una operación en curso no se cierra: dejaría una descarga o una calibración a medias
-  // (Go también cancela el cierre desde el sistema); con cambios sin aplicar, se pregunta
-  close = () => {
+  // (Go también cancela el cierre desde el sistema); un cambio con Deshacer pendiente se guarda
+  // ya, sin preguntar; con cambios sin aplicar, se pregunta
+  close = async () => {
     if (this.op?.running) {
       this.say(this.t('Esperá a que termine la operación en curso.', 'Wait for the running operation to finish.'), true)
       return
     }
+    await this.pending.flush()
     if (this.unsaved) this.leaving = { close: true }
     else this.closeNow()
   }
@@ -262,12 +278,6 @@ function differs(marked: Set<string>, applied: string[]): boolean {
 
 function emptyDraft(): Draft {
   return { clients: new SvelteSet(), claude: new SvelteSet(), codex: new SvelteSet(), minimax: new SvelteSet(), providers: new SvelteSet(), reuse: new SvelteMap(), keys: new SvelteMap(), choices: new SvelteMap() }
-}
-
-export function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message
-  if (typeof err === 'object' && err && 'message' in err) return String((err as { message: unknown }).message)
-  return String(err)
 }
 
 export const app = new AppState()

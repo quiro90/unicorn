@@ -15,10 +15,11 @@ def clean(run, dry_run=False):
     if run.is_relative_to(repo) or not re.fullmatch(RUN_NAME, run.name):
         raise ValueError('Indicá la carpeta externa RUN de la corrida.')
     state = json.loads((run / 'run.json').read_text(encoding='utf-8'))
+    work_root = Path(state['work_root'])
     targets = []
     for field in ('corpus', 'profiles'):
         path = Path(state[field])
-        if path != run.with_name(run.name + '-' + field):
+        if path != work_root / field / run.name:
             raise ValueError(f'Ruta inesperada en {field}: {path}')
         if path.exists() and not path.is_dir():
             raise ValueError(f'Se esperaba una carpeta: {path}')

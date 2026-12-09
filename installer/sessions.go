@@ -400,8 +400,15 @@ type SessionsNote struct {
 }
 
 type SessionsLine struct {
+	ID       int64  `json:"id"`
 	Text     string `json:"text"`
 	Replaced bool   `json:"replaced"`
+}
+
+// SessionsLineEdit es el texto nuevo de una línea vigente; vacío la borra (edit.rs LineEdit).
+type SessionsLineEdit struct {
+	ID   int64  `json:"id"`
+	Text string `json:"text"`
 }
 
 func (s *ManagerService) SessionsList(project, filter string, offset, limit int) (SessionsListing, error) {
@@ -426,6 +433,20 @@ func (s *ManagerService) SessionsForget(kind, value string) error {
 		return s.memoryJSON(nil, "sessions-forget", "--"+kind, value)
 	}
 	return fmt.Errorf("unknown kind %q", kind)
+}
+
+// SessionsRenameTopic corrige el título de un tema. Las reglas (vacío, largo) son del núcleo.
+func (s *ManagerService) SessionsRenameTopic(topic int64, title string) error {
+	return s.memoryJSON(nil, "sessions-edit", "--topic", fmt.Sprint(topic), "--title", title)
+}
+
+// SessionsEditNote corrige las líneas vigentes de una nota y el núcleo recalcula sus vectores.
+func (s *ManagerService) SessionsEditNote(note int64, lines []SessionsLineEdit) error {
+	data, err := json.Marshal(lines)
+	if err != nil {
+		return err
+	}
+	return s.memoryJSON(nil, "sessions-edit", "--note", fmt.Sprint(note), "--lines", string(data))
 }
 
 func (s *ManagerService) SessionsExclude(project string, excluded bool) error {

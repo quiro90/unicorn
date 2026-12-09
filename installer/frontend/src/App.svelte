@@ -90,4 +90,7 @@
   <UnsavedDialog />
 {/if}
 
-{#if app.toast}<div class="toast" class:error={app.toast.error} role="status">{app.toast.text}</div>{/if}
+{#if app.toast}
+  {@const action = app.toast.action}
+  <div class="toast" class:error={app.toast.error} role="status">{app.toast.text}{#if action}<button type="button" class="toast-action" onclick={action.run}>{action.label}</button>{/if}</div>
+{/if}

@@ -367,8 +367,17 @@ export interface Result {
 }
 
 export interface SessionsLine {
+    "id": number;
     "text": string;
     "replaced": boolean;
+}
+
+/**
+ * SessionsLineEdit es el texto nuevo de una línea vigente; vacío la borra (edit.rs LineEdit).
+ */
+export interface SessionsLineEdit {
+    "id": number;
+    "text": string;
 }
 
 export interface SessionsListing {

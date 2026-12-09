@@ -9,6 +9,7 @@
   import Metric from '../components/Metric.svelte'
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
+  import SessionsTopic from '../components/SessionsTopic.svelte'
   import OperationInline from '../components/OperationInline.svelte'
   import { accelName, engineLabel, originName } from '../lib/llama'
   import { matches } from '../lib/filter'
@@ -31,6 +32,8 @@
   let timer: ReturnType<typeof setInterval> | undefined
 
   const running = $derived(status?.running != null)
+  // con una corrida o un cambio esperando su Deshacer no se borra ni se edita: chocarían
+  const busy = $derived(running || app.pending.active)
   const enabled = $derived(!!status?.enabled)
   const totals = $derived({
     topics: (status?.projects ?? []).reduce((n, p) => n + p.topics, 0),
@@ -143,6 +146,24 @@
     load()
   }
 
+  // una corrección del popup: se ve enseguida y se guarda a los pocos segundos, salvo que se
+  // deshaga (lib/pending.svelte.ts); guardada, se recargan el tema y la lista
+  function correct(next: SessionsTopicView, commit: () => Promise<unknown>) {
+    const before = topic
+    topic = next
+    app.pending.schedule({
+      text: app.t('Cambio guardado', 'Change saved'),
+      commit: async () => {
+        await commit()
+        if (topic?.id === next.id) await show(next.id)
+        if (project) await load()
+      },
+      revert: () => {
+        if (topic?.id === next.id) topic = before
+      },
+    })
+  }
+
   async function forget(kind: string, value: string) {
     await call(() => ManagerService.SessionsForget(kind, value))
     if (kind === 'note' && topic) await show(topic.id)
@@ -245,7 +266,7 @@
       <p class="small">{app.t('Tope', 'Limit')}: {fmt.num(status?.budget_mb ?? 0)} MB ·
         <button type="button" class="link" onclick={() => app.requestPage('advanced', 'memory')}>{app.t('Ajustar en Avanzado', 'Adjust in Advanced')}</button></p>
       <div class="foot">
-        <button type="button" class="btn danger" disabled={running} onclick={() => ask(
+        <button type="button" class="btn danger" disabled={busy} onclick={() => ask(
           app.t('¿Vaciar la memoria de sesiones?', 'Empty session memory?'),
           app.t('Se borran todos los temas y notas. Sigue activa y vuelve a procesar desde cero.', 'All topics and notes are deleted. It stays on and processes again from scratch.'),
           app.t('Vaciar', 'Empty'), () => forget('all', ''))}><Icon name="trash" />{app.t('Vaciar', 'Empty')}</button>
@@ -273,7 +294,7 @@
           <button type="button" class="btn small" disabled={running} onclick={() => call(() => ManagerService.SessionsExclude(p.root, !p.excluded))}>
             {p.excluded ? app.t('Incluir', 'Include') : app.t('Excluir', 'Exclude')}
           </button>
-          <button type="button" class="btn small danger" disabled={running} aria-label={app.t('Borrar proyecto', 'Delete project')} onclick={() => ask(
+          <button type="button" class="btn small danger" disabled={busy} aria-label={app.t('Borrar proyecto', 'Delete project')} onclick={() => ask(
             app.t('¿Borrar lo de este proyecto?', 'Delete this project’s memory?'), p.root,
             app.t('Borrar', 'Delete'), () => forget('project', p.root))}><Icon name="trash" /></button>
         </div>
@@ -297,7 +318,7 @@
               <p>{t.updated} · {t.notes} {app.t('notas', 'notes')}{t.tags?.length ? ` · ${t.tags.join(', ')}` : ''}</p>
             </div>
             <button type="button" class="btn small" onclick={() => show(t.id)}>{app.t('Abrir', 'Open')}</button>
-            <button type="button" class="btn small danger" disabled={running} aria-label={app.t('Borrar tema', 'Delete topic')} onclick={() => ask(
+            <button type="button" class="btn small danger" disabled={busy} aria-label={app.t('Borrar tema', 'Delete topic')} onclick={() => ask(
               app.t('¿Borrar este tema?', 'Delete this topic?'), t.title, app.t('Borrar', 'Delete'), () => forget('topic', String(t.id)))}><Icon name="trash" /></button>
           </div>
         {/each}
@@ -315,21 +336,7 @@
 
 
 {#if topic}
-  {@const view = topic}
-  <Modal title={view.title} size="wide" onclose={() => (topic = null)}>
-    {#if view.tags?.length}<p class="small">{view.tags.join(' · ')}</p>{/if}
-    {#each view.notes ?? [] as n (n.id)}
-      <div class="note">
-        <div class="note-head">
-          <small>{n.at} · {n.agent} · <span class="mono">{n.session}</span></small>
-          <button type="button" class="btn small danger" disabled={running} aria-label={app.t('Borrar nota', 'Delete note')} onclick={() => forget('note', String(n.id))}><Icon name="close" /></button>
-        </div>
-        <ul>{#each n.lines ?? [] as l}<li class:replaced={l.replaced}>{l.text}</li>{/each}</ul>
-        {#if n.unverified?.length}<p class="small warn">{app.t('Sin respaldo en la conversación', 'Not backed by the conversation')}: {n.unverified.join(', ')}</p>{/if}
-      </div>
-    {/each}
-    {#snippet actions()}<button type="button" class="btn" onclick={() => (topic = null)}>{app.t('Cerrar', 'Close')}</button>{/snippet}
-  </Modal>
+  <SessionsTopic view={topic} {busy} onsave={correct} onforget={(note) => forget('note', String(note))} onclose={() => (topic = null)} />
 {/if}
 
 {#if confirm}
@@ -355,13 +362,6 @@
   .strip .dot { width: 10px; height: 10px; border-radius: 50%; background: #2fb589; flex: none }
   .strip .dot.off { background: #d99a2b }
   .small { font-size: 11px; word-break: break-all }
-  .warn { color: #a15c00 }
   .range { margin-right: auto; color: var(--muted) }
   .subhead.first { margin-top: 0 }
-  .note { border-top: 1px solid var(--line); padding: 10px 0 }
-  .note-head { display: flex; align-items: center; justify-content: space-between; gap: 8px }
-  .note-head small { color: var(--muted) }
-  .note ul { margin: 6px 0 0 18px; padding: 0 }
-  .note li { margin: 3px 0 }
-  .replaced { text-decoration: line-through; color: var(--muted) }
 </style>

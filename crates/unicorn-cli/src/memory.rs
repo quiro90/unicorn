@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use serde_json::json;
-use unicorn_core::memory::sessions::{self, calibrate, run as sessions_run, topics};
+use unicorn_core::memory::sessions::{self, calibrate, edit, run as sessions_run, topics};
 use unicorn_core::memory::{self, explore, store};
 
 #[derive(clap::Args)]
@@ -81,6 +81,18 @@ enum MemoryCommand {
         #[arg(long)]
         all: bool,
     },
+    /// Corrige el título de un tema o las líneas vigentes de una nota (`--lines`: JSON
+    /// `[{"id": …, "text": …}]`; un texto vacío borra la línea).
+    SessionsEdit {
+        #[arg(long, conflicts_with = "note", requires = "title")]
+        topic: Option<i64>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, requires = "lines")]
+        note: Option<i64>,
+        #[arg(long)]
+        lines: Option<String>,
+    },
     /// Excluye un proyecto de la memoria de sesiones o lo vuelve a incluir.
     SessionsExclude {
         #[arg(long)]
@@ -145,6 +157,27 @@ pub fn run(args: MemoryArgs) -> Result<String> {
                 })?;
                 json!({"forgotten": done})
             }
+        }
+        MemoryCommand::SessionsEdit {
+            topic,
+            title,
+            note,
+            lines,
+        } => {
+            not_while_processing(&dir)?;
+            let Some(mut s) = open_sessions(&dir)? else {
+                return Ok(json!({"edited": false}).to_string());
+            };
+            let edited = match (topic, title, note, lines) {
+                (Some(t), Some(title), _, _) => s.write(|c| edit::rename_topic(c, t, &title))?,
+                (_, _, Some(n), Some(lines)) => {
+                    let edits: Vec<edit::LineEdit> =
+                        serde_json::from_str(&lines).context("--lines must be a JSON list")?;
+                    s.write(|c| edit::edit_note(c, n, &edits, &embed_text))?
+                }
+                _ => bail!("give --topic with --title, or --note with --lines"),
+            };
+            json!({"edited": edited})
         }
         MemoryCommand::SessionsExclude { project, undo } => {
             not_while_processing(&dir)?;
@@ -244,9 +277,6 @@ fn run_sessions(dir: &Path) -> Result<sessions_run::Summary> {
     use unicorn_core::memory::sessions::pace::Signals;
     use unicorn_core::system;
     let home = unicorn_core::index::os_home().context("no home folder")?;
-    let embed = |q: &str, texts: &[String]| {
-        unicorn_core::neural::embed(unicorn_core::neural::Model::Text, q, texts)
-    };
     let started = std::time::Instant::now();
     let clock = || started.elapsed();
     let signals = || Signals {
@@ -256,7 +286,7 @@ fn run_sessions(dir: &Path) -> Result<sessions_run::Summary> {
     let deps = sessions_run::Deps {
         home: &home,
         env: &sessions_run::real_env,
-        embed: &embed,
+        embed: &embed_text,
         start: &sessions_run::start_llama,
         save_args: &unicorn_core::config::save_sessions_args,
         now: unicorn_core::walk::unix_now(),
@@ -265,6 +295,11 @@ fn run_sessions(dir: &Path) -> Result<sessions_run::Summary> {
         signals: &signals,
     };
     sessions_run::run(dir, &sessions_config(), &deps)
+}
+
+/// Blink multilingüe: el que usan la corrida y las correcciones de la memoria de sesiones.
+fn embed_text(query: &str, texts: &[String]) -> Option<unicorn_core::neural::Embedded> {
+    unicorn_core::neural::embed(unicorn_core::neural::Model::Text, query, texts)
 }
 
 /// La base de sesiones si existe (sin crearla).

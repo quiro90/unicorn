@@ -35,6 +35,7 @@ export type {
     ProviderState,
     Result,
     SessionsLine,
+    SessionsLineEdit,
     SessionsListing,
     SessionsNote,
     SessionsPlan,

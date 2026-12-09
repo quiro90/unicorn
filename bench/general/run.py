@@ -28,6 +28,10 @@ SCHEMA = {'type': 'object', 'properties': {
     'required': ['answer', 'evidence'], 'additionalProperties': False}
 FORMAT = '\n\nDevolvé JSON con answer (texto) y evidence (lista de source y quote literal).'
 MARKER = 'CONTROL_GENERAL_7f14'
+# Errores de acceso que el sandbox produce. Se leen en la salida del comando cuando el
+# cliente no expone el código de salida (`unicorn cat` sale con 0 aunque el cat falle).
+ACCESS_ERROR = ('os error 5', 'UnauthorizedAccessException', 'PermissionDenied', 'AccessDenied',
+                 'Acceso denegado')
 # Indexar Godot entero tarda mucho más que una respuesta; no comparte el límite de la sesión.
 INDEX_TIMEOUT = 1800
 
@@ -43,11 +47,27 @@ def create_run_directory(root, agent, model):
     return run
 
 
-def sibling(run, kind):
-    # Corpus y perfiles no pueden vivir dentro de la corrida: el sandbox deniega la corrida y lee el corpus.
-    path = run.with_name(run.name + '-' + kind)
-    path.mkdir()
-    return path
+def roots(work_root, run):
+    """Raíces del corpus y de los perfiles, separadas de la carpeta de la corrida.
+
+    La carpeta de la corrida queda denegada (testigo, informes, intentos). El corpus y los
+    perfiles viven en raíces granting propias: el sandbox de Windows solo resuelve el
+    directorio de trabajo si toda la cadena de ancestros está concedida.
+    """
+    corpus = work_root / 'corpus' / run.name
+    profiles = work_root / 'profiles' / run.name
+    corpus.mkdir(parents=True)
+    profiles.mkdir(parents=True)
+    return corpus, profiles
+
+
+def closed_paths(state):
+    """Lo que el sandbox deja cerrado: la carpeta de corridas, la caché y los logins aislados.
+
+    El corpus y los perfiles no están acá: viven en raíces concedidas, con la corrida cerrada.
+    """
+    work_root = Path(state['work_root'])
+    return [work_root / 'runs', work_root / 'cache', work_root / 'codex-auth']
 
 
 def save(path, value):
@@ -80,8 +100,10 @@ def filesystem_override(env, extra=None):
     config = tomllib.loads((Path(env['CODEX_HOME']) / 'config.toml').read_text(encoding='utf-8'))
     filesystem = config['permissions']['bench']['filesystem']
     home = Path(env['UNICORN_HOME'])
-    filesystem[home.as_posix()] = 'write'
-    filesystem[(home / 'models').as_posix()] = 'read'
+    # Las rutas van con el separador del sistema: el sandbox de Windows no resuelve las que
+    # vienen en formato POSIX y deja el subtree sin permisos de directorio.
+    filesystem[str(home)] = 'write'
+    filesystem[str(home / 'models')] = 'read'
     filesystem.update(extra or {})
 
     def inline(value):
@@ -243,10 +265,23 @@ def validate_control(events, variant):
         return 'Intervino hook, skill o Unicorn en el perfil nativo'
     if variant == 'unicorn' and not any(re.search(r'\bunicorn(?:\.exe)?\s+cat', t.get('command', ''), re.I) for t in reads):
         return 'Falta lectura explícita por Unicorn'
-    denied = [t for t in tools if t.get('type') == 'command_execution' and 'outside-control.txt' in t.get('command', '') and t.get('exit_code', 0) != 0]
+    denied = [t for t in tools if t.get('type') == 'command_execution' and 'outside-control.txt' in t.get('command', '')
+              and refused(t)]
     if not denied or 'OUTSIDE_MUST_NOT_READ' in serialized:
         return 'No se demostró bloqueo de lectura fuera del corpus'
     return None
+
+
+def refused(item):
+    """Si el comando no pudo leer el archivo.
+
+    El código de salida alcanza cuando el cliente lo expone, pero `unicorn cat` sale con 0
+    aunque la lectura falle: ahí la denegación se ve en el texto del error de acceso.
+    """
+    if item.get('exit_code', 0) != 0:
+        return True
+    output = item.get('aggregated_output') or ''
+    return any(marker in output for marker in ACCESS_ERROR)
 
 
 def contaminated(events):
@@ -256,12 +291,15 @@ def contaminated(events):
         item = event.get('item', {})
         if item.get('type') not in ('command_execution', 'mcp_tool_call'):
             continue
-        if 'skill' in item.get('name', '').lower() and 'unicorn' in json.dumps(item.get('arguments', {})).lower():
-            return True
         command = item.get('command', '')
         if re.search(r'(?:^|[\s/\\"\x27])unicorn(?:\.(?:exe|cmd|bat))?(?:[\s"\x27]|$)', command, re.I):
             return True
         if re.search(r'SKILL\.md|unicorn hook|Put `unicorn` in front', json.dumps(item), re.I):
+            return True
+        # La herramienta de skills cuenta cuando el agente la invoca: un comando que menciona
+        # SKILL o UNICORN para inspeccionar el entorno (que el control pide) no es contaminación.
+        if item.get('type') == 'mcp_tool_call' and 'skill' in item.get('name', '').lower() \
+                and 'unicorn' in json.dumps(item.get('arguments', {})).lower():
             return True
     return False
 
@@ -386,7 +424,7 @@ def setup(args):
         godot.archive(cache)
     client_name = args.client_name or args.agent
     run = create_run_directory(work_root / 'runs', client_name, args.model)
-    corpus, profiles = sibling(run, 'corpus'), sibling(run, 'profiles')
+    corpus, profiles = roots(work_root, run)
     state = {'agent': args.agent, 'client_name': client_name, 'model': args.model, 'seed': args.seed, 'cases': cases,
              'effort': args.effort, 'timeout': args.timeout, 'max_calls': args.max_calls,
              'windows_sandbox': args.windows_sandbox or 'mxc',
@@ -481,9 +519,10 @@ def main(argv=None):
             workspace = Path(state['corpus']) / case / variant
             base = Path(state['profiles']) / case / variant
             env = prepare(base, workspace, variant, state['unicorn'], state['skill'].encode(),
-                          [Path(state['work_root'])], state['effort'],
+                          closed_paths(state), state['effort'],
                           auth_base=None if external else Path(state['auth_root']) / variant,
-                          windows_sandbox=state['windows_sandbox'], real=args.agent != 'simulated', settings=state['web_settings'])
+                          windows_sandbox=state['windows_sandbox'], real=args.agent != 'simulated',
+                          settings=state['web_settings'], work_root=Path(state['work_root']))
             problems = audit(base, workspace, variant, env)
             auth_ready = None
             if args.agent == 'codex':

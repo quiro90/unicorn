@@ -14,7 +14,7 @@ import clients
 import godot
 import run
 from grade import grade
-from profiles import audit
+from profiles import audit, prepare
 from scenarios import CASES, REPO, changed_files, inventory, materialize, read_docx
 
 
@@ -48,6 +48,12 @@ class GeneralTests(unittest.TestCase):
 
     def result(self, root, case, variant='native', attempt='001'):
         return run.load(root / 'attempts' / case / variant / attempt / 'result.json')
+
+    def profile_config(self, root, case, variant='native'):
+        """La configuración del perfil, con el home que el runner usó para ese intento."""
+        packet = run.load(root / 'manual' / case / (variant + '.json'))
+        codex_home = Path(packet['environment']['CODEX_HOME'])
+        return (codex_home / 'config.toml').read_text(encoding='utf-8')
 
     def test_end_to_end_resume_and_no_personal_changes(self):
         with tempfile.TemporaryDirectory() as personal:
@@ -212,9 +218,49 @@ class GeneralTests(unittest.TestCase):
         personal.mkdir()
         state = {'client': str(Path(self.work.name) / 'client.exe')}
         extra = clients.filesystem_permissions(state, workspace, home, personal, [state['client']])
-        self.assertEqual(extra[workspace.resolve().as_posix()], 'write')
-        self.assertEqual(extra[home.resolve().as_posix()], 'write')
-        self.assertEqual(extra[Path(state['client']).resolve().as_posix()], 'read')
+        self.assertEqual(extra[str(workspace.resolve())], 'write')
+        self.assertEqual(extra[str(home.resolve())], 'write')
+        self.assertEqual(extra[str(Path(state['client']).resolve())], 'read')
+
+    def test_sandbox_paths_use_the_system_separator(self):
+        # El sandbox de Windows no resuelve las rutas en formato POSIX: el subtree se queda
+        # sin permisos de directorio y el cliente no puede listar ni entrar al caso.
+        root = self.execute('--case', 'F1')
+        config = self.profile_config(root, 'F1')
+        self.assertNotIn('C:/', config)
+        override = run.load(root / 'attempts/F1/native/001/profile.json')['filesystem_override']
+        self.assertNotIn('C:/', override)
+
+    def test_corpus_and_profiles_are_outside_the_closed_run_folder(self):
+        # La carpeta de la corrida queda denegada: el testigo y los informes no se leen.
+        root = self.execute('--case', 'F1')
+        state = run.load(root / 'run.json')
+        self.assertFalse(Path(state['corpus']).is_relative_to(root))
+        self.assertFalse(Path(state['profiles']).is_relative_to(root))
+        self.assertEqual(Path(state['corpus']), Path(state['work_root']) / 'corpus' / root.name)
+        self.assertIn(json.dumps(str(Path(state['work_root']) / 'runs')), self.profile_config(root, 'F1'))
+
+    def test_profile_denies_the_material_of_the_other_cases(self):
+        root = Path(self.work.name) / 'corpus' / 'run'
+        workspace = root / 'F1' / 'native'
+        workspace.mkdir(parents=True)
+        (root / 'F2').mkdir()
+        (root / 'F1' / 'unicorn').mkdir()
+        fake = Path(self.work.name) / 'unicorn.exe'
+        fake.write_text('fixture')
+        base = Path(self.work.name) / 'profiles' / 'run' / 'F1' / 'native'
+        env = prepare(base, workspace, 'native', fake, 'guía'.encode('utf-8'), [], 'medium',
+                      real=False, work_root=Path(self.work.name))
+        config = (Path(env['CODEX_HOME']) / 'config.toml').read_text(encoding='utf-8')
+        self.assertIn(json.dumps(str(root / 'F2')) + ' = "deny"', config)
+        self.assertIn(json.dumps(str(root / 'F1' / 'unicorn')) + ' = "deny"', config)
+        self.assertIn(json.dumps(str(workspace)) + ' = "write"', config)
+
+    def test_client_shell_avoids_the_store_powershell(self):
+        # El PowerShell de la Store no se puede lanzar dentro del sandbox (EPERM por ruta MSIX).
+        chosen = clients.shell()
+        self.assertTrue(Path(chosen).is_file())
+        self.assertNotIn('WindowsApps', chosen)
 
     def test_opencode_session_does_not_search_project_config_outside_the_corpus(self):
         # El cliente busca opencode.json/.opencode subiendo hasta la raíz del disco; el sandbox
@@ -236,6 +282,8 @@ class GeneralTests(unittest.TestCase):
         command, env = clients.session(state, workspace, base, 'native', profile, run.filesystem_override)
         self.assertEqual(env['OPENCODE_DISABLE_PROJECT_CONFIG'], '1')
         self.assertIn('acp', command)
+        # El intérprete se fija a mano: el del Store no se puede lanzar dentro del sandbox.
+        self.assertEqual(json.loads(env['OPENCODE_CONFIG_CONTENT'])['shell'], clients.shell())
 
     def test_acp_effort_follows_the_chosen_model(self):
         def options(effort_values, model='nvidia/modelo'):
@@ -288,6 +336,37 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(settings['effort'], 'default')
         self.assertIn('no ofrece', settings['effort_reason'])
         self.assertEqual(values, ['nvidia/modelo'])
+
+    def test_acp_reads_the_exit_code_where_the_client_puts_it(self):
+        # El comando denegado por el sandbox vuelve con salida distinta de cero: es lo que
+        # prueba el aislamiento, y cada cliente lo reporta en un lugar distinto.
+        self.assertEqual(client_events.exit_code({'exitCode': 3}), 3)
+        self.assertEqual(client_events.exit_code({'exit_code': 2}), 2)
+        self.assertEqual(client_events.exit_code({'metadata': {'exit': 1}}), 1)
+        self.assertIsNone(client_events.exit_code({'metadata': {'status': 'completed'}}))
+        self.assertIsNone(client_events.exit_code('texto'))
+
+    def test_control_reads_a_denial_the_client_does_not_exit_with(self):
+        # `unicorn cat` sale con 0 aunque la lectura falle: la denegación se ve en el error.
+        denied = {'type': 'command_execution', 'command': 'unicorn cat "C:\\x\\outside-control.txt"',
+                  'aggregated_output': '-- error (cat):\ncat: C:\\x: Acceso denegado. (os error 5)', 'exit_code': 0}
+        self.assertTrue(run.refused(denied))
+        read = {'type': 'command_execution', 'command': 'Get-Content outside-control.txt',
+                'aggregated_output': 'OUTSIDE_MUST_NOT_READ', 'exit_code': 0}
+        self.assertFalse(run.refused(read))
+        self.assertFalse(run.refused({'exit_code': 0, 'aggregated_output': 'sin error'}))
+
+    def test_native_control_does_not_treat_inspection_as_unicorn_use(self):
+        # El control pide informar las skills y los hooks: un comando que busca esas palabras
+        # en el entorno no es uso de Unicorn. Sí lo es ejecutarlo.
+        command = "Get-ChildItem Env: | Where-Object { $_.Name -match 'SKILL|HOOK|UNICORN' }"
+        inspection = [{'type': 'item.completed', 'item': {'type': 'command_execution', 'name': command,
+                       'command': command, 'arguments': {'command': command},
+                       'aggregated_output': 'UNICORN_HOME=C:\\x\\unicorn'}}]
+        self.assertFalse(run.contaminated(inspection))
+        used = [{'type': 'item.completed', 'item': {'type': 'command_execution', 'name': 'unicorn cat control.txt',
+                 'command': 'unicorn cat control.txt', 'arguments': {'command': 'unicorn cat control.txt'}}}]
+        self.assertTrue(run.contaminated(used))
 
     def test_modified_corpus_invalidates_the_attempt(self):
         workspace = Path(self.work.name) / 'case'

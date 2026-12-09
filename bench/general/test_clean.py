@@ -11,14 +11,16 @@ class CleanupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             name = '2026-12-08_12-00-00Z_codex_model_abc'
-            run, corpus, profiles, auth = [root / item for item in (
-                name, name + '-corpus', name + '-profiles', 'codex-auth')]
+            run = root / 'runs' / name
+            corpus = root / 'corpus' / name
+            profiles = root / 'profiles' / name
+            auth = root / 'codex-auth'
             for folder in (run, corpus, profiles, auth):
-                folder.mkdir()
+                folder.mkdir(parents=True)
             report = run / 'report.md'
             report.write_text('evidence')
             manifest = run / 'run.json'
-            state = dict(corpus=str(corpus), profiles=str(auth))
+            state = dict(corpus=str(corpus), profiles=str(auth), work_root=str(root))
             manifest.write_text(json.dumps(state))
             with self.assertRaises(ValueError):
                 clean(run)

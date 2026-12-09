@@ -44,6 +44,17 @@ def changed_files(root, expected):
     return sorted(altered)
 
 
+def case_siblings(workspace):
+    """Carpetas del material que no son de este caso: los otros casos y la otra variante.
+
+    El agente solo puede leer el material del caso que mide; el resto se le deniega.
+    """
+    case = Path(workspace).resolve().parent
+    siblings = [path for path in sorted(case.parent.iterdir()) if path != case]
+    siblings += [path for path in sorted(case.iterdir()) if path != Path(workspace).resolve()]
+    return siblings
+
+
 def docx(text):
     output = io.BytesIO()
     parts = {

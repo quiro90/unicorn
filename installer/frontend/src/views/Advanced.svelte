@@ -20,7 +20,8 @@
   type Tab = (typeof TABS)[number]
   // los mismos valores que ofrecía Memorias › Sesiones
   const INTERVALS = [5, 15, 30, 60]
-  const SESSION_BUDGETS = [300, 500, 750, 1024, 1536, 2048, 3072]
+  // el rango que acepta SessionsSetBudget (sessions.go)
+  const SESSION_BUDGET = { min: 300, max: 3072 }
 
   let items = $state<Setting[] | null>(null)
   let loadError = $state('')
@@ -108,6 +109,10 @@
   const shown = (s: Setting, v: number) => (s.unit === 'bytes' ? v / 1024 : v)
   const stored = (s: Setting, v: number) => (s.unit === 'bytes' ? Math.round(v * 1024) : v)
   const step = (s: Setting) => shown(s, s.step)
+  // los pesos y el múltiplo de un comando propio tienen un rango corto con decimales: se leen
+  // mejor con deslizador que tecleados
+  const slider = (s: Setting) => s.unit === 'weight' || s.key === 'output.after_trigger'
+  const sliderText = (s: Setting, v: number) => (s.unit === 'times' ? `${v.toFixed(1)}×` : v.toFixed(2))
 
   const visible = $derived((items ?? []).filter((s) => s.tab === tab))
   const grouped = $derived.by(() => {
@@ -294,10 +299,10 @@
       {#if s.kind === 'globs'}
         <textarea rows="3" aria-label={s.key} placeholder="dist/&#10;*.min.js" value={(v as string[]).join('\n')} disabled={locked}
           onchange={(e) => setGlobs(s, e.currentTarget.value)}></textarea>
-      {:else if s.unit === 'weight'}
+      {:else if slider(s)}
         <input type="range" aria-label={s.key} min={s.min} max={s.max} step={step(s)} value={v as number} disabled={locked}
           oninput={(e) => setNumber(s, e.currentTarget.value)} />
-        <output>{(v as number).toFixed(2)}</output>
+        <output>{sliderText(s, v as number)}</output>
       {:else}
         <input type="number" aria-label={s.key} min={shown(s, s.min)} max={shown(s, s.max)} step={step(s)} value={shown(s, v as number)} disabled={locked}
           oninput={(e) => setNumber(s, e.currentTarget.value)} />
@@ -311,7 +316,7 @@
   </div>
 {/snippet}
 
-{#snippet choice(key: 'interval' | 'budget', title: [string, string], text: [string, string], options: number[], unit: string)}
+{#snippet choice(key: 'interval', title: [string, string], text: [string, string], options: number[], unit: string)}
   {@const id = `s-${key}`}
   <div class="listrow setting">
     <div class="body">
@@ -322,6 +327,22 @@
       <select {id} class="inline" value={sessionsValue(key) ?? 0} disabled={!sessionsOn} onchange={(e) => (sessionsDraft[key] = Number(e.currentTarget.value))}>
         {#each options as o}<option value={o}>{o} {unit}</option>{/each}
       </select>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet numberRow(key: 'budget', range: { min: number; max: number }, title: [string, string], text: [string, string], unit: string)}
+  {@const id = `s-${key}`}
+  {@const v = sessionsValue(key) ?? 0}
+  <div class="listrow setting">
+    <div class="body">
+      <label for={id}><h3>{app.t(...title)}</h3></label>
+      <p>{app.t(...text)}</p>
+    </div>
+    <div class="control" class:bad={!Number.isInteger(v) || v < range.min || v > range.max}>
+      <input {id} type="number" min={range.min} max={range.max} step="1" value={v} disabled={!sessionsOn}
+        oninput={(e) => (sessionsDraft[key] = Number(e.currentTarget.value))} />
+      <span class="unit">{unit}</span>
     </div>
   </div>
 {/snippet}
@@ -364,8 +385,8 @@
       <div class="list">
         {@render choice('interval', ['Cada cuánto procesa', 'How often it runs'], ['Cada cuántos minutos se procesan las conversaciones que quedaron quietas.', 'Every how many minutes the conversations that went quiet are processed.'],
           INTERVALS, 'min')}
-        {@render choice('budget', ['Tope de espacio', 'Space limit'], ['Cuánto pueden ocupar las notas. Al pasar el 90 % se olvida primero lo reemplazado y lo menos usado.', 'How much the notes may take. Past 90%, what was replaced and the least used go first.'],
-          SESSION_BUDGETS, 'MB')}
+        {@render numberRow('budget', SESSION_BUDGET, ['Tope de espacio', 'Space limit'], ['Cuánto pueden ocupar las notas. Al pasar el 90 % se olvida primero lo reemplazado y lo menos usado.', 'How much the notes may take. Past 90%, what was replaced and the least used go first.'],
+          'MB')}
         {@render toggleRow('whileAway', 'sessions.while_away', ['Seguir procesando cuando no uso la PC', 'Keep processing while I am away'],
           ['Si la PC lleva 10 minutos sin uso y está enchufada, sigue con lo pendiente sin esperar a la próxima corrida. Al volver, termina el bloque en curso y se detiene.',
             'If the PC has been unused for 10 minutes and is plugged in, it keeps going with what is pending instead of waiting for the next run. When you are back, it finishes the current block and stops.'])}

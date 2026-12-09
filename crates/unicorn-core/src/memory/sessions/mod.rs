@@ -8,6 +8,7 @@
 mod agents;
 mod block;
 pub mod calibrate;
+pub mod edit;
 pub mod eval;
 pub mod extract;
 pub mod llm;

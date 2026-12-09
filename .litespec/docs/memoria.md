@@ -127,6 +127,8 @@ SQLite como la de archivos, con la misma apertura (`memory/db.rs`). Tablas `proj
 
 **Interés** por tema: trabajado 3, ampliado 2, usado 1,5, mostrado 0,3 (tope 1), uno por tipo y sesión, con vida media de 200 bloques del reloj del proyecto. Piso 1 si una línea vigente dice decidido o pendiente (`topics::mentions`: alguna palabra empieza con una marca como `decid`, `pendient` o `falt`; por palabra, no por subcadena, para que «búsqueda» no cuente como «queda»). **Tope** `[sessions] budget_mb` (500, entre 300 y 3072): al pasar el 90 % se borran primero las líneas reemplazadas y después los temas de menor interés (los sin piso primero) hasta el 75 %.
 
+**Correcciones** (`edit.rs`, `unicorn memory sessions-edit --topic ID --title T` o `--note ID --lines '[{"id","text"}]'`; como el borrado, no con una corrida en curso): el título de un tema y el texto de las líneas vigentes de una nota, con los topes de la corrida (`topics::cut`). Un texto vacío borra la línea; una nota no puede quedar sin líneas, y una línea reemplazada o de otra nota no se toca. Lo corregido vuelve a pasar por Blink (`pipeline::with_vectors`, vectores de las líneas y de la nota; `topics::refresh_vector`, el del tema), así `recall` lo busca por significado; sin Blink se guarda el texto sin vectores. No marca reemplazos ni cambia fechas. El título de un tema lo pone la corrida solo al crearlo, así que una corrida posterior no pisa uno corregido.
+
 ## En caliente
 
 - `unicorn recall ["tema"] [--since DÍA] [--until DÍA] [--project R | --all] [--history]` (`recall.rs`): puntúa cada línea vigente (0,7 · coseno Blink + 0,3 · palabras de la consulta en la línea; las que solo están en el título o los tags valen la mitad; sin Blink, solo palabras). Las palabras coinciden enteras o por sus 5 primeras letras, y las de pregunta (`cómo`, `quedó`, `what`…) no cuentan. Un tema vale su mejor línea: hasta `[recall] topics` (3) temas con ≥ 0,35 (léxico ≥ 0,5 sin Blink), de cada uno hasta 5 líneas que pasan el umbral, de la más nueva a la más vieja, con fecha y hora y marcas `(replaced)` y `(unverified)`, y cuántas quedaron afuera. Tope `[recall] tokens` (600), repartido para que entren varios temas. Los demás temas que coinciden van después, uno por línea (`-- N more topics (unicorn recall "<title>" for one):` con título, fecha y notas), mientras entren: si todo lo que coincide suma mucho (una pregunta amplia), el techo sube con `[output] massive_trigger` y `massive_factor` (hasta 1500 por defecto) y el espacio extra va a ese índice, no a más detalle. Es una pista: el agente verifica en el código.
@@ -135,7 +137,7 @@ SQLite como la de archivos, con la misma apertura (`memory/db.rs`). Tablas `proj
 
 ## Manager y medición
 
-El Manager usa `unicorn memory sessions-status|sessions-list|sessions-topic|sessions-forget|sessions-exclude|sessions-calibrate` (JSON); activación, calibración y tarea programada en [instalador.md](instalador.md). `unicorn admin sessions-eval` corre el mismo `pipeline.rs` sobre sesiones reales y deja `notes.md`, `grading.csv`, `blocks.jsonl` y `report.md` en `tmp/sessions-eval/<label>/`.
+El Manager usa `unicorn memory sessions-status|sessions-list|sessions-topic|sessions-edit|sessions-forget|sessions-exclude|sessions-calibrate` (JSON); activación, calibración y tarea programada en [instalador.md](instalador.md). `unicorn admin sessions-eval` corre el mismo `pipeline.rs` sobre sesiones reales y deja `notes.md`, `grading.csv`, `blocks.jsonl` y `report.md` en `tmp/sessions-eval/<label>/`.
 
 ## Mejoras posibles
 
