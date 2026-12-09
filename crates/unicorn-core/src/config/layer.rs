@@ -21,6 +21,7 @@ struct RawOutput {
     often_used_max: Option<usize>,
     massive_trigger: Option<usize>,
     massive_factor: Option<f32>,
+    after_trigger: Option<f32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -242,6 +243,7 @@ impl Config {
                     .massive_trigger
                     .unwrap_or(d.output.massive_trigger),
                 massive_factor: raw.output.massive_factor.unwrap_or(d.output.massive_factor),
+                after_trigger: raw.output.after_trigger.unwrap_or(d.output.after_trigger),
             },
             search: search(raw.search, d.search),
             recall: Recall {
@@ -310,12 +312,12 @@ impl Config {
                     number_text(b.max)
                 );
             }
+            if !b.fits_step(value) {
+                bail!("{key} goes in steps of {}", number_text(b.step));
+            }
         }
         if self.output.content_tokens > self.output.total_tokens {
             bail!("output: content_tokens cannot exceed total_tokens");
-        }
-        if (self.output.massive_factor * 2.0).fract() != 0.0 {
-            bail!("output.massive_factor goes in steps of 0.5 (2, 2.5, 3…)");
         }
         validate_exclude(&self.search.exclude)?;
         if !matches!(self.ui.language.as_str(), "es" | "en") {

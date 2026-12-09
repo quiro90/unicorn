@@ -134,13 +134,25 @@ class ACP:
         model_option = next((o for o in options if o.get('category') == 'model'), None)
         if model_option:
             if model_option.get('currentValue') != model:
-                self.request('session/set_config_option', dict(**sid, configId=model_option['id'], value=model))
+                # El cliente devuelve las opciones del modelo nuevo: los niveles de esfuerzo
+                # dependen del modelo y no del que estaba configurado por defecto.
+                changed = self.request('session/set_config_option', dict(**sid, configId=model_option['id'], value=model))
+                options = changed.get('configOptions') or options
         elif (session.get('models') or {}).get('currentModelId') != model:
             self.request('session/set_model', dict(**sid, modelId=model))
         thought = next((o for o in options if o.get('category') == 'thought_level'), None)
-        if thought and thought.get('currentValue') != effort:
-            self.request('session/set_config_option', dict(**sid, configId=thought['id'], value=effort))
-        emit('client.settings', model=model, effort=effort if thought else 'client-default')
+        applied, reason = 'client-default', None
+        if thought:
+            offered = [o.get('value') for o in (thought.get('options') or [])]
+            value = effort if effort in offered else 'default'
+            if value not in offered:
+                value = thought.get('currentValue')
+            if value != thought.get('currentValue'):
+                self.request('session/set_config_option', dict(**sid, configId=thought['id'], value=value))
+            applied = value
+            if value != effort:
+                reason = 'El modelo no ofrece el nivel de esfuerzo pedido; se usa el del cliente'
+        emit('client.settings', model=model, effort=applied, effort_reason=reason)
         result = self.request('session/prompt', dict(**sid, prompt=[dict(type='text', text=prompt)]))
         if result.get('stopReason') != 'end_turn':
             raise ValueError('ACP terminó con ' + str(result.get('stopReason')))

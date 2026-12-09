@@ -22,6 +22,7 @@ impl Config {
             ("output.total_tokens", n(o.total_tokens)),
             ("output.massive_trigger", n(o.massive_trigger)),
             ("output.massive_factor", weight(o.massive_factor)),
+            ("output.after_trigger", weight(o.after_trigger)),
             ("output.related_tokens", n(o.related_tokens)),
             ("output.related_max", n(o.related_max)),
             ("search.test_weight", weight(s.test_weight)),
@@ -61,7 +62,7 @@ fn weight(v: f32) -> f64 {
     (f64::from(v) * 1000.0).round() / 1000.0
 }
 
-/// Una clave numérica ajustable: dónde la muestra el Manager, su unidad y su rango.
+/// Una clave numérica ajustable: dónde la muestra el Manager, su unidad, su rango y su paso.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Bound {
     pub key: &'static str,
@@ -74,8 +75,24 @@ pub struct Bound {
     pub max: f64,
     /// Admite decimales.
     pub float: bool,
+    /// Los valores válidos son múltiplos de este paso; el Manager avanza de a uno.
+    pub step: f64,
 }
 
+impl Bound {
+    /// El mismo rango con otro paso.
+    const fn by(self, step: f64) -> Bound {
+        Bound { step, ..self }
+    }
+
+    /// `value` es un múltiplo del paso (con margen para el redondeo de `f32`).
+    pub fn fits_step(&self, value: f64) -> bool {
+        let steps = value / self.step;
+        (steps - steps.round()).abs() < 1e-6
+    }
+}
+
+/// Un entero, de a 1.
 const fn int(
     key: &'static str,
     tab: &'static str,
@@ -92,9 +109,12 @@ const fn int(
         min,
         max,
         float: false,
+        step: 1.0,
     }
 }
 
+/// Un decimal, de a 0,5 (veces un tope, segundos); los pesos y los umbrales finos usan
+/// [`Bound::by`].
 const fn float(
     key: &'static str,
     tab: &'static str,
@@ -111,6 +131,7 @@ const fn float(
         min,
         max,
         float: true,
+        step: 0.5,
     }
 }
 
@@ -157,6 +178,15 @@ pub const BOUNDS: &[Bound] = &[
         2.0,
         4.0,
     ),
+    float(
+        "output.after_trigger",
+        "search",
+        "output",
+        "times",
+        1.0,
+        2.5,
+    )
+    .by(0.1),
     int(
         "output.related_tokens",
         "search",
@@ -173,9 +203,9 @@ pub const BOUNDS: &[Bound] = &[
         0.0,
         6.0,
     ),
-    float("search.test_weight", "search", "noise", "weight", 0.1, 1.0),
-    float("search.noise_weight", "search", "noise", "weight", 0.1, 1.0),
-    float("search.docs_weight", "search", "noise", "weight", 0.1, 1.0),
+    float("search.test_weight", "search", "noise", "weight", 0.1, 1.0).by(0.05),
+    float("search.noise_weight", "search", "noise", "weight", 0.1, 1.0).by(0.05),
+    float("search.docs_weight", "search", "noise", "weight", 0.1, 1.0).by(0.05),
     int(
         "search.omit_unrelated_from",
         "search",
@@ -252,7 +282,9 @@ pub const BOUNDS: &[Bound] = &[
         "bytes",
         65536.0,
         8_388_608.0,
-    ),
+    )
+    // de a 64 KB: el Manager la muestra en KB
+    .by(65536.0),
     int(
         "output.often_used_max",
         "memory",
@@ -287,6 +319,8 @@ pub struct Setting {
     /// Rango del valor; en `globs`, cuántos patrones como mucho.
     pub min: f64,
     pub max: f64,
+    /// Paso del valor; en `globs`, 1.
+    pub step: f64,
     pub default: serde_json::Value,
     pub value: serde_json::Value,
 }
@@ -314,6 +348,7 @@ pub fn catalog(cfg: &Config) -> Vec<Setting> {
             kind: if b.float { "float" } else { "int" },
             min: b.min,
             max: b.max,
+            step: b.step,
             default: json(b, default),
             value: json(b, value),
         })
@@ -332,6 +367,7 @@ pub fn catalog(cfg: &Config) -> Vec<Setting> {
             kind: "globs",
             min: 0.0,
             max: MAX_EXCLUDE as f64,
+            step: 1.0,
             default: serde_json::json!([]),
             value: serde_json::json!(cfg.search.exclude),
         },

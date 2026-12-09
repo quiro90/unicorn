@@ -136,7 +136,8 @@ fn respond_to(args: &[String], event: Option<&Value>, unicorn: &str) -> Option<S
     Some(out.to_string())
 }
 
-/// `post-tool`: responde y, si achicó la salida, lo suma a las estadísticas del proyecto.
+/// `post-tool`: responde y, si reemplazó la salida (reordenada o achicada), lo suma a las
+/// estadísticas del proyecto.
 fn post_tool_main(args: &[String], event: Option<&Value>) {
     let Some(agent) = agent_of(args) else {
         return;

@@ -51,13 +51,24 @@ def extract(source, workspace):
 
 def reference(workspace):
     # La rúbrica depende de este bloque; si la revisión no lo tiene, no se mide.
-    lines = (workspace / 'main/main.cpp').read_text(encoding='utf-8').splitlines()
+    source = (workspace / 'main/main.cpp').read_text(encoding='utf-8')
+    lines = source.splitlines()
     for i, line in enumerate(lines):
         if re.search(r'==\s*"--headless"', line):
             block = '\n'.join(lines[i:i + 8]).split('{', 1)[-1].split('}')[0]
-            if '"headless"' in block and '"Dummy"' in block:
+            if assigns(block, source, 'display_driver', '"headless"') and assigns(block, source, 'audio_driver', '"Dummy"'):
                 return {'source': 'main/main.cpp', 'line': i + 1, 'branch': block}
     raise ValueError('La revisión no satisface la rúbrica de --headless. Revisar antes de medir.')
+
+
+def assigns(block, source, variable, literal):
+    # El bloque puede asignar el literal directo o una constante con ese literal en el mismo archivo.
+    if literal in block:
+        return True
+    for name in re.findall(rf'{variable}\s*=\s*([A-Z_]+)\s*;', block):
+        if re.search(rf'\b{name}\s*\(\s*{re.escape(literal)}\s*\)', source):
+            return True
+    return False
 
 
 def git(*args):

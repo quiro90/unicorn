@@ -129,7 +129,7 @@ Una instalación interrumpida muestra la causa, **Reintentar** (el mismo pedido:
   
   Con `SessionsStatus.enabled` falso, las dos de sesiones se ven atenuadas y no se editan, con un enlace a Memorias › Sesiones. Guardar guarda cada parte por su lado: si una falla, lo demás queda y se avisa el error. «Restablecer todo» solo toca las claves del catálogo.
 
-- `AdvancedSettings` corre `unicorn settings`: el catálogo de Rust (`config::catalog`) con clave, pestaña, grupo, unidad, tipo (`int`, `float`, `globs`), rango, valor por defecto y valor del `unicorn.toml` del usuario. El Manager no repite rangos.
+- `AdvancedSettings` corre `unicorn settings`: el catálogo de Rust (`config::catalog`) con clave, pestaña, grupo, unidad, tipo (`int`, `float`, `globs`), rango, paso, valor por defecto y valor del `unicorn.toml` del usuario. El Manager no repite rangos ni pasos: el campo numérico avanza de a `step` (en KB para los bytes).
 - `SetAdvanced` (`sección.clave` → valor) y `ResetAdvanced` (claves; vacío = todas) solo tocan claves del catálogo. Escriben el archivo entero en `unicorn.toml.check`, lo validan con `unicorn settings --check` y recién entonces lo renombran: lo que Rust rechaza no llega al archivo y su mensaje vuelve a la ventana. Un entero llega de la ventana como `float64` y se escribe como entero.
 
 ### Estadísticas, diagnóstico y modelos

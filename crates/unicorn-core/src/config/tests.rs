@@ -162,11 +162,13 @@ fn every_number_has_a_bound_and_the_defaults_fit() {
     let keys: Vec<&str> = numbers.iter().map(|(k, _)| *k).collect();
     let bounds: Vec<&str> = BOUNDS.iter().map(|b| b.key).collect();
     assert_eq!(keys, bounds);
-    for (key, value) in numbers {
+    for (key, value) in &numbers {
         let b = bound(key).unwrap();
-        assert!((b.min..=b.max).contains(&value), "{key} = {value}");
+        assert!((b.min..=b.max).contains(value), "{key} = {value}");
+        assert!(b.fits_step(*value), "{key} = {value}");
     }
-    assert_eq!(Config::default().numbers()[7], ("search.test_weight", 0.6));
+    // un peso `f32` sale como se escribió
+    assert!(numbers.contains(&("search.test_weight", 0.6)));
 }
 
 #[test]
@@ -287,6 +289,46 @@ fn the_catalog_lists_every_setting_with_default_and_value() {
     );
     let relations = get("memory.relations_mb");
     assert_eq!((relations.min, relations.max), (300.0, 1024.0));
+    // cada clave dice su paso: el Manager no lo adivina
+    let steps = |key: &str| get(key).step;
+    assert_eq!(
+        (
+            steps("output.max_candidates"),
+            steps("search.docs_weight"),
+            steps("output.massive_factor"),
+            steps("output.after_trigger"),
+            steps("web.page_bytes"),
+        ),
+        (1.0, 0.05, 0.5, 0.1, 65536.0)
+    );
+}
+
+#[test]
+fn every_value_goes_in_its_step() {
+    for b in BOUNDS {
+        assert!(b.fits_step(b.min) && b.fits_step(b.max), "{}", b.key);
+    }
+    let parse = |text: &str| Config::parse(Some(text), None, None);
+    assert!(parse("[output]\nafter_trigger = 1.5").is_ok());
+    let err = parse("[output]\nafter_trigger = 1.25").unwrap_err();
+    assert!(err.to_string().contains("steps of 0.1"), "{err}");
+    assert!(parse("[search]\ntest_weight = 0.33").is_err());
+    assert!(parse("[output]\nafter_trigger = 2.6").is_err());
+}
+
+#[test]
+fn after_budget_reorders_up_to_the_trigger_and_then_uses_the_usual_limits() {
+    let o = Config::default().output;
+    assert_eq!(o.after_trigger, 1.2);
+    // hasta 1,2 × el tope: solo reordenar
+    assert_eq!(o.after_budget(600), None);
+    assert_eq!(o.after_budget(1200), None);
+    // más: el tope de siempre y, si es masiva, el de una salida masiva
+    assert_eq!(o.after_budget(1300), Some(1000));
+    assert_eq!(o.after_budget(5500), Some(1750));
+    assert_eq!(o.after_budget(90_000), Some(2500));
+    let cfg = Config::parse(Some("[output]\nafter_trigger = 2"), None, None).unwrap();
+    assert_eq!(cfg.output.after_budget(1900), None);
 }
 
 #[test]

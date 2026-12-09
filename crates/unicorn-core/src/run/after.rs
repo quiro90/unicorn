@@ -1,14 +1,22 @@
 //! La salida de un comando que la IA ya corrió por su cuenta (un script, un bucle, un pipe que
 //! el hook no reescribe). La usa `unicorn hook post-tool`: el comando corrió crudo y Unicorn
-//! solo decide si la salida que vuelve a la IA se puede achicar sin perder nada importante.
+//! solo decide cómo vuelve la salida a la IA.
 //!
-//! Interviene solo si la salida es grande y la entiende: líneas `archivo:línea:texto` (`grep`,
-//! `rg`, `Select-String`) o una ruta por línea (`find`, `Get-ChildItem -Name`, `% FullName`), y
-//! las rutas existen. Entonces: oculta las carpetas de dependencias o de compilación, ordena por
-//! el tema (el patrón del comando y, en rutas, el último pedido del usuario si separa con
-//! claridad) o agrupa por carpeta. Lo omitido se cuenta y la salida completa queda guardada
-//! para leerla con `unicorn cat`. Ante la duda (texto sin estructura, tablas, rutas que no
-//! existen, poco ahorro) devuelve `None` y la IA recibe la salida original.
+//! Interviene si entiende la salida: la mayoría de sus líneas son `archivo:línea:texto`
+//! (`grep`, `rg`, `Select-String`) o una ruta por línea (`find`, `Get-ChildItem -Name`,
+//! `% FullName`), y las rutas existen. Las demás líneas (encabezados del script, otra salida)
+//! van tal cual, arriba. Según el tamaño (`output.after_trigger`):
+//!
+//! - **Entra casi entera:** solo reordena. Las mismas líneas, lo más relacionado primero y lo ya
+//!   visto o de carpetas de dependencias al final; sin extractos ni recortes, que la harían
+//!   perder resultados o pesar más.
+//! - **Más grande:** la achica con los topes de una respuesta de Unicorn: oculta las carpetas de
+//!   dependencias o de compilación, ordena por el tema (el patrón del comando y, en rutas, el
+//!   último pedido del usuario si separa con claridad) o agrupa por carpeta. Lo omitido se
+//!   cuenta y la salida completa queda guardada para leerla con `unicorn cat`.
+//!
+//! Ante la duda (texto sin estructura, tablas, rutas que no existen, nada que cambiar) devuelve
+//! `None` y la IA recibe la salida original.
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -37,7 +45,7 @@ pub struct Ran<'a> {
     pub transcript: Option<&'a Path>,
 }
 
-/// Una salida achicada.
+/// Una salida reordenada o achicada.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reduced {
     pub text: String,
@@ -49,6 +57,8 @@ pub struct Reduced {
 /// Qué tuvo que hacer Unicorn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
+    /// Solo cambió el orden: entraba casi entera.
+    Reordered,
     /// Solo ocultó dependencias y salida de compilación.
     Noise,
     /// Agrupó las rutas por carpeta.
@@ -57,22 +67,14 @@ pub enum Level {
     Ranked,
 }
 
-impl Level {
-    pub fn name(self) -> &'static str {
-        match self {
-            Level::Noise => "noise",
-            Level::Grouped => "grouped",
-            Level::Ranked => "ranked",
-        }
-    }
-}
-
-/// Desde cuántas veces el presupuesto de una respuesta (`output.total_tokens`) se interviene: una
-/// salida mediana llega tal cual, como si Unicorn no estuviera.
-const LARGE_FACTOR: usize = 2;
-/// Fracción mínima de líneas con la forma esperada: una salida mezclada (encabezados del script,
-/// tablas) no se toca.
-const SHAPE_SHARE: f32 = 0.9;
+/// Fracción mínima de líneas con la forma esperada. Con menos, la salida es sobre todo algo que
+/// Unicorn no entiende (tablas, logs) y no se toca; con más, el resto va tal cual.
+const SHAPE_SHARE: f32 = 0.6;
+/// Con menos coincidencias o rutas no hay nada que ordenar.
+const MIN_ROWS: usize = 5;
+/// Al achicar, las líneas sin forma pueden ocupar hasta esta fracción del tope; si ocupan más,
+/// achicar sería recortar sobre todo lo que se ordena y se deja la salida original.
+const REST_MAX_SHARE: f32 = 0.5;
 /// Líneas de la muestra que decide la forma.
 const SHAPE_SAMPLE: usize = 200;
 /// Rutas que se comprueban en disco (repartidas en la salida) y fracción que tiene que existir.
@@ -88,8 +90,6 @@ const GROUPS_PER_1000: usize = 30;
 /// Nombres de ejemplo por carpeta al agrupar; con un techo masivo, más.
 const EXAMPLES: usize = 3;
 const EXAMPLES_MASSIVE: usize = 5;
-/// La salida achicada tiene que ahorrar al menos un tercio; si no, no vale cambiarla.
-const MIN_SAVING: f32 = 1.0 / 3.0;
 /// Salidas completas guardadas: se borran a las 24 h.
 const KEEP_FULL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -108,8 +108,8 @@ const NOISE_DIRS: &[&str] = &[
     "bower_components",
 ];
 
-/// Achica la salida de `ran` si es grande y se entiende; `None` si debe llegar tal cual. Guarda
-/// la salida completa en `<carpeta de usuario>/after`.
+/// Reordena o achica la salida de `ran` si se entiende; `None` si debe llegar tal cual. Al
+/// achicar guarda la salida completa en `<carpeta de usuario>/after`.
 pub fn reduce(ran: &Ran) -> Option<Reduced> {
     let config = Config::load(ran.cwd).ok()?;
     let store = crate::index::user_dir()?.join("after");
@@ -134,69 +134,186 @@ fn reduce_with(
     if runs_unicorn(ran.command) {
         return None;
     }
-    let tokens_before = tokens_for(ran.stdout.chars().count());
-    if tokens_before <= config.output.total_tokens * LARGE_FACTOR {
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    let shaped = shape(&lines, ran.cwd, &named_dirs(ran.command, ran.cwd))?;
+    if shaped.rows.len() < MIN_ROWS {
         return None;
     }
-    let lines: Vec<&str> = ran.stdout.lines().collect();
-    let (mut out, kind) = shape(&lines, ran.cwd, &named_dirs(ran.command, ran.cwd))?;
-    let hidden = hide_noise(&mut out);
-    exclude::apply(&mut out, &config.search.exclude, ran.cwd);
-    let patterns = command_patterns(ran.command);
-    // una salida masiva recibe más espacio que el tope normal (como techo, no como meta)
-    let budget = config
-        .output
-        .massive_budget(config.output.total_tokens, tokens_before);
-    let roomy = with_budget(config, budget);
-    // lo que este agente ya vio hace poco sale: si repite, es porque no le alcanzó
-    let (left, age) = drop_shown(&mut out, &recent);
-    let (body, level) = match age {
-        None => page_of(&out, &patterns, topic, ran.cwd, &roomy, hidden > 0)?,
-        Some(age) => {
-            let page = (left > 0)
-                .then(|| page_of(&out, &patterns, topic, ran.cwd, &roomy, hidden > 0))
-                .flatten();
-            match page {
-                Some((body, level)) => (
-                    format!(
-                        "-- already shown {}; showing the {} not shown then\n{body}",
-                        page::ago(age),
-                        page::plural(left, &kind[..kind.len() - 1], kind)
-                    ),
-                    level,
-                ),
-                None => as_is(&lines, kind, budget, age)?,
-            }
+    let job = Job {
+        ran,
+        config,
+        patterns: command_patterns(ran.command),
+        topic,
+        tokens_before: tokens_for(ran.stdout.chars().count()),
+    };
+    let page = match config.output.after_budget(job.tokens_before) {
+        None => reorder(&job, &shaped, &recent)?,
+        Some(budget) => shrink(&job, shaped, &lines, &recent, store, budget)?,
+    };
+    recent.remember(Kind::Shown, &page.shown);
+    recent.save();
+    Some(Reduced {
+        tokens_after: tokens_for(page.text.chars().count()),
+        text: page.text,
+        level: page.level,
+        tokens_before: job.tokens_before,
+    })
+}
+
+/// Lo que comparten reordenar y achicar.
+struct Job<'a> {
+    ran: &'a Ran<'a>,
+    config: &'a Config,
+    /// Patrones del comando: el tema de las coincidencias.
+    patterns: Vec<String>,
+    /// Palabras del último pedido del usuario: el tema de las rutas, si separa.
+    topic: &'a [String],
+    tokens_before: usize,
+}
+
+/// La salida nueva y las rutas que quedaron a la vista (para la memoria corta).
+struct Page {
+    text: String,
+    level: Level,
+    shown: Vec<String>,
+}
+
+/// Las mismas líneas en otro orden: archivos por relevancia (las líneas de un archivo, juntas y
+/// en su orden), y al final lo que este agente ya vio y lo de carpetas de dependencias. `None`
+/// si el orden no cambia.
+fn reorder(job: &Job, shaped: &Shaped, recent: &Recent) -> Option<Page> {
+    let mut files = shaped.rows_by_file();
+    let ranked = ranked_paths(job, &shaped.out.found);
+    let rank = |path: &str| ranked.iter().position(|r| r == path).unwrap_or(usize::MAX);
+    let last = |path: &str| noise_dir(path).is_some() || recent.age(Kind::Shown, path).is_some();
+    // estable: lo que no rankea queda en el orden de la salida
+    files.sort_by_key(|(path, _)| (last(path), rank(path)));
+    let rows: Vec<&str> = files
+        .iter()
+        .flat_map(|(_, rows)| rows.iter().copied())
+        .collect();
+    if rows == shaped.rows {
+        return None;
+    }
+    let mut text = format!(
+        "-- {} reordered by unicorn: most related first, nothing omitted\n",
+        shaped.form.count(rows.len())
+    );
+    text.push_str(&rest_block(&shaped.rest));
+    push_lines(&mut text, &rows);
+    Some(Page {
+        text,
+        level: Level::Reordered,
+        shown: files.iter().map(|(path, _)| path.to_string()).collect(),
+    })
+}
+
+/// Las rutas de `found` de la más a la menos relacionada: las coincidencias rankeadas como en
+/// `unicorn rg`, las rutas por el tema si separa. Vacío si no hay con qué ordenar.
+fn ranked_paths(job: &Job, found: &Found) -> Vec<String> {
+    match found {
+        Found::Lines(hits) => {
+            let intent = hits_intent(&job.patterns, job.config);
+            analyze::rank_lines(hits, &intent, job.ran.cwd)
+                .units
+                .into_iter()
+                .map(|u| u.path)
+                .collect()
         }
+        Found::Files(paths) => by_topic(paths, &job.patterns, job.topic).unwrap_or_default(),
+        _ => vec![],
+    }
+}
+
+/// La salida achicada a `budget` tokens con los topes de una respuesta de Unicorn. Las líneas
+/// sin forma van tal cual y ocupan parte del tope. `None` si no cabe o no ahorra.
+fn shrink(
+    job: &Job,
+    mut shaped: Shaped,
+    lines: &[&str],
+    recent: &Recent,
+    store: &Path,
+    budget: usize,
+) -> Option<Page> {
+    let (ran, config) = (job.ran, job.config);
+    let rest = rest_block(&shaped.rest);
+    // las líneas sin forma no se recortan: si ocupan mucho, achicar sería recortar lo ordenado
+    let rest_tokens = tokens_for(rest.chars().count());
+    if rest_tokens as f32 > budget as f32 * REST_MAX_SHARE {
+        return None;
+    }
+    let form = shaped.form;
+    let out = &mut shaped.out;
+    let hidden = hide_noise(out);
+    exclude::apply(out, &config.search.exclude, ran.cwd);
+    // lo que este agente ya vio hace poco sale: si repite, es porque no le alcanzó
+    let (left, age) = drop_shown(out, recent);
+    let roomy = with_budget(config, budget - rest_tokens);
+    let page = (age.is_none() || left > 0)
+        .then(|| page_of(out, &job.patterns, job.topic, ran.cwd, &roomy, hidden > 0))
+        .flatten();
+    let (body, level) = match (page, age) {
+        (Some((body, level)), None) => (rest + &body, level),
+        (Some((body, level)), Some(age)) => {
+            let note = format!(
+                "-- already shown {}; showing the {} not shown then\n",
+                page::ago(age),
+                form.count(left)
+            );
+            (rest + &note + &body, level)
+        }
+        // todo ya visto: la salida tal cual, que ya trae sus otras líneas
+        (None, Some(age)) => as_is(lines, form, budget, age)?,
+        (None, None) => return None,
     };
     let (full, stored) = match ran.full {
         Some(path) => (path.to_path_buf(), false),
         None => (store_full(store, ran.stdout)?, true),
     };
     let header = format!(
-        "-- {} {kind} reduced by unicorn (~{tokens_before} tokens); full output: unicorn cat {}\n",
-        lines.len(),
+        "-- {} reduced by unicorn (~{} tokens); full output: unicorn cat {}\n",
+        form.count(lines.len()),
+        job.tokens_before,
         quote(&format!(
             "{}:1-200",
             full.to_string_lossy().replace('\\', "/")
         ))
     );
     let text = header + &body;
-    let tokens_after = tokens_for(text.chars().count());
-    if (tokens_after as f32) > tokens_before as f32 * (1.0 - MIN_SAVING) {
+    // nunca más pesada que la original
+    if tokens_for(text.chars().count()) >= job.tokens_before {
         if stored {
             let _ = std::fs::remove_file(&full);
         }
         return None;
     }
-    recent.remember(Kind::Shown, &shown_paths(&out, &body));
-    recent.save();
-    Some(Reduced {
+    Some(Page {
+        shown: shown_paths(&shaped.out, &body),
         text,
         level,
-        tokens_before,
-        tokens_after,
     })
+}
+
+/// Las líneas sin forma, tal cual y en su orden, con un aviso; vacío si no hay.
+fn rest_block(rest: &[&str]) -> String {
+    if rest.is_empty() {
+        return String::new();
+    }
+    let mut text = format!(
+        "-- {} of other output, as is:\n",
+        page::plural(rest.len(), "line", "lines")
+    );
+    push_lines(&mut text, rest);
+    text.push_str("-- the rest, most related first:\n");
+    text
+}
+
+/// Agrega cada línea a `text`, con su salto.
+fn push_lines(text: &mut String, lines: &[&str]) {
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
 }
 
 /// La página de la salida: coincidencias ordenadas como en `unicorn rg`, o rutas.
@@ -229,7 +346,7 @@ fn with_budget(config: &Config, budget: usize) -> Config {
 
 /// La IA ya vio todo lo que se podía mostrar y volvió a pedirlo: la salida tal cual, desde el
 /// principio, hasta el techo.
-fn as_is(lines: &[&str], kind: &str, budget: usize, age: u64) -> Option<(String, Level)> {
+fn as_is(lines: &[&str], form: Form, budget: usize, age: u64) -> Option<(String, Level)> {
     let mut text = format!(
         "-- all already shown {}: the output as is, up to the limit\n",
         page::ago(age)
@@ -248,10 +365,7 @@ fn as_is(lines: &[&str], kind: &str, budget: usize, age: u64) -> Option<(String,
         return None;
     }
     if shown < lines.len() {
-        text.push_str(&format!(
-            "-- {} more\n",
-            page::plural(lines.len() - shown, &kind[..kind.len() - 1], kind)
-        ));
+        text.push_str(&format!("-- {} more\n", form.count(lines.len() - shown)));
     }
     Some((text, Level::Noise))
 }
@@ -344,10 +458,59 @@ fn named_dirs(command: &str, cwd: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Una salida leída: lo que tiene forma y el resto.
+struct Shaped<'a> {
+    /// Coincidencias o rutas, relativas a la carpeta de trabajo.
+    out: Output,
+    form: Form,
+    /// La línea original de cada coincidencia o ruta de `out`, en el mismo orden.
+    rows: Vec<&'a str>,
+    /// Las líneas sin forma (encabezados del script, otra salida), en su orden.
+    rest: Vec<&'a str>,
+}
+
+impl<'a> Shaped<'a> {
+    /// Cada archivo, en el orden en que aparece, con sus líneas de [`rows`](Shaped::rows).
+    fn rows_by_file(&self) -> Vec<(&str, Vec<&'a str>)> {
+        let paths: Vec<&str> = match &self.out.found {
+            Found::Lines(hits) => hits.iter().map(|h| h.path.as_str()).collect(),
+            Found::Files(paths) => paths.iter().map(String::as_str).collect(),
+            _ => vec![],
+        };
+        let mut files: Vec<(&str, Vec<&'a str>)> = vec![];
+        for (path, &row) in paths.into_iter().zip(&self.rows) {
+            match files.iter_mut().find(|(p, _)| *p == path) {
+                Some((_, rows)) => rows.push(row),
+                None => files.push((path, vec![row])),
+            }
+        }
+        files
+    }
+}
+
+/// La forma de lo que Unicorn entiende de la salida.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// `archivo:línea:texto`.
+    Lines,
+    /// Una ruta por línea.
+    Paths,
+}
+
+impl Form {
+    /// `n` líneas o rutas, en singular o plural.
+    fn count(self, n: usize) -> String {
+        match self {
+            Form::Lines => page::plural(n, "line", "lines"),
+            Form::Paths => page::plural(n, "path", "paths"),
+        }
+    }
+}
+
 /// Lee la salida como coincidencias o como rutas; `None` si no tiene una de esas formas o sus
 /// rutas no existen (ni desde `cwd` ni desde una carpeta que nombra el comando). Las rutas quedan
 /// relativas a `cwd`.
-fn shape(lines: &[&str], cwd: &Path, named: &[PathBuf]) -> Option<(Output, &'static str)> {
+fn shape<'a>(lines: &[&'a str], cwd: &Path, named: &[PathBuf]) -> Option<Shaped<'a>> {
     let rows: Vec<&str> = lines
         .iter()
         .map(|l| l.trim_end_matches(['\r', '\0']))
@@ -356,23 +519,10 @@ fn shape(lines: &[&str], cwd: &Path, named: &[PathBuf]) -> Option<(Output, &'sta
     if rows.is_empty() {
         return None;
     }
-    let enough = |n: usize, of: usize| n as f32 >= of as f32 * SHAPE_SHARE;
     let bases: Vec<&Path> = std::iter::once(cwd)
         .chain(named.iter().map(PathBuf::as_path))
         .collect();
-    // la forma se decide con una muestra repartida: una salida de megas no se recorre dos veces
-    let step = (rows.len() / SHAPE_SAMPLE).max(1);
-    let sample: Vec<&str> = rows.iter().step_by(step).copied().collect();
-    let sampled_hits = sample
-        .iter()
-        .filter(|l| parse_hit(l, cwd).is_some())
-        .count();
-    let hits: Vec<Hit> = if enough(sampled_hits, sample.len()) {
-        rows.iter().filter_map(|l| parse_hit(l, cwd)).collect()
-    } else {
-        vec![]
-    };
-    if enough(hits.len(), rows.len()) {
+    if let Some((hits, shaped, rest)) = split_rows(&rows, |l| parse_hit(l, cwd)) {
         let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
         let base = bases.iter().find(|b| exist(&paths, b))?;
         let hits = hits
@@ -382,24 +532,50 @@ fn shape(lines: &[&str], cwd: &Path, named: &[PathBuf]) -> Option<(Output, &'sta
                 ..h
             })
             .collect();
-        return Some((Output::new(Found::Lines(hits), "command"), "lines"));
+        return Some(Shaped {
+            out: Output::new(Found::Lines(hits), "command"),
+            form: Form::Lines,
+            rows: shaped,
+            rest,
+        });
     }
-    let sampled_paths = sample.iter().filter(|l| looks_like_path(l)).count();
-    if !enough(sampled_paths, sample.len()) {
+    let path = |l: &str| looks_like_path(l).then(|| tidy_path(l.trim(), cwd));
+    let (paths, shaped, rest) = split_rows(&rows, path)?;
+    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let base = bases.iter().find(|b| exist(&refs, b))?;
+    let paths = paths.iter().map(|p| rebase(p, base, cwd)).collect();
+    Some(Shaped {
+        out: Output::new(Found::Files(paths), "command"),
+        form: Form::Paths,
+        rows: shaped,
+        rest,
+    })
+}
+
+/// Lo entendido, sus líneas y las demás.
+type Split<'a, T> = (Vec<T>, Vec<&'a str>, Vec<&'a str>);
+
+/// Lo que `parse` entiende de `rows`, si entiende al menos [`SHAPE_SHARE`]. Se decide primero con
+/// una muestra repartida: una salida de megas que no tiene la forma no se recorre entera.
+fn split_rows<'a, T>(rows: &[&'a str], parse: impl Fn(&str) -> Option<T>) -> Option<Split<'a, T>> {
+    let enough = |n: usize, of: usize| n as f32 >= of as f32 * SHAPE_SHARE;
+    let step = (rows.len() / SHAPE_SAMPLE).max(1);
+    let sample: Vec<&str> = rows.iter().step_by(step).copied().collect();
+    let sampled = sample.iter().filter(|l| parse(l).is_some()).count();
+    if !enough(sampled, sample.len()) {
         return None;
     }
-    let paths: Vec<String> = rows
-        .iter()
-        .filter(|l| looks_like_path(l))
-        .map(|l| tidy_path(l.trim(), cwd))
-        .collect();
-    if enough(paths.len(), rows.len()) {
-        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let base = bases.iter().find(|b| exist(&refs, b))?;
-        let paths = paths.iter().map(|p| rebase(p, base, cwd)).collect();
-        return Some((Output::new(Found::Files(paths), "command"), "paths"));
+    let (mut items, mut shaped, mut rest) = (vec![], vec![], vec![]);
+    for &row in rows {
+        match parse(row) {
+            Some(item) => {
+                items.push(item);
+                shaped.push(row);
+            }
+            None => rest.push(row),
+        }
     }
-    None
+    enough(items.len(), rows.len()).then_some((items, shaped, rest))
 }
 
 /// `path` (relativa a `base`) relativa a `cwd`.
@@ -499,9 +675,7 @@ fn hits_page(
     cwd: &Path,
     config: &Config,
 ) -> String {
-    let mut intent = Intent::new(patterns, &[], &[]);
-    intent.fill = config.output.max_candidates;
-    intent.search = config.search.clone();
+    let intent = hits_intent(patterns, config);
     let paging = Paging {
         out,
         intent: &intent,
@@ -512,6 +686,14 @@ fn hits_page(
         suggested: Default::default(),
     };
     paging.lines(hits).0
+}
+
+/// La intención para rankear coincidencias: el patrón del comando, como en `unicorn rg`.
+fn hits_intent(patterns: &[String], config: &Config) -> Intent {
+    let mut intent = Intent::new(patterns, &[], &[]);
+    intent.fill = config.output.max_candidates;
+    intent.search = config.search.clone();
+    intent
 }
 
 /// Rutas: ordenadas por el tema si separa con claridad; si no, la lista tal cual si entra, o
@@ -532,9 +714,7 @@ fn paths_page(
             .map(|n| format!("{n}\n"))
             .collect::<String>()
     };
-    if let Some(intent) = separating_topic(paths, patterns, topic) {
-        let order = analyze::rank_paths(paths, &intent);
-        let items: Vec<String> = order.iter().map(|&i| paths[i].clone()).collect();
+    if let Some(items) = by_topic(paths, patterns, topic) {
         let head = format!(
             "-- {} (most related first):",
             page::plural(paths.len(), "path", "paths")
@@ -555,6 +735,13 @@ fn paths_page(
         grouped(paths, budget, limits.total_tokens) + &notes(),
         Level::Grouped,
     )
+}
+
+/// `paths` de la más a la menos relacionada con el tema, o `None` si el tema no las separa.
+fn by_topic(paths: &[String], patterns: &[String], topic: &[String]) -> Option<Vec<String>> {
+    let intent = separating_topic(paths, patterns, topic)?;
+    let order = analyze::rank_paths(paths, &intent);
+    Some(order.into_iter().map(|i| paths[i].clone()).collect())
 }
 
 /// La intención para ordenar rutas: el patrón del comando y las palabras del pedido, solo si
@@ -820,6 +1007,121 @@ mod tests {
         let big = many("src", 3000).join("\n");
         assert!(p.reduce("unicorn find src", &big, &[]).is_none());
         assert!(p.reduce("C:/Users/x/unicorn.exe rg a", &big, &[]).is_none());
+    }
+
+    #[test]
+    fn a_small_output_is_only_reordered() {
+        let mut files = vec!["web/node_modules/pkg/a.js".to_owned()];
+        files.extend(many("src", 20));
+        files.push("src/opencode/config.rs".into());
+        let p = Project::new(&files);
+        let out = p
+            .reduce(
+                "Get-ChildItem -Recurse -Name",
+                &files.join("\n"),
+                &["opencode"],
+            )
+            .unwrap();
+        assert_eq!(out.level, Level::Reordered);
+        let lines: Vec<&str> = out.text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "-- 22 paths reordered by unicorn: most related first, nothing omitted"
+        );
+        // lo relacionado primero, las dependencias al final, nada afuera ni guardado aparte
+        assert_eq!(lines[1], "src/opencode/config.rs");
+        assert_eq!(lines[22], "web/node_modules/pkg/a.js");
+        assert_eq!(lines.len(), 23);
+        assert!(!p.store().exists());
+    }
+
+    #[test]
+    fn reordering_keeps_each_file_together_and_moves_what_was_seen_last() {
+        let files = many("src", 6);
+        let p = Project::new(&files);
+        let stdout: String = (1..=2)
+            .flat_map(|n| {
+                files
+                    .iter()
+                    .map(move |f| format!("{f}:{n}:let a = decode({n});\n"))
+            })
+            .collect();
+        let mut recent = p.recent("a", 0);
+        recent.remember(Kind::Shown, &[files[0].clone()]);
+        recent.save();
+        let ran = Ran {
+            command: "grep -rn decode .",
+            cwd: p.cwd(),
+            stdout: &stdout,
+            full: None,
+            transcript: None,
+        };
+        let out = reduce_with(&ran, &Config::default(), &p.store(), &[], p.recent("a", 5)).unwrap();
+        assert_eq!(out.level, Level::Reordered);
+        let rows: Vec<&str> = out.text.lines().skip(1).collect();
+        assert_eq!(rows.len(), 12);
+        let order: Vec<&str> = rows.iter().map(|r| r.split(':').next().unwrap()).collect();
+        for pair in order.chunks(2) {
+            assert_eq!(pair[0], pair[1], "{}", out.text);
+        }
+        assert_eq!(order[11], files[0], "{}", out.text);
+        assert!(rows[10].ends_with("decode(1);") && rows[11].ends_with("decode(2);"));
+    }
+
+    #[test]
+    fn a_mixed_output_keeps_its_other_lines_on_top() {
+        let files = many("src", 300);
+        let p = Project::new(&files);
+        let mut stdout = String::from("== searching decode\nfound in:\n");
+        for f in &files {
+            for n in 1..=4 {
+                stdout.push_str(&format!("{f}:{n}:    let value = decode(input, {n});\n"));
+            }
+        }
+        let out = p.reduce("python scan.py decode", &stdout, &[]).unwrap();
+        assert_eq!(out.level, Level::Ranked);
+        assert!(
+            out.text
+                .contains("-- 2 lines of other output, as is:\n== searching decode\nfound in:\n"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("-- high relevance"), "{}", out.text);
+        // pequeña: las otras líneas arriba y el resto, reordenado
+        let small: String = stdout.lines().take(12).map(|l| format!("{l}\n")).collect();
+        let mut recent = p.recent("b", 0);
+        recent.remember(Kind::Shown, &[files[0].clone()]);
+        recent.save();
+        let ran = Ran {
+            command: "python scan.py decode",
+            cwd: p.cwd(),
+            stdout: &small,
+            full: None,
+            transcript: None,
+        };
+        let out = reduce_with(&ran, &Config::default(), &p.store(), &[], p.recent("b", 5)).unwrap();
+        assert_eq!(out.level, Level::Reordered);
+        assert!(
+            out.text
+                .contains("== searching decode\nfound in:\n-- the rest")
+        );
+    }
+
+    #[test]
+    fn mostly_text_is_left_alone_and_a_medium_output_is_reduced() {
+        let files = many("src", 400);
+        let p = Project::new(&files);
+        let mut mostly_text = String::new();
+        for (i, f) in files.iter().take(10).enumerate() {
+            mostly_text.push_str(&format!("{f}:1:decode\nstep {i} done\nstep {i} checked\n"));
+        }
+        assert!(p.reduce("python scan.py", &mostly_text, &[]).is_none());
+        // ~1700 tokens: pasa de 1,2 × el tope y se achica con los topes de siempre
+        let out = p
+            .reduce("Get-ChildItem -Recurse -Name", &files.join("\n"), &[])
+            .unwrap();
+        assert_eq!(out.level, Level::Grouped);
+        assert!(out.tokens_after < out.tokens_before);
     }
 
     #[test]

@@ -33,26 +33,27 @@ El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|
   - Lectura: Claude Code `WebFetch` y Qwen `web_fetch` (`url`, `prompt`) se niegan con `unicorn web <URL> '<prompt>'`. Gemini `web_fetch`, con la primera URL y el resto como pregunta.
   - Formato de la negación: Claude y Qwen con `permissionDecision: "deny"`; Gemini con `{"decision": "deny", "reason"}`.
   - Sin consulta o sin URL: nada.
-- **`post-tool`** (`hook.rs::shell_run`, `run/after.rs`): el comando de terminal ya corrió tal cual (un script, un bucle, un pipe que `pre-tool` no reescribe). Si la salida es grande, Unicorn la reemplaza por una versión achicada; si no, no imprime nada y la IA recibe la original.
+- **`post-tool`** (`hook.rs::shell_run`, `run/after.rs`): el comando de terminal ya corrió tal cual (un script, un bucle, un pipe que `pre-tool` no reescribe). Si Unicorn entiende la salida, la reemplaza por una reordenada o achicada; si no, no imprime nada y la IA recibe la original.
   - Agentes (paso 00 de [salida-post-ejecucion](../archived/2612071513-salida-post-ejecucion/00-agentes.md)):
     - Claude Code (`PostToolUse`, `Bash|PowerShell`): `tool_response.stdout`. Con más de ~30.000 caracteres, Claude Code guarda la salida en su archivo y el hook recibe `stdout` cortado, con `persistedOutputPath` y `persistedOutputSize`: Unicorn lee ese archivo (hasta 32 MB). Responde `updatedToolOutput` con la respuesta original, solo `stdout` cambiado y sin los dos campos de salida guardada.
     - Pi (`tool_result` de `bash`/`powershell`, desde su extensión): `tool_response.stdout` con lo que Pi dejó y `persistedOutputPath` con su archivo de salida completa (`details.fullOutputPath`); responde `updatedToolOutput` como Claude Code y la extensión cambia el texto de `content`.
     - Copilot CLI (`postToolUse`, `bash|powershell`): `toolArgs` es texto JSON y la salida está en `toolResult.textResultForLlm`. Responde `modifiedResult`.
     - Quedan afuera los que no pueden reemplazar la salida: Codex, Qwen y Cursor (solo agregan contexto, que suma tokens), Gemini (el reemplazo le llega a la IA como `Tool result blocked`, un error) y OpenCode (plugin JS con una API que cambió entre v1 y v2).
   - Cuándo interviene (`after::reduce`):
-    - La salida supera 2 × `output.total_tokens`.
-    - El 90 % de las líneas son `archivo:línea:texto` o rutas, según una muestra de 200 líneas.
+    - El 60 % de las líneas son `archivo:línea:texto` o rutas (se decide con una muestra de 200 líneas), y son al menos 5. Las demás líneas (encabezados del script, otra salida) se entregan tal cual, en su orden, arriba (`-- N lines of other output, as is:`).
     - La mitad de una muestra de 30 rutas existe, desde `cwd` o desde una carpeta que nombra el comando (`Get-ChildItem crates -Recurse -Name`).
-    - El resultado ahorra al menos un tercio.
-  - No interviene si el comando ya usa `unicorn`, ni si la respuesta está interrumpida o falló. Tablas, encabezados propios del script, texto sin rutas y rutas de otra carpeta tampoco se tocan.
-  - Qué hace:
-    - Oculta las carpetas de dependencias y de compilación (`node_modules/`, `.git/`, `target/`, `__pycache__/`…) y las de `[search] exclude`, con un aviso que dice cuántas.
-    - Coincidencias: las rankea como `unicorn rg`, con el patrón del comando, sin strikes ni anexos.
-    - Rutas: las ordena por tema si separa, es decir, si las palabras del patrón y del último pedido del usuario coinciden con algunas rutas (no con más del 60 %). El pedido sale de `transcript_path`, leyendo los últimos 256 KB. Si no hay tema, la lista entra tal cual si cabe; si no cabe, se agrupa por carpeta (`carpeta/ (N): a, b, c, …`).
-  - Espacio: el tope normal (`output.total_tokens`) hasta 2 × ese tope; en una salida masiva, más. Desde `massive_trigger` × el tope (9 por defecto) el techo es `massive_factor` × el tope (2,5 por defecto) y en el medio crece en línea recta (`Output::massive_budget`). Es un techo: se entrega lo que el ranking o la agrupación dejan, no se rellena. Al agrupar, el espacio extra va a más carpetas (30 por cada 1000 tokens) y a 5 ejemplos por carpeta.
+  - No interviene si el comando ya usa `unicorn`, ni si la respuesta está interrumpida o falló. Tablas, logs, texto sin rutas y rutas de otra carpeta tampoco se tocan.
+  - Qué hace, según el tamaño (`Output::after_budget`):
+    - **Hasta `output.after_trigger` × `output.total_tokens`** (1,2 por defecto): solo reordena (`-- N lines reordered by unicorn: most related first, nothing omitted`). Las mismas líneas, sin extractos ni recortes, que la harían perder resultados o pesar más: los archivos por relevancia (coincidencias rankeadas como en `unicorn rg`; rutas por tema, si separa), las líneas de un archivo juntas y en su orden, y al final lo que el agente ya vio ([memoria corta](memoria.md#memoria-corta-memoryrecentrs-agentrs)) y lo de carpetas de dependencias. Si el orden no cambia, la salida queda como está.
+    - **Más grande:** la achica con los topes de una respuesta de Unicorn:
+      - Oculta las carpetas de dependencias y de compilación (`node_modules/`, `.git/`, `target/`, `__pycache__/`…) y las de `[search] exclude`, con un aviso que dice cuántas.
+      - Coincidencias: las rankea como `unicorn rg`, con el patrón del comando, sin strikes ni anexos.
+      - Rutas: las ordena por tema si separa, es decir, si las palabras del patrón y del último pedido del usuario coinciden con algunas rutas (no con más del 60 %). El pedido sale de `transcript_path`, leyendo los últimos 256 KB. Si no hay tema, la lista entra tal cual si cabe; si no cabe, se agrupa por carpeta (`carpeta/ (N): a, b, c, …`).
+      - Nunca entrega algo más pesado que la original. Si las líneas sin forma ocupan más de la mitad del tope, no interviene.
+  - Espacio al achicar: el tope de una respuesta (`output.total_tokens`), del que las líneas sin forma ocupan una parte. Una salida masiva recibe más, con su configuración (`Output::massive_budget`): desde 2 × el tope crece en línea recta hasta `massive_factor` × el tope (2,5 por defecto) en `massive_trigger` × el tope (9 por defecto). Es un techo: se entrega lo que el ranking o la agrupación dejan, no se rellena. Al agrupar, el espacio extra va a más carpetas (30 por cada 1000 tokens) y a 5 ejemplos por carpeta.
   - Repetición: usa la [memoria corta](memoria.md#memoria-corta-memoryrecentrs-agentrs) del agente, por ventana y no por comando. Lo que ese agente ya vio en el proyecto sale de la salida y se pagina el resto (`-- already shown N s ago; showing the N paths not shown then`); si no queda nada sin ver, la salida tal cual desde el principio hasta el techo (`-- all already shown …`). Lo que queda a la vista se anota.
-  - La primera línea dice qué se achicó y cómo leer la salida completa: `unicorn cat '<ruta>:1-200'`. La ruta es el archivo del agente si lo guardó él (Claude Code); si no, `<UNICORN_HOME>/after/<n>.txt`, que se borra a las 24 h ([estado.md](estado.md)).
-  - `stats` suma `reduced_runs` y `reduced_tokens` (tokens ahorrados).
+  - Al achicar, la primera línea dice qué se achicó y cómo leer la salida completa: `unicorn cat '<ruta>:1-200'`. La ruta es el archivo del agente si lo guardó él (Claude Code); si no, `<UNICORN_HOME>/after/<n>.txt`, que se borra a las 24 h ([estado.md](estado.md)).
+  - `stats` suma cada salida reemplazada con sus tokens antes y después (`Kind::Hook`); una reordenada cuesta una línea.
 - **`session-start`:** `additionalContext` = `run::guide()` y, con la memoria de sesiones activada y temas abiertos en el proyecto, la línea `-- session memory: …` ([memoria.md](memoria.md#memoria-de-sesiones)).
 - Ante cualquier error o evento desconocido no imprime nada y sale con 0: el agente sigue con su comando. El comando reescrito usa `unicorn` si está en el PATH; si no, la ruta del binario (sin espacios).
 - El JSON del evento se parsea una vez (`respond_to`) y sirve para responder y para anotar el evento de memoria.

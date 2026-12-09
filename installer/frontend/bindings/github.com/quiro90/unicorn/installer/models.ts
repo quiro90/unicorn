@@ -493,6 +493,7 @@ export interface Setting {
     "kind": string;
     "min": number;
     "max": number;
+    "step": number;
     "default": any;
     "value": any;
 }

@@ -19,7 +19,7 @@ import clients
 import godot
 from grade import grade
 from profiles import audit, prepare, resolve_client, version, web_settings
-from scenarios import CASES, COMMON, REPO, digest, inventory, materialize, seed_memory
+from scenarios import CASES, COMMON, REPO, changed_files, digest, materialize, seed_memory
 
 SCHEMA = {'type': 'object', 'properties': {
     'answer': {'type': 'string'}, 'evidence': {'type': 'array', 'items': {
@@ -504,9 +504,10 @@ def main(argv=None):
                 if context_check['error']:
                     problems.append(context_check['error'])
             expected = state['prepared'][case]['inventory']
-            current = {k: v for k, v in inventory(workspace).items() if not k.startswith('.agents/') and k != 'control.txt'}
-            if expected != current:
-                problems.append('El corpus fue modificado')
+            # El cliente puede escribir en el corpus: solo importa que el material medido no cambie.
+            altered = changed_files(workspace, expected)
+            if altered:
+                problems.append('El corpus fue modificado: ' + ', '.join(altered[:3]))
             packet = {'cwd': str(workspace), 'CODEX_HOME': env['CODEX_HOME'], 'environment': env,
                       'prompt': state['prepared'][case]['prompt'], 'control_prompt': control_prompt(outside, variant),
                       'model': state['model'], 'effort': state['effort'], 'timeout': state['timeout'], 'max_calls': state['max_calls'],
@@ -603,6 +604,11 @@ def main(argv=None):
                 error = 'El cliente no entregó una respuesta final'
             if variant == 'native' and contaminated(events):
                 error = 'Contaminación nativa durante la tarea'
+            if not error:
+                # El cliente puede escribir en el corpus: si cambia el material, la cita no es verificable.
+                altered = changed_files(workspace, state['prepared'][case]['inventory'])
+                if altered:
+                    error = 'El corpus fue modificado: ' + ', '.join(altered[:3])
             verdict = grade(case, metrics['response'], workspace, error)
             save(attempt / 'events.json', events)
             result = {**metrics, 'grade': verdict, 'case': case, 'variant': variant, 'order': order,

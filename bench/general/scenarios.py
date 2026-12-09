@@ -31,6 +31,19 @@ def inventory(root):
             for p in sorted(root.rglob('*')) if p.is_file()}
 
 
+def changed_files(root, expected):
+    """Archivos del material medido que ya no coinciden con el que se preparó.
+
+    Solo mira los archivos esperados: lo que el cliente agrega aparte no cambia la evidencia.
+    """
+    altered = []
+    for name, value in expected.items():
+        path = root / name
+        if not path.is_file() or digest(path.read_bytes()) != value:
+            altered.append(name)
+    return sorted(altered)
+
+
 def docx(text):
     output = io.BytesIO()
     parts = {

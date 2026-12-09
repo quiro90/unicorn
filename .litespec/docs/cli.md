@@ -62,7 +62,7 @@
 
 ## Salida por etapas (`run/page.rs`)
 
-Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de `[output]`: `content_tokens` 700, `total_tokens` 1000, `max_candidates` 10, `related_tokens` 120. `massive_trigger` (9, de 4 a 12) y `massive_factor` (2,5, de 2 a 4 de a 0,5) dan más espacio a una salida masiva, en veces su tope normal: la del hook `post-tool` ([hook.md](hook.md)), el texto de una página y la respuesta de una API ([fuentes.md](fuentes.md)) y `unicorn recall` ([memoria.md](memoria.md#en-caliente)).
+Un mensaje corto al inicio de cada etapa, sin línea de estado general. Topes de `[output]`: `content_tokens` 700, `total_tokens` 1000, `max_candidates` 10, `related_tokens` 120. `massive_trigger` (9, de 4 a 12) y `massive_factor` (2,5, de 2 a 4 de a 0,5) dan más espacio a una salida masiva, en veces su tope normal: la del hook `post-tool` ([hook.md](hook.md)), el texto de una página y la respuesta de una API ([fuentes.md](fuentes.md)) y `unicorn recall` ([memoria.md](memoria.md#en-caliente)). `after_trigger` (1,2, de 1 a 2,5 de a 0,1): hasta ese múltiplo de `total_tokens`, el hook `post-tool` solo reordena la salida de un comando propio del agente; más grande, la achica con estos topes. Cada clave numérica tiene rango y paso en `config/catalog.rs` (`BOUNDS`), que también lee el Manager; un valor fuera de rango o de paso hace fallar la carga.
 
 - `-- high relevance (K of N matches in F files):` y bloques `[n] ruta:a-b símbolo` con sus líneas (`N:` coincidencia, `N-` contexto). Un fragmento de más de 12 líneas sale como la primera línea y ±2 alrededor de cada coincidencia.
 - **Abreviación** (`page::abbreviated`): un bloque que no entra conserva su cabecera con el rango original y las filas que caben, en orden y con `…` en los huecos. En una búsqueda, solo coincidencias reales (primero una definición exacta del patrón, después las de mayor cobertura); en una lectura con `--words`, las líneas con las palabras y la firma. Si no cabe ni una fila, el bloque pasa a la etapa baja. `K` y `-- related:` cuentan solo lo impreso.
@@ -105,7 +105,7 @@ Si el agente repite una búsqueda dentro de la ventana de la [memoria corta](mem
   - Web: el texto entero de la página leída, o de las páginas con extracto (`Wsm.raw_chars`), más la respuesta de la API.
   - Sin anotación (errores, descargas): `other`, con crudo = entregado.
   - Tope por llamada: `RAW_CAP_TOKENS` (25 000).
-- **Una búsqueda** (consulta parecida dentro de 10 minutos) suma el crudo de su intento mayor (`Project::track_search`) y el entregado de todos sus intentos. Si hace falta reintentar, el ahorro baja.
+- **Una búsqueda** (consulta parecida dentro de 10 minutos) suma el crudo de su intento mayor (`Project::track_search`) y el entregado de todos sus intentos. Si hace falta reintentar, el ahorro baja. En una lectura, la huella son los archivos leídos (`stats::Sample::search_key`): pedir el resto de un archivo cortado es otro intento y no vuelve a sumar su crudo. Por eso releer un archivo cuenta como intento, y una búsqueda seguida de la lectura de un resultado son dos búsquedas.
 - **Hook:** `stats::record_reduced(root, before, after)` anota `hook` con los tokens exactos.
 - **Escritura:** `stats::record` bloquea `stats.lock` (`try_lock`; si está ocupado, descarta la muestra sin esperar), lee `stats.json`, suma y escribe a un temporal que renombra. Si falla, descarta esa actualización (nunca lo acumulado). Un archivo de otra `v` se descarta y se empieza de cero.
 - **Por proyecto se guarda:**

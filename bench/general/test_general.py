@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -8,10 +9,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+import client_events
+import clients
+import godot
 import run
 from grade import grade
 from profiles import audit
-from scenarios import CASES, REPO, inventory, materialize, read_docx
+from scenarios import CASES, REPO, changed_files, inventory, materialize, read_docx
 
 
 LOCAL = [case for case in CASES if case['id'] != 'G1']
@@ -174,6 +178,126 @@ class GeneralTests(unittest.TestCase):
     def test_godot_requires_explicit_download(self):
         with self.assertRaisesRegex(ValueError, 'Falta el código de Godot'):
             self.execute('--case', 'G1', '--preflight')
+
+    def test_godot_reference_resolves_driver_constants(self):
+        def workspace(main_cpp):
+            root = Path(self.work.name) / 'godot' / str(len(main_cpp))
+            (root / 'main').mkdir(parents=True)
+            (root / 'main' / 'main.cpp').write_text(main_cpp, encoding='utf-8')
+            return root
+
+        # Forma de la revisión fijada 77dcf97d: el bloque asigna constantes con el literal en el mismo archivo.
+        constants = ('static const String NULL_DISPLAY_DRIVER("headless");\n'
+                     'static const String NULL_AUDIO_DRIVER("Dummy");\n'
+                     'int main() {\n\tif (arg == "--headless") {\n'
+                     '\t\tdisplay_driver = NULL_DISPLAY_DRIVER;\n'
+                     '\t\taudio_driver = NULL_AUDIO_DRIVER;\n\t}\n}\n')
+        self.assertEqual(godot.reference(workspace(constants))['line'], 4)
+        literal = ('int main() {\n\tif (arg == "--headless") {\n'
+                   '\t\tdisplay_driver = "headless";\n\t\taudio_driver = "Dummy";\n\t}\n}\n')
+        self.assertEqual(godot.reference(workspace(literal))['source'], 'main/main.cpp')
+        wrong = ('int main() {\n\tif (arg == "--headless") {\n'
+                 '\t\tdisplay_driver = "x11";\n\t\taudio_driver = "Dummy";\n\t}\n}\n')
+        with self.assertRaisesRegex(ValueError, 'rúbrica de --headless'):
+            godot.reference(workspace(wrong))
+
+    def test_client_may_write_the_case_directory_to_enter_it(self):
+        # El runtime del cliente entra al directorio del caso al arrancar: con solo lectura, el
+        # sandbox de Windows lo rechaza con EPERM y el intento queda inválido.
+        workspace = Path(self.work.name) / 'case'
+        workspace.mkdir()
+        home = Path(self.work.name) / 'session'
+        home.mkdir()
+        personal = Path(self.work.name) / 'personal'
+        personal.mkdir()
+        state = {'client': str(Path(self.work.name) / 'client.exe')}
+        extra = clients.filesystem_permissions(state, workspace, home, personal, [state['client']])
+        self.assertEqual(extra[workspace.resolve().as_posix()], 'write')
+        self.assertEqual(extra[home.resolve().as_posix()], 'write')
+        self.assertEqual(extra[Path(state['client']).resolve().as_posix()], 'read')
+
+    def test_opencode_session_does_not_search_project_config_outside_the_corpus(self):
+        # El cliente busca opencode.json/.opencode subiendo hasta la raíz del disco; el sandbox
+        # corta ese recorrido con EPERM y la sesión no abre. Sin búsqueda de configuración de
+        # proyecto el cliente no sube, y el bench tampoco quiere configuración fuera del corpus.
+        state = {'agent': 'opencode', 'client': str(Path(self.work.name) / 'client.exe'),
+                 'model': 'modelo', 'effort': 'medium', 'skill': 'guía', 'sandbox_client': 'codex'}
+        workspace = Path(self.work.name) / 'case'
+        workspace.mkdir()
+        base = Path(self.work.name) / 'profile'
+        base.mkdir()
+        codex_home = Path(self.work.name) / 'codex'
+        codex_home.mkdir()
+        (codex_home / 'config.toml').write_text(
+            '[permissions.bench.filesystem]\n":root" = "deny"\n', encoding='utf-8')
+        unicorn_home = Path(self.work.name) / 'unicorn'
+        unicorn_home.mkdir()
+        profile = {'CODEX_HOME': str(codex_home), 'UNICORN_HOME': str(unicorn_home)}
+        command, env = clients.session(state, workspace, base, 'native', profile, run.filesystem_override)
+        self.assertEqual(env['OPENCODE_DISABLE_PROJECT_CONFIG'], '1')
+        self.assertIn('acp', command)
+
+    def test_acp_effort_follows_the_chosen_model(self):
+        def options(effort_values, model='nvidia/modelo'):
+            return [{'id': 'model', 'category': 'model', 'type': 'select', 'currentValue': 'opencode/por-defecto',
+                     'options': [{'value': model, 'name': 'Nvidia / Modelo'}]},
+                    {'id': 'effort', 'category': 'thought_level', 'type': 'select', 'currentValue': 'default',
+                     'options': [{'value': value, 'name': value.title()} for value in effort_values]}]
+
+        class Fake:
+            """Responde como el cliente ACP: a cada petición, su respuesta."""
+
+            def __init__(self, effort_values):
+                self.effort_values = effort_values
+                self.stdin = io.StringIO()
+                self.sent = []
+                self.stdout = self.stream()
+
+            def stream(self):
+                while True:
+                    lines = [line for line in self.stdin.getvalue().splitlines() if line.strip()]
+                    if not lines:
+                        return
+                    request = json.loads(lines[-1])
+                    self.sent.append(request)
+                    method = request['method']
+                    if method == 'initialize':
+                        result = {'protocolVersion': 1}
+                    elif method == 'session/new':
+                        result = {'sessionId': 's1', 'configOptions': options(['minimal', 'low', 'medium', 'high'])}
+                    elif method == 'session/set_config_option':
+                        result = {'configOptions': options(self.effort_values)} if request['params']['configId'] == 'model' else {}
+                    else:
+                        result = {'stopReason': 'end_turn', 'usage': {}}
+                    yield json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}) + '\n'
+
+        def session(offered):
+            process = Fake(offered)
+            with contextlib.redirect_stdout(io.StringIO()) as captured:
+                client_events.ACP(process).run('pregunta', 'nvidia/modelo', 'medium')
+            events = [json.loads(line) for line in captured.getvalue().splitlines() if line.strip()]
+            values = [p['params']['value'] for p in process.sent if p['method'] == 'session/set_config_option']
+            return next(e for e in events if e['type'] == 'client.settings'), values
+
+        # El modelo elegido ofrece el nivel pedido: se aplica.
+        settings, values = session(['minimal', 'low', 'medium', 'high'])
+        self.assertEqual(settings['effort'], 'medium')
+        self.assertEqual(values, ['nvidia/modelo', 'medium'])
+        # El modelo no lo ofrece: la sesión no se cae y queda anotado el nivel real.
+        settings, values = session(['default'])
+        self.assertEqual(settings['effort'], 'default')
+        self.assertIn('no ofrece', settings['effort_reason'])
+        self.assertEqual(values, ['nvidia/modelo'])
+
+    def test_modified_corpus_invalidates_the_attempt(self):
+        workspace = Path(self.work.name) / 'case'
+        workspace.mkdir()
+        expected = materialize(workspace, 'F1', 1)
+        self.assertEqual(changed_files(workspace, expected), [])
+        (workspace / 'config/production.toml').write_text('retry_delay_ms = 100\n', encoding='utf-8')
+        self.assertEqual(changed_files(workspace, expected), ['config/production.toml'])
+        (workspace / 'config/production.toml').unlink()
+        self.assertEqual(changed_files(workspace, expected), ['config/production.toml'])
 
     def test_manual_import_uses_same_grader_and_checks_metadata(self):
         simulated = self.execute('--case', 'F1')

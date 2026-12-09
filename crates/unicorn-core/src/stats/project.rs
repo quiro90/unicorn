@@ -30,6 +30,7 @@ pub struct Project {
     pub tries_cur: u32,
     /// El mayor crudo (tokens) de los intentos de la búsqueda en curso.
     pub raw_cur: u64,
+    /// Huella de la última consulta: sus palabras o, en una lectura, sus archivos.
     pub last_words: Vec<u32>,
     pub cache_hit: u64,
     pub cache_miss: u64,
@@ -89,12 +90,12 @@ impl Project {
         None
     }
 
-    /// Una consulta con huella `words` a los `now` segundos sigue la búsqueda en curso.
-    pub(super) fn continues_search(&self, words: &[u32], now: u64) -> bool {
+    /// Una consulta con huella `key` a los `now` segundos sigue la búsqueda en curso.
+    pub(super) fn continues_search(&self, key: &[u32], now: u64) -> bool {
         self.queries > 0
-            && !words.is_empty()
+            && !key.is_empty()
             && now.saturating_sub(self.last) < SAME_SEARCH_SECS
-            && similar(&self.last_words, words)
+            && similar(&self.last_words, key)
     }
 
     /// Cuenta un intento: sigue la búsqueda en curso (`same`) o abre otra. Devuelve el crudo que

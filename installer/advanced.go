@@ -24,6 +24,7 @@ type Setting struct {
 	Kind    string  `json:"kind"`
 	Min     float64 `json:"min"`
 	Max     float64 `json:"max"`
+	Step    float64 `json:"step"`
 	Default any     `json:"default"`
 	Value   any     `json:"value"`
 }

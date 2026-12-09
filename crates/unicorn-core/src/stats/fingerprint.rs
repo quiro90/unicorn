@@ -1,8 +1,9 @@
-//! Huella de las palabras de una consulta: hashes de sus raíces, nunca el texto. Sirve para
-//! saber si la siguiente consulta es otro intento de la misma búsqueda.
+//! Huella de una consulta: hashes de las raíces de sus palabras o, en una lectura, de sus
+//! archivos; nunca el texto. Sirve para saber si la siguiente consulta es otro intento de la
+//! misma búsqueda.
 use std::collections::HashSet;
 
-/// Hashes que se guardan de las palabras de una consulta.
+/// Hashes que se guardan de una consulta.
 const FINGERPRINT: usize = 8;
 
 /// Hasta [`FINGERPRINT`] hashes de las raíces de `text`, ordenados. Nunca el texto.
@@ -16,9 +17,19 @@ pub fn fingerprint<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<u32> {
             roots.extend(crate::expand::stem_keys(&token));
         }
     }
-    let mut hashes: Vec<u32> = roots
-        .iter()
-        .map(|r| xxhash_rust::xxh3::xxh3_64(r.as_bytes()) as u32)
+    hashed(roots)
+}
+
+/// La huella de una lectura: sus rutas (con `/`). Nunca la ruta.
+pub(super) fn of_paths(paths: &[String]) -> Vec<u32> {
+    hashed(paths.iter().map(|p| p.replace('\\', "/")))
+}
+
+/// Hasta [`FINGERPRINT`] hashes de `items`, ordenados y sin repetir.
+fn hashed(items: impl IntoIterator<Item = String>) -> Vec<u32> {
+    let mut hashes: Vec<u32> = items
+        .into_iter()
+        .map(|s| xxhash_rust::xxh3::xxh3_64(s.as_bytes()) as u32)
         .collect();
     hashes.sort_unstable();
     hashes.dedup();

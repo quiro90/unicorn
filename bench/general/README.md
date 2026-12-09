@@ -31,6 +31,7 @@ python bench/general/run.py --agent AGENTE --model "MODELO" --case F1 M2 --allow
   - `codex-auth/<sandbox>/`: el login aislado de Codex, que se hace una vez por equipo. Su configuración y su login viven en la misma carpeta, así que no se puede usar la personal. Claude Code, MiniMax y OpenCode usan el login de siempre.
   - `cache/`: el ZIP de Godot.
 - `--resume RUN` continúa una corrida y `--retry-invalid` repite solo los intentos inválidos. `--effort medium`, `--timeout 180` (por sesión) y `--max-calls 30` son los valores por defecto. El índice de Unicorn se prepara fuera del tiempo de respuesta y tiene su propio límite.
+- El límite por sesión tiene que alcanzar para el modelo: con un modelo grande sobre un proveedor lento la primera respuesta puede tardar minutos y el intento queda inválido por `timeout`. Si el modelo no entra en 180 s, hay que subir `--timeout` (las dos variantes comparten el mismo límite, que queda registrado en `run.json` y en cada `result.json`).
 
 ## Legitimidad de cada variante
 
@@ -43,11 +44,13 @@ python bench/general/run.py --agent AGENTE --model "MODELO" --case F1 M2 --allow
 - **Perfil nativo.** Unicorn no está en el PATH y su ejecutable está denegado en el sandbox. El home es aislado, sin instrucciones ni hooks heredados. La auditoría revisa `AGENTS.md`, `CLAUDE.md`, `.claude`, `.codex` y `opencode.json` en las carpetas padre.
 - **Perfil con Unicorn.** Lleva una copia aislada del binario con índice y memoria propios. Los modelos Blink se comparten por hardlink, así que la raíz de trabajo tiene que estar en el mismo volumen. La guía versionada se carga como instrucciones de sistema, sin hooks: mide la guía, no el hook de cada cliente.
 - **Durante las tareas.** Si en la variante nativa aparece Unicorn, el intento es inválido. Si en la variante con Unicorn no se usó, queda anotado.
+- **Material del corpus.** El cliente externo entra a su directorio de caso al arrancar, así que el sandbox se lo concede en escritura: en solo lectura el runtime recibe EPERM y el intento queda inválido. Como puede escribir, el runner compara el material medido con el que se preparó, antes y después de cada tarea: si el cliente lo alteró, el intento es inválido. Los archivos que el cliente agrega aparte no se miran.
 - **Clientes externos.** Corren dentro de `codex sandbox`, así que necesitan Codex CLI instalado. Usan el home real para tener el login, pero su configuración personal queda apagada:
   - Claude Code: `--setting-sources ""`, `--disable-slash-commands`, `--strict-mcp-config` y `--no-session-persistence`.
-  - OpenCode: un `XDG_CONFIG_HOME` vacío.
+  - OpenCode: un `XDG_CONFIG_HOME` vacío y `OPENCODE_DISABLE_PROJECT_CONFIG=1`.
 
   Antes de medir se comprueba que el cliente anuncie esos flags. Si algo personal se filtra, el control lo detecta.
+- **Configuración de proyecto.** OpenCode busca `opencode.json` y `.opencode` subiendo desde el directorio de caso hasta la raíz del disco; con la raíz de trabajo denegada, ese recorrido cortaba la sesión con EPERM. Por eso el descubrimiento de configuración de proyecto queda apagado: el cliente no sube por encima del corpus y el bench sigue sin configuración ajena. El nivel de esfuerzo lo ofrece el modelo elegido: si no tiene el pedido, el puente se queda con el del cliente y lo anota en `client.settings`, en vez de cortar la sesión.
 
 ## Informe y revisión
 

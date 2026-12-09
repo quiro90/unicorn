@@ -11,6 +11,7 @@ Lo medido son pruebas de desarrollo, no resultados definitivos. La medición com
   - En el perfil nativo, cualquier rastro de hook, skill o Unicorn invalida la variante.
   - El perfil con Unicorn carga la guía versionada como instrucciones de sistema, sin hooks.
   - La auditoría busca instrucciones heredadas de Codex, Claude Code y OpenCode en las carpetas padre.
+  - El cliente externo escribe en su directorio de caso (el runtime entra a él al arrancar y el sandbox de Windows lo rechaza con EPERM en solo lectura). Por eso, después de cada tarea el runner comprueba que el material medido siga igual: si el cliente lo alteró, el intento queda inválido.
 - **Informe:** `RUN/report.md` y JSON por caso, variante e intento: calidad, llamadas, caracteres de salida, tiempos separados y hashes. W1, W2 y G1 piden revisión humana con `review.py`. No se generaliza a partir de una pasada.
 - **Costo:** una corrida completa son 18 sesiones: 2 controles y 16 tareas. La de G1 es la más cara. El preflight no llama a ningún modelo. La suite offline usa un cliente simulado.
 - **Histórico:** el kit anterior y sus mediciones están en el historial de Git, bajo `bench/archive/`, en el commit `a5e8afe`.

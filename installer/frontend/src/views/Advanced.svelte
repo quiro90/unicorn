@@ -56,6 +56,7 @@
     'memory.relations_mb': ['Tope de espacio', 'Space limit', 'Cuánto puede ocupar en disco. Al llenarse se olvidan primero las relaciones menos usadas.', 'How much disk it may take. When full, the least used relations go first.'],
     'memory.recent_secs': ['Memoria corta', 'Short-term memory', 'Cuánto recuerda Unicorn lo que ya le entregó a cada agente. Si el agente vuelve a buscar dentro de este tiempo, ve primero lo que no vio.', 'How long Unicorn remembers what it already gave each agent. If the agent searches again within this time, it sees what it missed first.'],
     'output.massive_trigger': ['Desde cuándo es masiva', 'When an output is massive', 'Una salida que supera este múltiplo de su tope (respuesta, texto de una página, respuesta de API o recall) es masiva y recibe más espacio.', 'An output over this multiple of its limit (answer, page text, API answer or recall) is massive and gets more room.'],
+    'output.after_trigger': ['Desde cuándo se achica un comando propio', 'When the agent’s own commands are shrunk', 'Salida de un comando que el agente corrió sin Unicorn (un script, un pipe) con coincidencias o rutas. Hasta este múltiplo del tope de la respuesta solo se reordena: lo más relacionado primero, sin sacar nada. Más grande, se achica con los topes de Salida.', 'Output of a command the agent ran without Unicorn (a script, a pipe) with matches or paths. Up to this multiple of the answer limit it is only reordered: most related first, nothing removed. Larger, it is shrunk with the Output limits.'],
     'output.massive_factor': ['Techo de una salida masiva', 'Ceiling of a massive output', 'Hasta cuántas veces su tope puede ocupar una salida masiva. Es un techo: si lo relevante es menos, se entrega menos.', 'How many times its limit a massive output may take. It is a ceiling: if less is relevant, less is shown.'],
     'search.test_weight': ['Peso de los tests', 'Weight of tests', 'Cuánto pesan los archivos de tests de tu proyecto (por ejemplo foo_test.rs) frente al resto del código. 1 = igual; menos, aparecen más abajo.', 'How much your project’s test files (for example foo_test.rs) weigh against the rest of the code. 1 = the same; lower, they rank further down.'],
     'search.noise_weight': ['Peso de archivos generados', 'Weight of generated files', 'Archivos que no se escriben a mano: generados, de terceros (vendor) y lockfiles. 1 = igual que el resto.', 'Files not written by hand: generated, third-party (vendor) and lock files. 1 = same as the rest.'],
@@ -106,7 +107,7 @@
   // los bytes se muestran en KB: 1048576 es más difícil de leer que 1024
   const shown = (s: Setting, v: number) => (s.unit === 'bytes' ? v / 1024 : v)
   const stored = (s: Setting, v: number) => (s.unit === 'bytes' ? Math.round(v * 1024) : v)
-  const step = (s: Setting) => (s.unit === 'weight' ? 0.05 : s.kind === 'float' ? 0.5 : s.unit === 'bytes' ? 64 : 1)
+  const step = (s: Setting) => shown(s, s.step)
 
   const visible = $derived((items ?? []).filter((s) => s.tab === tab))
   const grouped = $derived.by(() => {

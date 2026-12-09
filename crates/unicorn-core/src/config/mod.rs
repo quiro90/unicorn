@@ -14,6 +14,7 @@
 //! often_used_max = 3      # archivos de `-- often used with:` (0 = sin sugerencias)
 //! massive_trigger = 9     # salida masiva: desde 9 × su tope normal (4 a 12)
 //! massive_factor = 2.5    # techo de una salida masiva: 2,5 × su tope normal (2 a 4, de a 0,5)
+//! after_trigger = 1.2     # post-tool: hasta 1,2 × total_tokens solo reordena; más, achica (1 a 2,5)
 //!
 //! [search]
 //! max_files = 300         # archivos de la salida que se rankean
@@ -96,6 +97,9 @@ pub struct Output {
     pub massive_trigger: usize,
     /// Techo de una salida masiva, en veces su tope normal.
     pub massive_factor: f32,
+    /// Desde cuántas veces `total_tokens` el post-tool achica la salida de un comando que la IA
+    /// corrió por su cuenta; por debajo solo la reordena (ver [`after_budget`](Output::after_budget)).
+    pub after_trigger: f32,
 }
 
 impl Default for Output {
@@ -109,6 +113,7 @@ impl Default for Output {
             often_used_max: 3,
             massive_trigger: 9,
             massive_factor: 2.5,
+            after_trigger: 1.2,
         }
     }
 }
@@ -137,6 +142,15 @@ impl Output {
         }
         let share = (raw_f - from) / (trigger - from);
         (base_f + (ceiling - base_f) * share).round() as usize
+    }
+
+    /// El techo para achicar la salida de `raw` tokens de un comando que la IA corrió por su
+    /// cuenta: los mismos topes que una respuesta de Unicorn (con el de una salida masiva). `None`
+    /// si no pasa de `after_trigger` × `total_tokens`: entra casi entera, y recortarla o sumarle
+    /// extractos la haría perder resultados o pesar más; solo se reordena.
+    pub fn after_budget(&self, raw: usize) -> Option<usize> {
+        (raw as f32 > self.total_tokens as f32 * self.after_trigger)
+            .then(|| self.massive_budget(self.total_tokens, raw))
     }
 }
 

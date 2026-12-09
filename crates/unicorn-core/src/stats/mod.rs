@@ -1,6 +1,7 @@
 //! Estadísticas locales de uso (`unicorn stats`), sin telemetría: solo números por proyecto en
 //! `<carpeta de usuario>/stats.json`. No se guardan consultas ni código; de cada consulta queda
-//! una huella de sus palabras (hashes) para saber si la siguiente es parecida.
+//! una huella de sus palabras (o, en una lectura, de sus archivos), en hashes, para saber si la
+//! siguiente es parecida.
 //!
 //! El ahorro se mide en cada llamada contra el crudo: lo que la herramienta habría dado sin
 //! recortar, que quien arma la salida ya tiene en memoria ([`usage`]).
@@ -75,6 +76,20 @@ pub struct Sample {
     pub opened: Vec<String>,
 }
 
+impl Sample {
+    /// Lo que identifica la búsqueda en curso. En una lectura son los archivos leídos: pedir el
+    /// resto de un archivo cortado es otro intento y no vuelve a sumar su crudo. En lo demás,
+    /// las palabras.
+    fn search_key(&self) -> Vec<u32> {
+        match self.kind {
+            Kind::Read | Kind::Document if !self.opened.is_empty() => {
+                fingerprint::of_paths(&self.opened)
+            }
+            _ => self.fingerprint.clone(),
+        }
+    }
+}
+
 /// `false` con `UNICORN_STATS=0`.
 pub fn enabled() -> bool {
     std::env::var(ENV).map_or(true, |v| v.trim() != "0")
@@ -97,13 +112,14 @@ pub fn key(root: &Path) -> String {
 
 /// Suma una consulta al proyecto de `sample`.
 pub fn apply(stats: &mut Stats, sample: &Sample, now: u64) {
+    let key = sample.search_key();
     let p = stats.project(&sample.root, now);
-    let same = p.continues_search(&sample.fingerprint, now);
+    let same = p.continues_search(&key, now);
     let raw = p.track_search(same, usage::raw_tokens(sample.raw_chars));
     let out = tokens_for(sample.chars_out) as u64;
     p.kinds.entry(sample.kind).or_default().record(raw, out);
     p.last = now;
-    p.last_words = sample.fingerprint.clone();
+    p.last_words = key;
     p.queries += 1;
     p.record_ms(sample.ms);
     p.files += sample.files as u64;
@@ -219,6 +235,26 @@ mod tests {
         let p = &s.projects["/p"];
         assert_eq!((p.searches, p.tries_range()), (2, (1, 1)));
         assert_eq!(p.since, 100);
+    }
+
+    #[test]
+    fn reading_the_rest_of_a_cut_file_does_not_count_its_raw_twice() {
+        let mut s = Stats::default();
+        let read = |path: &str, raw_chars, chars_out| Sample {
+            raw_chars,
+            chars_out,
+            opened: vec![path.to_owned()],
+            ..query("/p", &[])
+        };
+        // el archivo entero (1000 tokens) cortado en 400; después el resto (600)
+        apply(&mut s, &read("src/a.rs", 2400, 960), 100);
+        apply(&mut s, &read("src\\a.rs", 1440, 1440), 110);
+        let usage = s.projects["/p"].kinds[&Kind::Read];
+        assert_eq!((usage.raw, usage.out, usage.saved()), (1000, 1000, 0));
+        // otro archivo es otra lectura
+        apply(&mut s, &read("src/b.rs", 2400, 240), 120);
+        let p = &s.projects["/p"];
+        assert_eq!((p.searches, p.kinds[&Kind::Read].raw), (2, 2000));
     }
 
     #[test]

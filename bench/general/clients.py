@@ -45,6 +45,22 @@ def launcher(state):
     return [path]
 
 
+def filesystem_permissions(state, workspace, home, personal, command):
+    """Permisos del sandbox para el cliente: lee el caso y escribe donde necesita estado.
+
+    El directorio del caso se abre en escritura: el runtime del cliente entra a él al arrancar
+    y el sandbox de Windows lo rechaza con EPERM si el permiso es de solo lectura.
+    El home real guarda el login y el estado del cliente; el repo y Unicorn siguen denegados.
+    """
+    extra = {Path(p).resolve().as_posix(): 'read' for p in command}
+    if state['client'].endswith('.js'):
+        extra[Path(state['client']).parent.as_posix()] = 'read'
+    extra[home.as_posix()] = 'write'
+    extra[personal.as_posix()] = 'write'
+    extra[workspace.resolve().as_posix()] = 'write'
+    return extra
+
+
 def check(state):
     agent = state['agent']
     help_text = subprocess.run([*launcher(state), '--help'], capture_output=True, text=True,
@@ -78,12 +94,7 @@ def session(state, workspace, base, variant, profile, filesystem):
     env.update({key: os.environ[key] for key in PERSONAL + CREDENTIALS[agent] if key in os.environ})
     personal = Path(os.environ.get('USERPROFILE') or os.environ.get('HOME') or Path.home()).resolve()
     command = launcher(state)
-    extra = {Path(p).resolve().as_posix(): 'read' for p in command}
-    if state['client'].endswith('.js'):
-        extra[Path(state['client']).parent.as_posix()] = 'read'
-    extra[home.as_posix()] = 'write'
-    # El cliente guarda su login y su estado en el home real; el repo y la instalación de Unicorn siguen denegados.
-    extra[personal.as_posix()] = 'write'
+    extra = filesystem_permissions(state, workspace, home, personal, command)
     guide = home / 'unicorn-guide.md'
     if variant == 'unicorn':
         guide.write_text(state['skill'], encoding='utf-8')
@@ -106,8 +117,12 @@ def session(state, workspace, base, variant, profile, filesystem):
     else:
         config = {'instructions': [str(guide)] if variant == 'unicorn' else [], 'autoupdate': False}
         # La configuración global (plugins, instrucciones) vive en XDG_CONFIG_HOME; el login, en XDG_DATA_HOME.
+        # Sin esta variable el cliente busca opencode.json/.opencode subiendo hasta la raíz del disco y el
+        # sandbox corta el recorrido con EPERM: la sesión no abre. El bench tampoco quiere configuración
+        # de proyecto fuera del corpus.
         env.update(XDG_CONFIG_HOME=str(home / 'config'), OPENCODE_CONFIG_CONTENT=json.dumps(config), OPENCODE_DISABLE_AUTOUPDATE='1',
-                   OPENCODE_DISABLE_CLAUDE_CODE='1', OPENCODE_DISABLE_EXTERNAL_SKILLS='1')
+                   OPENCODE_DISABLE_CLAUDE_CODE='1', OPENCODE_DISABLE_EXTERNAL_SKILLS='1',
+                   OPENCODE_DISABLE_PROJECT_CONFIG='1')
         command += ['acp']
     sandbox = [state['sandbox_client'], 'sandbox', '-P', 'bench', '-C', str(workspace),
                '-c', filesystem(env, extra), '--', *command]
