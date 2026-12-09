@@ -10,7 +10,6 @@ use super::plan::plan;
 use super::ready::{Ready, pending_key, shape};
 use super::store::{self, SourceRow, Store};
 use super::topics::{self, Event as TopicEvent, NewNote};
-use super::trace::{self, Event};
 
 /// Bloques fallidos seguidos tras los que la tanda se corta (el servidor no responde y no hay
 /// escalón más bajo al que pasar).
@@ -83,7 +82,7 @@ pub(super) fn process(
 }
 
 /// Si la tanda puede empezar otro bloque (`pace::may_start`). Si para decidir leyó las señales,
-/// las deja en el registro de `dev-pace`.
+/// las deja en el registro de diagnóstico (`dev-log`).
 pub(super) fn may_start(model: &Model, round: Round) -> bool {
     let deps = model.deps;
     let mut read = None;
@@ -91,7 +90,7 @@ pub(super) fn may_start(model: &Model, round: Round) -> bool {
         *read.insert((deps.signals)())
     });
     if let Some(signals) = read {
-        trace::trace(model.dir, Event::Check { signals, start });
+        crate::dev_log!(sessions, check { signals, start });
     }
     start
 }
@@ -109,14 +108,14 @@ fn block(
     let origin = r.origin();
     let (extracted, busy) = timed(clock, || model.extract(&r.blocks[i].0, &origin, store));
     let extracted = extracted?;
-    trace::trace(
-        model.dir,
-        Event::Block {
+    crate::dev_log!(
+        sessions,
+        block {
             round,
             ms: busy.as_millis() as u64,
             ok: extracted.as_ref().is_some_and(|e| e.error.is_none()),
             notes: extracted.as_ref().map_or(0, |e| e.notes.len()),
-        },
+        }
     );
     let outcome = match extracted {
         None => Outcome::Down,

@@ -8,6 +8,7 @@ pub mod content;
 pub mod context;
 pub mod corpus;
 pub mod definition;
+pub mod devlog;
 pub mod distill;
 pub mod engine;
 pub mod eval;

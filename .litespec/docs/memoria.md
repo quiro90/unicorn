@@ -90,8 +90,9 @@ OpenCode es una base SQLite: cada sesión raíz es un historial con ruta virtual
 - `plan.rs`: el lote (paso 3);
 - `model.rs`: el modelo y la escalera;
 - `round.rs`: una tanda y el guardado (pasos 4 y 5);
-- `pace.rs`: si empieza otro bloque;
-- `trace.rs`: el registro de `dev-pace`.
+- `pace.rs`: si empieza otro bloque.
+
+Con `dev-log`, cada corrida deja sus pasos en `logs/dev.jsonl` (área `sessions`: `start`, `loaded`, `check`, `block`, `round`, `stop`; [benchmarks.md](benchmarks.md#features-de-compilación-para-medir)).
 
 Hay una corrida a la vez (`sessions.lock` con PID; el Manager lo lee de `sessions-status` para Cancelar y Desinstalar, y termina la corrida junto con su `llama-server`). Sale enseguida si está apagada, si faltan `server` o `model` (`disabled`), con batería < 30 % (`system::power`) o RAM libre < modelo + 1 GB (`skipped`), o si no hay nada listo (`idle`, < 1 s).
 
@@ -127,7 +128,7 @@ SQLite como la de archivos, con la misma apertura (`memory/db.rs`). Tablas `proj
 
 **Interés** por tema: trabajado 3, ampliado 2, usado 1,5, mostrado 0,3 (tope 1), uno por tipo y sesión, con vida media de 200 bloques del reloj del proyecto. Piso 1 si una línea vigente dice decidido o pendiente (`topics::mentions`: alguna palabra empieza con una marca como `decid`, `pendient` o `falt`; por palabra, no por subcadena, para que «búsqueda» no cuente como «queda»). **Tope** `[sessions] budget_mb` (500, entre 300 y 3072): al pasar el 90 % se borran primero las líneas reemplazadas y después los temas de menor interés (los sin piso primero) hasta el 75 %.
 
-**Correcciones** (`edit.rs`, `unicorn memory sessions-edit --topic ID --title T` o `--note ID --lines '[{"id","text"}]'`; como el borrado, no con una corrida en curso): el título de un tema y el texto de las líneas vigentes de una nota, con los topes de la corrida (`topics::cut`). Un texto vacío borra la línea; una nota no puede quedar sin líneas, y una línea reemplazada o de otra nota no se toca. Lo corregido vuelve a pasar por Blink (`pipeline::with_vectors`, vectores de las líneas y de la nota; `topics::refresh_vector`, el del tema), así `recall` lo busca por significado; sin Blink se guarda el texto sin vectores. No marca reemplazos ni cambia fechas. El título de un tema lo pone la corrida solo al crearlo, así que una corrida posterior no pisa uno corregido.
+**Correcciones** (`edit.rs`, `unicorn memory sessions-edit --topic ID --title T` o `--note ID --lines '[{"id","text"}]'`; como el borrado, no con una corrida en curso): el título de un tema y el texto de las líneas vigentes de una nota, con los topes de la corrida (`topics::cut`). Un texto vacío borra la línea; una nota no puede quedar sin líneas, y una línea reemplazada o de otra nota no se toca. Lo corregido vuelve a pasar por Blink (`pipeline::with_vectors`, vectores de las líneas y de la nota; `topics::refresh_vector`, el del tema), así `recall` lo busca por significado; sin Blink solo las líneas corregidas quedan sin vector y el resto de la nota y el tema conservan los suyos. Si el tema o la nota ya no existen, responde `{"edited": false}` y el Manager lo muestra como error. No marca reemplazos ni cambia fechas. El título de un tema lo pone la corrida solo al crearlo, así que una corrida posterior no pisa uno corregido.
 
 ## En caliente
 

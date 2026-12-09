@@ -4,7 +4,8 @@ Lo medido son pruebas de desarrollo, no resultados definitivos. La medición com
 
 ## Dónde está
 
-- **Suite:** [bench/general](../../bench/general/README.md). El mismo agente y modelo resuelven ocho casos, cada uno en dos perfiles aislados: sin Unicorn y con Unicorn. Siete son chicos y el octavo, G1, recorre Godot. [bench/MEDIR.md](../../bench/MEDIR.md) es el prompt que se le pasa al agente (Codex CLI, Claude Code, MiniMax Code u OpenCode) para que corra todo solo, sin desinstalar Unicorn. Los adaptadores de Claude Code, MiniMax y OpenCode todavía no se validaron con un modelo real.
+- **Suite:** [bench/general](../../bench/general/README.md). El mismo agente y modelo resuelven ocho casos, cada uno en dos perfiles aislados: sin Unicorn y con Unicorn. Siete son chicos y el octavo, G1, recorre Godot. [bench/MEDIR.md](../../bench/MEDIR.md) es el prompt que se le pasa al agente (Codex CLI, Claude Code, MiniMax Code u OpenCode) para que corra todo solo, sin desinstalar Unicorn. El adaptador de OpenCode ya se validó con un modelo real (el control de cada variante cierra); Claude Code y MiniMax siguen sin validarse.
+- **Medición parcial con OpenCode:** la corrida `2026-12-09_13-54-53Z_opencode_nvidia-mistralai-mistral-large-4-1t-a52b_cy25axz4` dejó 15 de 16 intentos: 3 comparables válidos (F1, F2 y W2 con Unicorn) y el resto inválidos por timeout o límite de llamadas con `--timeout 900`. El análisis, con las propuestas y las conclusiones, está en [analisis observaciones minimax code minimax M3.1 flash.md](../../analisis%20observaciones%20minimax%20code%20minimax%20M3.1%20flash.md). La medición completa de los 8 queda pendiente de repetir con un límite por sesión mayor.
 - **Corridas:** fuera del checkout, en `unicorn-bench/runs/<fecha UTC>_<agente>_<modelo>_<id>/`, con el corpus y los perfiles en `unicorn-bench/corpus/<corrida>/` y `unicorn-bench/profiles/<corrida>/`, que `clean.py` borra. La carpeta de la corrida queda denegada dentro del sandbox. Claude Code, MiniMax y OpenCode usan el login de siempre, con su configuración personal apagada por flags. Codex usa un login aislado, que se hace una vez por equipo en `unicorn-bench/codex-auth/`.
 - **Legitimidad:** un control por variante al inicio de la corrida.
   - Lee un testigo dentro del corpus (con `unicorn cat` en el perfil con Unicorn) y debe fallar al leer uno de afuera.
@@ -19,14 +20,15 @@ Lo medido son pruebas de desarrollo, no resultados definitivos. La medición com
 
 ## Features de compilación para medir
 
-Código que solo existe en compilaciones de desarrollo. Nunca se activa en `unicorn_build` ni en una release:
+Código que solo existe en compilaciones de desarrollo. Nunca va en una release: `unicorn_build --package` las rechaza y `release.yml` no las pasa.
 
-- **`test-loopback`** (`unicorn-core`): el cliente web deja pasar 127.0.0.1. Lo activan las pruebas de `unicorn-cli` (`[dev-dependencies]`).
-- **`dev-pace`** (`unicorn-core` y `unicorn-cli`): ritmo de la memoria de sesiones. La ausencia cuenta desde **1 min** sin entrada, no 10 (`sessions/pace.rs` `AWAY_AFTER`). Cada corrida agrega a `~/.unicorn/memory/sessions-pace.jsonl` una línea por evento (`start`, `loaded`, `check`, `block`, `round`, `stop`, con `at_ms`; `sessions/trace.rs`). Sin el feature, `trace::trace` es un cuerpo vacío y el registro no está en el binario.
+- **`test-loopback`** (`unicorn-core`): el cliente web deja pasar 127.0.0.1. Lo activan las pruebas de `unicorn-cli` (`[dev-dependencies]`); los scripts de build no la ofrecen.
+- **`dev-log`** (`unicorn-core` y `unicorn-cli`; `unicorn_build --dev-log` o `--debug`): registro de diagnóstico (`devlog/`) en `~/.unicorn/logs/dev.jsonl`, una línea JSON por evento con `at_ms`, `pid`, `ms` (desde el arranque del proceso), `proc`, `area` y `event`. Áreas: `process` (`start`, `end`, `error`, `panic`), `run`, `hook` ([hook.md](hook.md#diagnóstico-con-dev-log)), `engine`, `neural`, `net`, `config` y `sessions` (`start`, `loaded`, `check`, `block`, `round`, `stop`). Guarda comandos, entradas y rutas completas: es solo para probar. A los 5 MB rota al primer `dev.old<N>.jsonl` libre y nunca borra ([estado.md](estado.md)). Sin la feature, `dev_log!` no deja código ni textos en el binario, y `--version` no lleva `+dev-log`.
+- **`dev-pace`** (`unicorn-core` y `unicorn-cli`; `unicorn_build --dev-pace`): solo el ritmo de la memoria de sesiones: la ausencia cuenta desde **1 min** sin entrada, no 10 (`sessions/pace.rs` `AWAY_AFTER`). Para ver la corrida paso a paso, junto con `dev-log`:
 
   ```
-  cargo build --release -p unicorn-cli --features dev-pace
-  target/release/unicorn memory sessions
+  ./unicorn_build.ps1 --core --dev-pace --dev-log
+  out/unicorn memory sessions
   ```
 
   **Prueba corta (10–15 min).** Hay que pausar la tarea programada y usar una carpeta de prueba (`UNICORN_HOME`, con `unicorn.toml` copiado y `max_minutes = 5`):

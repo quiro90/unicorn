@@ -84,9 +84,9 @@ enum MemoryCommand {
     /// Corrige el título de un tema o las líneas vigentes de una nota (`--lines`: JSON
     /// `[{"id": …, "text": …}]`; un texto vacío borra la línea).
     SessionsEdit {
-        #[arg(long, conflicts_with = "note", requires = "title")]
+        #[arg(long, conflicts_with_all = ["note", "lines"], requires = "title")]
         topic: Option<i64>,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["note", "lines"])]
         title: Option<String>,
         #[arg(long, requires = "lines")]
         note: Option<i64>,

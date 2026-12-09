@@ -57,6 +57,7 @@ impl Stats {
 
 /// Lo que se mide de una consulta.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "dev-log", derive(Serialize))]
 pub struct Sample {
     pub root: PathBuf,
     pub ms: u64,

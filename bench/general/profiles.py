@@ -16,6 +16,15 @@ INHERITED = ('AGENTS.md', 'AGENTS.override.md', '.agents/skills', '.codex/config
              'CLAUDE.md', 'CLAUDE.local.md', '.claude', 'opencode.json', 'opencode.jsonc', '.opencode')
 
 
+def sandbox_path(path):
+    """La ruta como la resuelve el sandbox: absoluta y con el separador del sistema.
+
+    En formato POSIX el sandbox de Windows no la resuelve y deja el subtree sin permisos de
+    directorio; una misma carpeta escrita de dos formas daría dos claves distintas.
+    """
+    return str(Path(path).resolve())
+
+
 def quoted(value):
     return json.dumps(str(value), ensure_ascii=False)
 
@@ -158,43 +167,41 @@ def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=
     if variant == 'unicorn':
         config.insert(0, 'developer_instructions = ' + quoted(skill.decode('utf-8')))
     # La tabla de permisos se arma en un solo diccionario: una ruta repetida rompe el TOML.
-    # Las rutas van con el separador del sistema; en formato POSIX el sandbox no las resuelve.
     table = {':root': 'deny', ':minimal': 'read', ':tmpdir': 'deny', ':slash_tmp': 'deny'}
     # Las herramientas necesitan sus bibliotecas, pero no el checkout ni otros casos.
-    roots = {str(Path(sys.executable).parent.resolve())}
+    roots = {sandbox_path(Path(sys.executable).parent)}
     for tool in ('python', 'python3', 'node', 'pwsh', 'powershell', 'bash'):
         executable = shutil.which(tool)
         if executable:
             folder = Path(executable).resolve().parent
             if folder not in (Path.home(), REPO) and folder.parent != folder:
-                roots.add(str(folder))
+                roots.add(sandbox_path(folder))
     if Path(unicorn).is_file():
-        roots.add(str(Path(unicorn).resolve().parent))
+        roots.add(sandbox_path(Path(unicorn).parent))
     for root in sorted(roots):
         table[root] = 'read'
     # El checkout y lo que el runner marca como cerrado quedan denegados; el corpus se vuelve a abrir abajo.
     for item in [REPO, *denied]:
-        table[str(Path(item).resolve())] = 'deny'
+        table[sandbox_path(item)] = 'deny'
     # Las credenciales se reutilizan por perfil; la memoria se abre solo por sesión.
-    table[str((auth_base or base).parent.resolve())] = 'deny'
+    table[sandbox_path((auth_base or base).parent)] = 'deny'
     if variant == 'native':
-        table[str(Path(unicorn).resolve())] = 'deny'
-        for name in ('unicorn', 'unicorn.exe', 'unicorn.cmd', 'unicorn.bat'):
-            candidate = Path(unicorn).parent / name
-            if candidate.resolve() != Path(unicorn).resolve():
-                table[str(candidate.resolve())] = 'deny'
-        # El almacén del perfil nativo tiene la memoria sembrada: sin Unicorn no hay de dónde sacarla.
-        table[str(unicorn_home.resolve())] = 'deny'
+        for name in (Path(unicorn).name, 'unicorn', 'unicorn.exe', 'unicorn.cmd', 'unicorn.bat'):
+            table[sandbox_path(Path(unicorn).parent / name)] = 'deny'
+        # El almacén del perfil nativo tiene la memoria sembrada: sin Unicorn no hay de dónde
+        # sacarla. La sesión no lo reabre (`run.filesystem_override` respeta esta negación).
+        table[sandbox_path(unicorn_home)] = 'deny'
     if work_root:
         # La raíz de trabajo se concede en lectura: el sandbox de Windows solo resuelve el
         # directorio de trabajo si toda la cadena de ancestros está concedida. Lo que esté
         # denegado por debajo (la corrida, la caché, los logins) sigue cerrado.
-        table[str(Path(work_root).resolve())] = 'read'
-    # El directorio del caso se abre en escritura: el runtime del cliente entra a él al arrancar.
-    table[str(Path(workspace).resolve())] = 'write'
+        table[sandbox_path(work_root)] = 'read'
+    # El directorio del caso se abre en escritura para todos los agentes: el runtime de un
+    # cliente entra a él al arrancar y el sandbox de Windows lo rechaza (EPERM) en solo lectura.
+    table[sandbox_path(workspace)] = 'write'
     # El material de los otros casos y de la otra variante no se puede leer desde el perfil.
     for other in case_siblings(workspace):
-        table[str(other.resolve())] = 'deny'
+        table[sandbox_path(other)] = 'deny'
     config += [quoted(key) + ' = ' + quoted(value) for key, value in table.items()]
     config += ['[permissions.bench.filesystem.":workspace_roots"]', '"." = "read"',
                '[permissions.bench.network]', 'enabled = true',
@@ -233,7 +240,7 @@ def audit(base, workspace, variant, env):
                 problems.append('instrucción de un padre: ' + str(parent / name))
     if variant == 'native' and shutil.which('unicorn', path=env['PATH']):
         problems.append('Unicorn visible en PATH nativo')
-    # base = raíz/runs/<corrida>-profiles/<caso>/<variante>: el home de Codex debe colgar de la raíz de trabajo.
+    # base = raíz/profiles/<corrida>/<caso>/<variante>: el home de Codex debe colgar de la raíz de trabajo.
     if not Path(env['CODEX_HOME']).is_relative_to(base.parents[3]):
         problems.append('CODEX_HOME heredado')
     return problems

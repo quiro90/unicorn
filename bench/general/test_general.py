@@ -188,7 +188,7 @@ class GeneralTests(unittest.TestCase):
     def test_godot_reference_resolves_driver_constants(self):
         def workspace(main_cpp):
             root = Path(self.work.name) / 'godot' / str(len(main_cpp))
-            (root / 'main').mkdir(parents=True)
+            (root / 'main').mkdir(parents=True, exist_ok=True)
             (root / 'main' / 'main.cpp').write_text(main_cpp, encoding='utf-8')
             return root
 
@@ -206,10 +206,15 @@ class GeneralTests(unittest.TestCase):
                  '\t\tdisplay_driver = "x11";\n\t\taudio_driver = "Dummy";\n\t}\n}\n')
         with self.assertRaisesRegex(ValueError, 'rúbrica de --headless'):
             godot.reference(workspace(wrong))
+        # Cada literal tiene que ir a su variable: cruzados no vinculan el bloque con la rúbrica.
+        crossed = ('int main() {\n\tif (arg == "--headless") {\n'
+                   '\t\taudio_driver = "headless";\n\t\tdisplay_driver = "Dummy";\n\t}\n}\n')
+        with self.assertRaisesRegex(ValueError, 'rúbrica de --headless'):
+            godot.reference(workspace(crossed))
 
-    def test_client_may_write_the_case_directory_to_enter_it(self):
-        # El runtime del cliente entra al directorio del caso al arrancar: con solo lectura, el
-        # sandbox de Windows lo rechaza con EPERM y el intento queda inválido.
+    def test_client_permissions_add_only_its_own_state(self):
+        # El directorio del caso ya viene en escritura desde el perfil: el cliente suma su
+        # ejecutable en lectura y su estado en escritura, sin repetir el caso.
         workspace = Path(self.work.name) / 'case'
         workspace.mkdir()
         home = Path(self.work.name) / 'session'
@@ -217,10 +222,24 @@ class GeneralTests(unittest.TestCase):
         personal = Path(self.work.name) / 'personal'
         personal.mkdir()
         state = {'client': str(Path(self.work.name) / 'client.exe')}
-        extra = clients.filesystem_permissions(state, workspace, home, personal, [state['client']])
-        self.assertEqual(extra[str(workspace.resolve())], 'write')
+        extra = clients.filesystem_permissions(state, home, personal, [state['client']])
+        self.assertNotIn(str(workspace.resolve()), extra)
         self.assertEqual(extra[str(home.resolve())], 'write')
         self.assertEqual(extra[str(Path(state['client']).resolve())], 'read')
+
+    def test_native_session_keeps_the_unicorn_store_closed(self):
+        # El perfil nativo niega el almacén con la memoria sembrada; la sesión no lo reabre.
+        workspace = Path(self.work.name) / 'corpus' / 'run' / 'F1'
+        fake = Path(self.work.name) / 'unicorn.exe'
+        fake.write_text('fixture')
+        for variant, permission in (('native', 'deny'), ('unicorn', 'write')):
+            (workspace / variant).mkdir(parents=True)
+            base = Path(self.work.name) / 'profiles' / 'run' / 'F1' / variant
+            env = prepare(base, workspace / variant, variant, fake, 'guía'.encode('utf-8'), [], 'medium',
+                          real=False, work_root=Path(self.work.name))
+            override = run.filesystem_override(env)
+            home = str(Path(env['UNICORN_HOME']).resolve())
+            self.assertIn(json.dumps(home) + '=' + json.dumps(permission), override, variant)
 
     def test_sandbox_paths_use_the_system_separator(self):
         # El sandbox de Windows no resuelve las rutas en formato POSIX: el subtree se queda
@@ -256,6 +275,7 @@ class GeneralTests(unittest.TestCase):
         self.assertIn(json.dumps(str(root / 'F1' / 'unicorn')) + ' = "deny"', config)
         self.assertIn(json.dumps(str(workspace)) + ' = "write"', config)
 
+    @unittest.skipUnless(os.name == 'nt', 'el intérprete se fija solo en Windows')
     def test_client_shell_avoids_the_store_powershell(self):
         # El PowerShell de la Store no se puede lanzar dentro del sandbox (EPERM por ruta MSIX).
         chosen = clients.shell()
@@ -283,7 +303,7 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(env['OPENCODE_DISABLE_PROJECT_CONFIG'], '1')
         self.assertIn('acp', command)
         # El intérprete se fija a mano: el del Store no se puede lanzar dentro del sandbox.
-        self.assertEqual(json.loads(env['OPENCODE_CONFIG_CONTENT'])['shell'], clients.shell())
+        self.assertEqual(json.loads(env['OPENCODE_CONFIG_CONTENT']).get('shell'), clients.shell())
 
     def test_acp_effort_follows_the_chosen_model(self):
         def options(effort_values, model='nvidia/modelo'):
@@ -336,6 +356,11 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(settings['effort'], 'default')
         self.assertIn('no ofrece', settings['effort_reason'])
         self.assertEqual(values, ['nvidia/modelo'])
+        # Ni el pedido ni 'default': queda el nivel que el cliente ya tenía, y el aviso lo nombra.
+        settings, values = session(['low', 'high'])
+        self.assertEqual(settings['effort'], 'default')
+        self.assertIn('se aplica default', settings['effort_reason'])
+        self.assertEqual(values, ['nvidia/modelo'])
 
     def test_acp_reads_the_exit_code_where_the_client_puts_it(self):
         # El comando denegado por el sandbox vuelve con salida distinta de cero: es lo que
@@ -355,6 +380,8 @@ class GeneralTests(unittest.TestCase):
                 'aggregated_output': 'OUTSIDE_MUST_NOT_READ', 'exit_code': 0}
         self.assertFalse(run.refused(read))
         self.assertFalse(run.refused({'exit_code': 0, 'aggregated_output': 'sin error'}))
+        # En Linux y macOS el error de acceso es otro.
+        self.assertTrue(run.refused({'exit_code': 0, 'aggregated_output': 'cat: x: Permission denied (os error 13)'}))
 
     def test_native_control_does_not_treat_inspection_as_unicorn_use(self):
         # El control pide informar las skills y los hooks: un comando que busca esas palabras
@@ -364,6 +391,12 @@ class GeneralTests(unittest.TestCase):
                        'command': command, 'arguments': {'command': command},
                        'aggregated_output': 'UNICORN_HOME=C:\\x\\unicorn'}}]
         self.assertFalse(run.contaminated(inspection))
+        quoted = "Get-ChildItem env: | Where-Object Name -match 'unicorn'"
+        listed = [{'type': 'item.completed', 'item': {'type': 'command_execution', 'command': quoted,
+                   'aggregated_output': 'C:\\x\\skills\\SKILL.md'}}]
+        self.assertFalse(run.contaminated(listed))
+        for command in ('unicorn cat control.txt', 'cd x; unicorn rg a', '& "C:\\x\\unicorn.exe" cat a'):
+            self.assertTrue(run.runs_unicorn(command), command)
         used = [{'type': 'item.completed', 'item': {'type': 'command_execution', 'name': 'unicorn cat control.txt',
                  'command': 'unicorn cat control.txt', 'arguments': {'command': 'unicorn cat control.txt'}}}]
         self.assertTrue(run.contaminated(used))
@@ -377,6 +410,11 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(changed_files(workspace, expected), ['config/production.toml'])
         (workspace / 'config/production.toml').unlink()
         self.assertEqual(changed_files(workspace, expected), ['config/production.toml'])
+        # El runner usa el mismo chequeo antes del control y después de la tarea.
+        self.assertEqual(run.corpus_problem(workspace, expected), 'El corpus fue modificado: config/production.toml')
+        intact = Path(self.work.name) / 'intact'
+        intact.mkdir()
+        self.assertIsNone(run.corpus_problem(intact, materialize(intact, 'F1', 1)))
 
     def test_manual_import_uses_same_grader_and_checks_metadata(self):
         simulated = self.execute('--case', 'F1')

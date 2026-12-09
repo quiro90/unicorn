@@ -11,6 +11,8 @@
 5. `run/page.rs` arma la salida por etapas.
 6. El CLI imprime, vacía stdout y después llama a `stats::record` y `memory::record` (eventos de la [memoria de archivos](memoria.md)).
 
+Con `dev-log` ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir)), `main` empieza el registro (`devlog::init`) y deja `process start` (argv, cwd, exe, versión), `run done` (el `stats::Sample`), `run recorded` (ms de las estadísticas y la memoria), `process error` y `process end` (código). `--version` lleva `+dev-log`/`+dev-pace` si el binario las tiene. Un `unicorn.toml` que no se pudo leer o parsear queda en `config invalid` (`Config::load_files`, el único lector de las capas).
+
 ## Superficie
 
 - **Búsqueda:** `rg`, `grep` (y `egrep`), `Select-String` (`sls`), `git grep` (`-n -z --no-color`; `tool::join_subcommand` une `git grep` en un solo comando y ningún otro subcomando de git se reconoce) y `findstr` (flags `/X` y `/X:valor`, `args::Style::Slash`; se le suma `/N` y `real::parse_findstr` lee `archivo:línea:texto` o `línea:texto` con un solo archivo).

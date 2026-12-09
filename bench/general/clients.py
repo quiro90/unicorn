@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from profiles import sandbox_path
+
 
 EXTERNAL = {'claude-code': 'claude', 'minimax-code': 'mcode', 'opencode': 'opencode'}
 # El login guardado alcanza; si además hay una clave en el entorno, también llega al proceso.
@@ -45,31 +47,30 @@ def launcher(state):
     return [path]
 
 
-def filesystem_permissions(state, workspace, home, personal, command):
-    """Permisos del sandbox para el cliente: lee el caso y escribe donde necesita estado.
+def filesystem_permissions(state, home, personal, command):
+    """Permisos del sandbox que suma el cliente: lee su ejecutable y escribe donde guarda estado.
 
-    El directorio del caso se abre en escritura: el runtime del cliente entra a él al arrancar
-    y el sandbox de Windows lo rechaza con EPERM si el permiso es de solo lectura.
     El home real guarda el login y el estado del cliente; el repo y Unicorn siguen denegados.
-    Las rutas van con el separador del sistema: en formato POSIX el sandbox no las resuelve
-    y deja el subtree sin permisos de directorio.
+    El directorio del caso ya viene en escritura desde el perfil (`profiles.prepare`).
     """
-    extra = {str(Path(p).resolve()): 'read' for p in command}
+    extra = {sandbox_path(p): 'read' for p in command}
     if state['client'].endswith('.js'):
-        extra[str(Path(state['client']).parent.resolve())] = 'read'
-    extra[str(home.resolve())] = 'write'
-    extra[str(personal.resolve())] = 'write'
-    extra[str(workspace.resolve())] = 'write'
+        extra[sandbox_path(Path(state['client']).parent)] = 'read'
+    extra[sandbox_path(home)] = 'write'
+    extra[sandbox_path(personal)] = 'write'
     return extra
 
 
 def shell():
-    """El intérprete que el cliente usa para la terminal.
+    """El intérprete que el cliente usa para la terminal, o None para dejar el suyo.
 
-    El PowerShell de la Store no se puede lanzar dentro del sandbox (EPERM por ruta MSIX);
-    el de Windows sí, y conserva el directorio de trabajo del corpus.
+    En Windows se fija el PowerShell del sistema: el de la Store no se puede lanzar dentro del
+    sandbox (EPERM por ruta MSIX) y el del sistema conserva el directorio de trabajo del caso.
+    En Linux y macOS el cliente usa su intérprete de siempre.
     """
-    return shutil.which('powershell') or os.environ.get('COMSPEC') or 'cmd.exe'
+    if os.name != 'nt':
+        return None
+    return str(Path(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'))
 
 
 def check(state):
@@ -105,7 +106,7 @@ def session(state, workspace, base, variant, profile, filesystem):
     env.update({key: os.environ[key] for key in PERSONAL + CREDENTIALS[agent] if key in os.environ})
     personal = Path(os.environ.get('USERPROFILE') or os.environ.get('HOME') or Path.home()).resolve()
     command = launcher(state)
-    extra = filesystem_permissions(state, workspace, home, personal, command)
+    extra = filesystem_permissions(state, home, personal, command)
     guide = home / 'unicorn-guide.md'
     if variant == 'unicorn':
         guide.write_text(state['skill'], encoding='utf-8')
@@ -113,7 +114,7 @@ def session(state, workspace, base, variant, profile, filesystem):
         bash = git_bash()
         if bash:
             env['CLAUDE_CODE_GIT_BASH_PATH'] = str(bash)
-            extra[str(bash.parent.parent.resolve())] = 'read'
+            extra[sandbox_path(bash.parent.parent)] = 'read'
         command += ['-p', '--model', state['model'], '--effort', state['effort'], '--verbose',
                     '--output-format', 'stream-json', '--no-session-persistence',
                     '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands',
@@ -126,8 +127,9 @@ def session(state, workspace, base, variant, profile, filesystem):
             command += ['--append-system-prompt-file', str(guide)]
         command += ['acp']
     else:
-        config = {'instructions': [str(guide)] if variant == 'unicorn' else [], 'autoupdate': False,
-                  'shell': shell()}
+        config = {'instructions': [str(guide)] if variant == 'unicorn' else [], 'autoupdate': False}
+        if shell():
+            config['shell'] = shell()
         # La configuración global (plugins, instrucciones) vive en XDG_CONFIG_HOME; el login, en XDG_DATA_HOME.
         # Sin esta variable el cliente busca opencode.json/.opencode subiendo hasta la raíz del disco y el
         # sandbox corta el recorrido con EPERM: la sesión no abre. El bench tampoco quiere configuración

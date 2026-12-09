@@ -25,7 +25,6 @@ pub mod run;
 pub mod server;
 pub mod store;
 pub mod topics;
-mod trace;
 mod transcript;
 
 pub(crate) use transcript::last_user_text;

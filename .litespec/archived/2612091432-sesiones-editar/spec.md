@@ -1,6 +1,6 @@
 # Memoria de sesiones: editar el título del tema y las líneas de una nota desde el Manager
 
-Estado del cambio: **implementing** (2026-12-09): los tres pasos están hechos y verificados; falta la prueba en la app, que hace el usuario.
+Estado del cambio: **done** (2026-12-09).
 
 ## Pedido y acuerdo (Explore confirmado, 2026-12-09)
 
@@ -46,7 +46,7 @@ Autorizaciones: implementación autorizada el 2026-12-09 («si implementemos»),
 - Con un cambio pendiente o en edición no se puede abrir otra edición ni borrar.
 - Cerrar la app durante los 5 s guarda el cambio.
 - Verificación global: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `npm run check && npm run build`, `gofmt -l .`, `go vet ./...`, `go test ./...`. **Verificado** (2026-12-09): todo sin errores ni avisos (núcleo 566 tests).
-- Prueba en la app (editar, Deshacer, bloqueo, cerrar durante los 5 s, tema claro y oscuro): **pendiente, la hace el usuario**. Lo que cubren los tests es la lógica del núcleo y los argumentos de Go; el flujo de la vista no tiene test automático.
+- Prueba en la app (editar, Deshacer, bloqueo, cerrar durante los 5 s, tema claro y oscuro): **hecha por el usuario** (2026-12-09), sin fallas; no fue exhaustiva. Lo que cubren los tests es la lógica del núcleo y los argumentos de Go; el flujo de la vista no tiene test automático.
 
 ## Pasos
 
@@ -55,3 +55,11 @@ Autorizaciones: implementación autorizada el 2026-12-09 («si implementemos»),
 | [01 Núcleo y CLI: `sessions-edit`](01-nucleo-cli.md) | — | done |
 | [02 Manager Go: métodos y bindings](02-manager-go.md) | 01 | done |
 | [03 Frontend: edición, guardado diferido y Deshacer](03-frontend.md) | 02 | done |
+
+## Cierre (2026-12-09)
+
+- Los tres pasos hechos; verificación global sin errores ni avisos; prueba en la app del usuario sin fallas.
+- Desvío de diseño respecto de `03-frontend.md` › Piezas: quien agenda el guardado es `Sessions.correct` (`onsave(next, commit)`); `SessionsTopic` recibe `busy` y no llama a `pending`.
+- Docs: `memoria.md` (Base, `sessions-edit`) e `instalador.md` (Memoria de sesiones).
+- Lo que la revisión de calidad encontró (cierre con guardado fallido o en curso, título con `-`, `edited: false` ignorado, vectores sin Blink) pasa a un spec nuevo.
+- Archivo autorizado por el usuario el 2026-12-09 («archivemos esos 4, estuve probando esta todo OK (puedes marcar y archivar)»).

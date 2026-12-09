@@ -12,7 +12,6 @@ use super::pipeline::{self, Extracted, Origin};
 use super::run::Deps;
 use super::server::{Launch, Server};
 use super::store::{self, Store};
-use super::trace::{self, Event};
 use crate::config::Sessions;
 
 /// Contexto de `llama-server`: un bloque acortado y la respuesta entran con holgura.
@@ -134,12 +133,12 @@ pub(super) fn timed<T>(clock: &dyn Fn() -> Duration, f: impl FnOnce() -> T) -> (
 fn launch(dir: &Path, cfg: &Sessions, deps: &Deps) -> Result<(Backend, Duration)> {
     let (backend, load) = timed(deps.clock, || (deps.start)(cfg, dir));
     let backend = backend?;
-    trace::trace(
-        dir,
-        Event::Loaded {
+    crate::dev_log!(
+        sessions,
+        loaded {
             ms: load.as_millis() as u64,
-            args: &cfg.args,
-        },
+            args: cfg.args,
+        }
     );
     Ok((backend, load))
 }

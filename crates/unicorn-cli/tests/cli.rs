@@ -204,28 +204,33 @@ fn stats_is_the_read_only_shortcut() {
     assert!(home.run(&["stats"]).contains("todos los proyectos (1)"));
 }
 
-/// `unicorn hook` por stdin, como lo llama el agente: siempre sale con 0.
-fn hook(args: &[&str], input: &str) -> String {
-    let mut child = Command::new(cargo_bin("unicorn"))
-        .arg("hook")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(0));
-    String::from_utf8(out.stdout).unwrap()
+impl Home {
+    /// `unicorn hook` por stdin, como lo llama el agente: siempre sale con 0.
+    fn hook(&self, args: &[&str], input: &str) -> String {
+        let mut child = Command::new(cargo_bin("unicorn"))
+            .arg("hook")
+            .args(args)
+            .env("UNICORN_HOME", &self.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout).unwrap()
+    }
 }
 
 #[test]
 fn the_hook_rewrites_reads_and_never_fails() {
+    let home = Home::new("hook");
+    let hook = |args: &[&str], input: &str| home.hook(args, input);
     let input = json!({"tool_name": "Bash", "tool_input": {"command": "rg -n opacity src"}});
     let out: Value = serde_json::from_str(&hook(
         &["pre-tool", "--agent", "claude"],
@@ -248,22 +253,7 @@ fn the_hook_rewrites_reads_and_never_fails() {
 
 /// `unicorn hook post-tool` con su carpeta de usuario, como lo llama el agente.
 fn post_tool(home: &Home, agent: &str, input: &Value) -> String {
-    let mut child = Command::new(cargo_bin("unicorn"))
-        .args(["hook", "post-tool", "--agent", agent])
-        .env("UNICORN_HOME", &home.0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.to_string().as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(0));
-    String::from_utf8(out.stdout).unwrap()
+    home.hook(&["post-tool", "--agent", agent], &input.to_string())
 }
 
 #[test]
@@ -416,4 +406,63 @@ fn the_window_comes_from_unicorn_toml() {
         !recent.contains("proj/src"),
         "rutas relativas a la raíz: {recent}"
     );
+}
+
+/// Las líneas de `logs/dev.jsonl` de la carpeta de usuario.
+#[cfg(feature = "dev-log")]
+fn dev_log(home: &Home) -> Vec<Value> {
+    std::fs::read_to_string(home.0.join("logs/dev.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[cfg(feature = "dev-log")]
+#[test]
+fn with_dev_log_the_hook_leaves_its_whole_path() {
+    let home = Home::new("dev-log-hook");
+    let edit = json!({"tool_name": "Edit", "cwd": fixture(),
+                      "tool_input": {"file_path": "src/layer.rs"}});
+    assert_eq!(
+        home.hook(&["pre-tool", "--agent", "claude"], &edit.to_string()),
+        ""
+    );
+    let lines = dev_log(&home);
+    let events: Vec<&str> = lines.iter().map(|l| l["event"].as_str().unwrap()).collect();
+    assert_eq!(events, ["start", "input", "decision", "after", "end"]);
+    assert!(
+        lines
+            .iter()
+            .all(|l| l["proc"] == "hook pre-tool" && l["pid"].is_u64())
+    );
+    assert_eq!(lines[1]["payload"]["tool_name"], "Edit");
+    assert_eq!(lines[2]["kind"], "pass");
+    assert_eq!(lines[2]["reason"], "NotShell");
+    assert_eq!(lines[4]["code"], 0);
+
+    let read = json!({"tool_name": "Bash", "tool_input": {"command": "rg -n opacity src"}});
+    home.hook(&["pre-tool", "--agent", "claude"], &read.to_string());
+    let lines = dev_log(&home);
+    let decision = lines.iter().rfind(|l| l["event"] == "decision").unwrap();
+    assert_eq!(decision["kind"], "rewrite");
+    let output = lines.iter().rfind(|l| l["event"] == "output").unwrap();
+    assert!(output["bytes"].as_u64().unwrap() > 0 && output["error"].is_null());
+}
+
+#[cfg(feature = "dev-log")]
+#[test]
+fn with_dev_log_the_version_says_so() {
+    assert!(unicorn(&["--version"]).contains("+dev-log"));
+}
+
+#[cfg(not(feature = "dev-log"))]
+#[test]
+fn without_dev_log_nothing_is_logged() {
+    let home = Home::new("no-dev-log");
+    let read = json!({"tool_name": "Bash", "tool_input": {"command": "rg -n opacity src"}});
+    home.hook(&["pre-tool", "--agent", "claude"], &read.to_string());
+    home.run(&["rg", "-n", "opacity"]);
+    assert!(!home.0.join("logs").exists());
+    assert!(!unicorn(&["--version"]).contains('+'));
 }

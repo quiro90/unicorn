@@ -336,15 +336,9 @@ impl Config {
     /// Carga la config de usuario (`user_dir/unicorn.toml`) y la del proyecto más cercana a
     /// `start` (`.unicorn/unicorn.toml` hacia arriba, sin contar la carpeta de usuario).
     pub fn load_from(user_dir: Option<&Path>, start: &Path) -> Result<Self> {
-        let read = |path: Option<PathBuf>| -> Result<Option<String>> {
-            path.filter(|p| p.is_file())
-                .map(|p| std::fs::read_to_string(&p).with_context(|| p.display().to_string()))
-                .transpose()
-        };
-        Self::parse(
-            read(user_dir.map(|d| d.join(FILE)))?.as_deref(),
-            read(project_file(start, user_dir))?.as_deref(),
-            system_language(),
+        Self::load_files(
+            user_dir.map(|d| d.join(FILE)),
+            project_file(start, user_dir),
         )
     }
 
@@ -356,12 +350,38 @@ impl Config {
     /// Solo el `unicorn.toml` del usuario, sin proyecto: lo que es de toda la instalación
     /// (`[semantic]`) y lo que lee el Manager.
     pub fn load_user() -> Result<Self> {
-        let path = user_dir().map(|d| d.join(FILE)).filter(|p| p.is_file());
-        let text = path
-            .map(|p| std::fs::read_to_string(&p).with_context(|| p.display().to_string()))
-            .transpose()?;
-        Self::parse(text.as_deref(), None, system_language())
+        Self::load_files(user_dir().map(|d| d.join(FILE)), None)
     }
+
+    /// Lee y combina las capas que existen. Un error queda en el registro de diagnóstico: hay
+    /// quien llama y sigue sin config (`.ok()`), y el motivo se perdería.
+    fn load_files(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Self> {
+        let loaded = Self::parse_files(user.as_deref(), project.as_deref());
+        if loaded.is_err() {
+            crate::dev_log!(
+                config,
+                invalid {
+                    user,
+                    project,
+                    error: crate::devlog::error(&loaded),
+                }
+            );
+        }
+        loaded
+    }
+
+    fn parse_files(user: Option<&Path>, project: Option<&Path>) -> Result<Self> {
+        let user = read_file(user)?;
+        let project = read_file(project)?;
+        Self::parse(user.as_deref(), project.as_deref(), system_language())
+    }
+}
+
+/// El texto de un `unicorn.toml`, si existe.
+fn read_file(path: Option<&Path>) -> Result<Option<String>> {
+    path.filter(|p| p.is_file())
+        .map(|p| std::fs::read_to_string(p).with_context(|| p.display().to_string()))
+        .transpose()
 }
 
 /// Cambia `[sessions] args` en el `unicorn.toml` del usuario (lo usa la corrida al bajar un

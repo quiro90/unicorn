@@ -339,7 +339,29 @@ impl SourceClient {
         self.fetch(url, Some(body))
     }
 
+    /// Una página de esta fuente; el único punto que registra los pedidos (`dev-log`). Los
+    /// encabezados no se registran: llevan la clave.
     fn fetch(&self, url: &str, body: Option<&str>) -> Result<Page> {
+        let watch = crate::devlog::Stopwatch::start();
+        let fetched = self.fetch_page(url, body);
+        let page = fetched.as_ref().ok();
+        crate::dev_log!(
+            net,
+            fetch {
+                source: self.name,
+                method: if body.is_some() { "POST" } else { "GET" },
+                url,
+                ms: watch.ms(),
+                cached: page.map(|p| p.cached),
+                bytes: page.map(|p| p.body.len()),
+                truncated: page.map(|p| p.truncated),
+                error: crate::devlog::error(&fetched),
+            }
+        );
+        fetched
+    }
+
+    fn fetch_page(&self, url: &str, body: Option<&str>) -> Result<Page> {
         let shared = &self.client.0;
         let caching = !self.policy.cache_ttl.is_zero();
         let key = match body {
@@ -444,6 +466,16 @@ impl SourceClient {
                     if attempt == self.policy.retries || wait > self.policy.max_wait {
                         return Err(NetError::RateLimited { wait }.into());
                     }
+                    crate::dev_log!(
+                        net,
+                        retry {
+                            source: self.name,
+                            url,
+                            status: code,
+                            attempt,
+                            wait_ms: wait.as_millis() as u64,
+                        }
+                    );
                     self.limiter.defer(wait);
                     backoff *= 2;
                 }

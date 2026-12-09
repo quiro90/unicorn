@@ -9,9 +9,10 @@ name = "unicorn"
 path = "src/main.rs"
 
 [features]
-# Solo para medir en desarrollo (ver `unicorn-core`): `cargo build --release -p unicorn-cli
-# --features dev-pace`.
+# Solo para desarrollo (ver `unicorn-core`); los activan `unicorn_build --dev-pace`, `--dev-log`
+# y `--debug`.
 dev-pace = ["unicorn-core/dev-pace"]
+dev-log = ["unicorn-core/dev-log"]
 
 [dependencies]
 unicorn-core = { path = "../unicorn-core" }

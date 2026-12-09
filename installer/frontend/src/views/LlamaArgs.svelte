@@ -2,7 +2,8 @@
   // Flags de llama-server de la memoria de sesiones (Avanzado › Memoria). Los calibrados son los de
   // por defecto: se pueden cambiar, volver a ellos o calibrar de nuevo. Tienen su propio Guardar
   // porque viven en `[sessions] args`, fuera del catálogo de `unicorn settings`.
-  import { app, errorText } from '../lib/app.svelte'
+  import { app } from '../lib/app.svelte'
+  import { errorText } from '../lib/errors'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { SessionsStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Icon from '../components/Icon.svelte'

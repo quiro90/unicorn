@@ -289,9 +289,9 @@ fn a_failed_block_ends_the_run_even_while_away() {
     assert_eq!(starts.get(), 1);
 }
 
-#[cfg(feature = "dev-pace")]
+#[cfg(feature = "dev-log")]
 #[test]
-fn with_dev_pace_the_run_leaves_its_timeline() {
+fn with_dev_log_the_run_leaves_its_timeline() {
     let tmp = TempPath::new("sess-run-pace");
     long_history(&tmp, "larga", 12);
     let home = tmp.join("home");
@@ -303,22 +303,17 @@ fn with_dev_pace_the_run_leaves_its_timeline() {
     let start = counting_start(base, &starts);
     let mut d = deps(&home, &start);
     d.signals = &gone;
-    run(&dir, &cfg, &d).unwrap();
-    let log = std::fs::read_to_string(dir.join(super::super::trace::PACE_LOG)).unwrap();
-    let events: Vec<String> = log
-        .lines()
-        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["event"].to_string())
-        .collect();
-    let first = |e: &str| {
-        events
-            .iter()
-            .position(|x| x == &format!("\"{e}\""))
-            .unwrap()
-    };
+    let (summary, lines) = crate::devlog::capture::events(|| run(&dir, &cfg, &d));
+    summary.unwrap();
+    assert!(lines.iter().all(|l| l["area"] == "sessions"));
+    let events: Vec<&str> = lines.iter().map(|l| l["event"].as_str().unwrap()).collect();
+    let first = |e: &str| events.iter().position(|x| *x == e).unwrap();
     assert!(first("start") < first("loaded"));
     assert!(first("loaded") < first("block"));
+    assert!(first("block") < first("round"));
     assert!(first("check") < events.len());
-    assert_eq!(events.last().unwrap(), "\"stop\"");
+    assert_eq!(events.last(), Some(&"stop"));
+    assert!(lines[first("check")]["signals"]["power"].is_string());
 }
 
 #[test]

@@ -311,7 +311,18 @@ impl<'a> Engines<'a> {
                     return Ok(Box::new(remote) as Box<dyn EmbedEngine>);
                 }
             }
-            Ok(Box::new(Blink::load(m)?) as Box<dyn EmbedEngine>)
+            let watch = crate::devlog::Stopwatch::start();
+            let local = Blink::load(m);
+            crate::dev_log!(
+                neural,
+                in_process {
+                    model: m.name(),
+                    daemon: daemon.is_some(),
+                    ms: watch.ms(),
+                    error: crate::devlog::error(&local),
+                }
+            );
+            Ok(Box::new(local?) as Box<dyn EmbedEngine>)
         })
     }
 
@@ -418,6 +429,12 @@ pub fn retrieve(q: &Query, options: &NeuralOptions) -> Result<Retrieved> {
         if semantic_only {
             return Err(e);
         }
+        crate::dev_log!(
+            neural,
+            lexical_only {
+                error: format!("{e:#}")
+            }
+        );
         result.warnings.push(format!("SEMANTIC: {e:#}"));
     }
     if semantic_only && !result.ranked.is_empty() && result.route != Route::Semantic {

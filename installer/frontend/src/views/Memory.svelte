@@ -3,7 +3,8 @@
   // y la de sesiones (opcional, en Sessions.svelte). Todo pasa por `unicorn memory …`; acá no se
   // abre la base. Acá se ve y se actúa; los topes e intervalos se ajustan en Avanzado › Memoria.
   import { onDestroy } from 'svelte'
-  import { app, errorText, fmt } from '../lib/app.svelte'
+  import { app, fmt } from '../lib/app.svelte'
+  import { errorText } from '../lib/errors'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { MemoryListing, MemoryStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Heading from './Heading.svelte'

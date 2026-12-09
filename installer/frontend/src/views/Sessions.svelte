@@ -3,7 +3,8 @@
   // los agentes en notas por tema. Acá se activa (descarga, calibración y tarea programada), se
   // ajusta y se revisa lo guardado. Los flags de llama-server están en Avanzado (LlamaArgs.svelte). Todo pasa por el servicio; acá no se abre la base.
   import { onDestroy } from 'svelte'
-  import { app, errorText, fmt } from '../lib/app.svelte'
+  import { app, fmt } from '../lib/app.svelte'
+  import { errorText } from '../lib/errors'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { SessionsListing, SessionsPlan, SessionsStatus, SessionsTopicView } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Metric from '../components/Metric.svelte'
@@ -150,8 +151,8 @@
   // deshaga (lib/pending.svelte.ts); guardada, se recargan el tema y la lista
   function correct(next: SessionsTopicView, commit: () => Promise<unknown>) {
     const before = topic
-    topic = next
-    app.pending.schedule({
+    // la vista muestra el cambio solo si quedó agendado
+    const scheduled = app.pending.schedule({
       text: app.t('Cambio guardado', 'Change saved'),
       commit: async () => {
         await commit()
@@ -162,6 +163,7 @@
         if (topic?.id === next.id) topic = before
       },
     })
+    if (scheduled) topic = next
   }
 
   async function forget(kind: string, value: string) {
@@ -206,7 +208,7 @@
           </label>
         {/if}
       </div>
-      <p class="small"><button type="button" class="link" onclick={() => app.go('installed', 'programs')}>{app.t('Gestionar en Instalados', 'Manage in Installed')}</button></p>
+      <p class="meta"><button type="button" class="link" onclick={() => app.go('installed', 'programs')}>{app.t('Gestionar en Instalados', 'Manage in Installed')}</button></p>
       <h3 class="step"><span>2</span>{app.t('Modelo', 'Model')}</h3>
       <p class="mono">{plan.model.name} · {fmt.mb(plan.model.size)} · {plan.model.present ? app.t('ya descargado', 'already downloaded') : app.t('se descarga', 'will be downloaded')}</p>
       <h3 class="step"><span>3</span>{app.t('Frecuencia', 'Frequency')}</h3>
@@ -230,7 +232,7 @@
     <span class="dot" class:off={!status?.scheduled}></span>
     <div class="body">
       <h3>{app.t('Activa', 'On')} · {status?.engine ? engineLabel(status.engine) : 'llama-server'} · Gemma 4 E4B · {app.t('cada', 'every')} {status?.interval} min</h3>
-      <p class="mono small">{status?.engine ? `${status.engine.path} · ${originName(status.engine.origin)}` : status?.server}{status?.scheduled ? '' : ` · ${app.t('la tarea programada no está', 'the scheduled task is missing')}`}</p>
+      <p class="mono meta">{status?.engine ? `${status.engine.path} · ${originName(status.engine.origin)}` : status?.server}{status?.scheduled ? '' : ` · ${app.t('la tarea programada no está', 'the scheduled task is missing')}`}</p>
     </div>
     <button type="button" class="btn small" onclick={() => app.go('installed', 'programs')}>{app.t('Cambiar', 'Change')}</button>
     <button type="button" class="btn small" disabled={running} onclick={() => call(() => ManagerService.SessionsDisable(), app.t('Memoria de sesiones desactivada', 'Session memory turned off'))}>{app.t('Desactivar', 'Turn off')}</button>
@@ -248,7 +250,7 @@
       <h2>{app.t('Procesar', 'Process')}</h2>
       <p>{app.t('Corre sola en segundo plano: primero lo de hoy y ayer, después lo más viejo. Puede tardar según tu CPU y la cantidad de conversaciones. Se salta con batería baja o poca memoria libre.', "It runs on its own in the background: today's and yesterday's first, then the oldest. It may take a while depending on your CPU and how many conversations there are. It skips on low battery or little free memory.")}</p>
       {#if running}<div class="progress-track"><div class="progress-fill busy"></div></div>{/if}
-      <p class="small">{app.t('Cada', 'Every')} {status?.interval} min ·
+      <p class="meta">{app.t('Cada', 'Every')} {status?.interval} min ·
         <button type="button" class="link" onclick={() => app.requestPage('advanced', 'memory')}>{app.t('Ajustar en Avanzado', 'Adjust in Advanced')}</button></p>
       <div class="foot">
         {#if running}
@@ -263,7 +265,7 @@
       <h2>{app.t('Espacio', 'Space')}</h2>
       <div class="split" role="img" aria-label={app.t('Espacio usado', 'Space used')}><i class="a" style="width:{usedPct}%"></i><i class="b" style="width:{100 - usedPct}%"></i></div>
       <p>{app.t('Al pasar el 90 % del tope se olvidan primero las líneas reemplazadas y después los temas menos usados, hasta bajar al 75 %. Lo decidido o pendiente se conserva más.', 'Past 90% of the limit, replaced lines go first and then the least used topics, until it is back at 75%. What was decided or left pending is kept longer.')}</p>
-      <p class="small">{app.t('Tope', 'Limit')}: {fmt.num(status?.budget_mb ?? 0)} MB ·
+      <p class="meta">{app.t('Tope', 'Limit')}: {fmt.num(status?.budget_mb ?? 0)} MB ·
         <button type="button" class="link" onclick={() => app.requestPage('advanced', 'memory')}>{app.t('Ajustar en Avanzado', 'Adjust in Advanced')}</button></p>
       <div class="foot">
         <button type="button" class="btn danger" disabled={busy} onclick={() => ask(
@@ -361,7 +363,6 @@
   .strip .body { flex: 1; min-width: 0 }
   .strip .dot { width: 10px; height: 10px; border-radius: 50%; background: #2fb589; flex: none }
   .strip .dot.off { background: #d99a2b }
-  .small { font-size: 11px; word-break: break-all }
   .range { margin-right: auto; color: var(--muted) }
   .subhead.first { margin-top: 0 }
 </style>

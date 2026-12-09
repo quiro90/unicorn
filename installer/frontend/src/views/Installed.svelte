@@ -3,7 +3,8 @@
   // son requeridos (se revisan, no se borran); Gemma y los llama-server propios se borran, y si
   // la memoria de sesiones los usa, borrarlos la desactiva (lo guardado queda). Un llama-server
   // que no bajó Unicorn se puede usar, nunca borrar.
-  import { app, errorText, fmt } from '../lib/app.svelte'
+  import { app, fmt } from '../lib/app.svelte'
+  import { errorText } from '../lib/errors'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { Diagnostics, LlamaInventory, LlamaServer, SessionsPlan, SessionsStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
   import { verifyModels } from '../lib/actions'

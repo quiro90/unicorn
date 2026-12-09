@@ -36,6 +36,16 @@ Opciones (se pueden combinar):
                     la de Cargo.toml). Tiene que coincidir con ella.
   --help            Esta ayuda.
 
+Diagnóstico (solo para probar; ninguna se combina con --package, y sin
+--core Unicorn Manager embebe ese núcleo):
+  --debug           Todo el diagnóstico: hoy, lo mismo que --dev-log.
+  --dev-log         Registro de eventos en ~/.unicorn/logs/dev.jsonl (rota a
+                    los 5 MB y nunca borra). Guarda comandos y entradas
+                    completas. unicorn --version termina en +dev-log.
+  --dev-pace        Memoria de sesiones a ritmo de prueba: la ausencia cuenta
+                    desde 1 min, no 10. Para verla paso a paso, con --dev-log.
+  Ver .litespec/docs/benchmarks.md (Features de compilación para medir).
+
 Necesita en el PATH: cargo (Rust, rustup.rs); sin --core, además go (1.26+)
 y npm (Node.js 24+). En Linux, Unicorn Manager necesita además
 libgtk-4-dev y libwebkitgtk-6.0-dev. Funciona con el bash 3.2 de macOS.
@@ -47,6 +57,7 @@ Ejemplos:
   ./unicorn_build.sh --clean             todo desde cero
   ./unicorn_build.sh --purge             compila y deja solo out/
   ./unicorn_build.sh --core --bench      núcleo y medición rápida
+  ./unicorn_build.sh --core --debug      núcleo con registro de diagnóstico
   ./unicorn_build.sh --version v0.5.10 --package   paquete de release
 EOF
 }
@@ -67,6 +78,9 @@ case "$(uname -s)" in
 esac
 
 core=false test=false clean=false purge=false bench=false package=false version=
+dev_log=false dev_pace=false
+# Las features de diagnóstico de unicorn-cli que pidieron los flags, separadas por comas.
+features=
 
 main() {
   read_options "$@"
@@ -113,6 +127,8 @@ read_options() {
       --purge | -purge) purge=true ;;
       --bench | -bench) bench=true ;;
       --package | -package) package=true ;;
+      --debug | -debug | --dev-log | -dev-log) dev_log=true ;;
+      --dev-pace | -dev-pace) dev_pace=true ;;
       --version | -version)
         [ $# -ge 2 ] || stop "--version necesita un valor (vX.Y.Z)."
         version="$2"
@@ -123,6 +139,11 @@ read_options() {
     shift
   done
   if $core && $package; then stop "--package necesita Unicorn Manager: no se combina con --core."; fi
+  if $package && { $dev_log || $dev_pace; }; then
+    stop "--package es una release: no se combina con --debug, --dev-log ni --dev-pace."
+  fi
+  if $dev_log; then features="dev-log"; fi
+  if $dev_pace; then features="${features:+$features,}dev-pace"; fi
 }
 
 # El tag vX.Y.Z tiene que coincidir con la versión del workspace de Cargo.
@@ -182,19 +203,27 @@ check_target_size() {
   fi
 }
 
+# Clippy y los tests corren dos veces: sin features y con todas las de diagnóstico, así el código
+# que solo existe con ellas no se rompe sin que nadie lo note. No dependen de los flags.
 test_rust() {
-  step "verificaciones de Rust (fmt, clippy, test)"
+  step "verificaciones de Rust (fmt, clippy, test; sin y con diagnóstico)"
+  local diagnostic=unicorn-cli/dev-log,unicorn-cli/dev-pace
   (
     cd "$repo"
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --workspace --all-targets --locked --features "$diagnostic" -- -D warnings
     cargo test --workspace --locked
+    cargo test --workspace --locked --features "$diagnostic"
   )
 }
 
 build_core() {
-  step "unicorn (release)"
-  cargo build --release --locked -p unicorn-cli --manifest-path "$repo/Cargo.toml" --target-dir "$target"
+  step "unicorn (release${features:+ + ${features//,/ + }})"
+  # sin comillas afuera: sin features no queda ningún argumento (bash 3.2 y `set -u` no aceptan
+  # un arreglo vacío)
+  cargo build --release --locked -p unicorn-cli ${features:+--features "$features"} \
+    --manifest-path "$repo/Cargo.toml" --target-dir "$target"
   cp "$target/release/unicorn$exe" "$out/"
 }
 
@@ -270,6 +299,11 @@ summary() {
     [ -f "$f" ] || continue
     printf '  %-44s %8s KB\n' "$(basename "$f")" "$(($(wc -c <"$f") / 1024))"
   done
+  if [ -n "$features" ]; then
+    local embedded=" Unicorn Manager lo embebe."
+    if $core; then embedded=; fi
+    printf '\n\033[33mAVISO: binario de diagnóstico (%s): no distribuir.%s\033[0m\n' "${features//,/, }" "$embedded"
+  fi
 }
 
 main "$@"

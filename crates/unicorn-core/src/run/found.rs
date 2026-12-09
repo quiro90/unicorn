@@ -36,6 +36,32 @@ pub enum Found {
 }
 
 impl Found {
+    /// Las rutas de las coincidencias o de la lista, en orden y con repetidas; vacío en conteos y
+    /// contenido.
+    pub fn paths(&self) -> Vec<&str> {
+        match self {
+            Found::Lines(hits) => hits.iter().map(|h| h.path.as_str()).collect(),
+            Found::Files(paths) => paths.iter().map(String::as_str).collect(),
+            Found::Counts(_) | Found::Content(_) => vec![],
+        }
+    }
+
+    /// Deja las coincidencias o rutas cuya ruta acepta `keep` y devuelve cuántas quedan; los
+    /// conteos y el contenido no se tocan (0).
+    pub fn retain_paths(&mut self, keep: &mut impl FnMut(&str) -> bool) -> usize {
+        match self {
+            Found::Lines(hits) => {
+                hits.retain(|h| keep(&h.path));
+                hits.len()
+            }
+            Found::Files(paths) => {
+                paths.retain(|p| keep(p));
+                paths.len()
+            }
+            Found::Counts(_) | Found::Content(_) => 0,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         match self {
             Found::Lines(h) => h.iter().all(|h| h.context),

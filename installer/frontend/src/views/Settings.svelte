@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { app, errorText, fmt, type Lang } from '../lib/app.svelte'
+  import { app, fmt, type Lang } from '../lib/app.svelte'
+  import { errorText } from '../lib/errors'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { Diagnostics, UninstallPreview } from '../../bindings/github.com/quiro90/unicorn/installer'
   import { reapply } from '../lib/actions'

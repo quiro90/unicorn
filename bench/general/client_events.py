@@ -169,7 +169,7 @@ class ACP:
                 self.request('session/set_config_option', dict(**sid, configId=thought['id'], value=value))
             applied = value
             if value != effort:
-                reason = 'El modelo no ofrece el nivel de esfuerzo pedido; se usa el del cliente'
+                reason = f'El modelo no ofrece el nivel de esfuerzo pedido; se aplica {value}'
         emit('client.settings', model=model, effort=applied, effort_reason=reason)
         result = self.request('session/prompt', dict(**sid, prompt=[dict(type='text', text=prompt)]))
         if result.get('stopReason') != 'end_turn':

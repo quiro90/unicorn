@@ -1,6 +1,6 @@
 # Sandbox: el cliente externo puede escribir en su directorio de caso
 
-Estado del cambio: **implementing** (2026-12-09). Surgió al correr la medición completa de los 8 casos con el cliente real (OpenCode): los 16 intentos quedaron inválidos por la misma razón de infraestructura. Autorizado por el usuario el 2026-12-09 («Arreglar G1 primero y medir los 8»), que incluye dejar la suite midiendo en vez de dejando intentos inválidos.
+Estado del cambio: **done** (2026-12-09). Surgió al correr la medición completa de los 8 casos con el cliente real (OpenCode): los 16 intentos quedaron inválidos por la misma razón de infraestructura. Autorizado por el usuario el 2026-12-09 («Arreglar G1 primero y medir los 8»), que incluye dejar la suite midiendo en vez de dejando intentos inválidos.
 
 ## Objetivo y alcance
 
@@ -67,8 +67,16 @@ Estado del cambio: **implementing** (2026-12-09). Surgió al correr la medición
 
 ## Pasos
 
-1. Conceder escritura al directorio de caso y verificar el material del corpus después de la tarea. Estado: **implementing** (2026-12-09).
-2. Cerrar el perfil del sandbox: rutas con el separador del sistema, raíz de trabajo concedida, corpus y perfiles fuera de la carpeta de corridas, material ajeno denegado. Estado: **implementing** (2026-12-09).
-3. Fijar el intérprete del cliente al PowerShell de Windows y verificar que la terminal corre en el directorio del caso. Estado: **implementing** (2026-12-09).
-4. Cerrar el control: código de salida del cliente, denegación sin código de salida y regla de contaminación. Estado: **implementing** (2026-12-09).
-5. Validar un caso con el cliente real y medir los 8. Estado: en curso (2026-12-09).
+1. Conceder escritura al directorio de caso y verificar el material del corpus después de la tarea. Estado: **done** (2026-12-09).
+2. Cerrar el perfil del sandbox: rutas con el separador del sistema, raíz de trabajo concedida, corpus y perfiles fuera de la carpeta de corridas, material ajeno denegado. Estado: **done** (2026-12-09).
+3. Fijar el intérprete del cliente al PowerShell de Windows y verificar que la terminal corre en el directorio del caso. Estado: **done** (2026-12-09).
+4. Cerrar el control: código de salida del cliente, denegación sin código de salida y regla de contaminación. Estado: **done** (2026-12-09).
+5. Validar un caso con el cliente real y medir los 8. Estado: **done** como validación (el control nativo cerró con el cliente real y un modelo gratuito); la medición completa de los 8 queda fuera del cambio.
+
+## Cierre (2026-12-09)
+
+- Pasos 1–4 en código con sus tests de aceptación (revisión estática de HEAD); el usuario confirmó que la suite corre.
+- Exclusión: la medición completa de los 8 casos con `--allow-credit` no se registró; queda como pendiente de `benchmarks.md` («adaptadores sin validar con un modelo real»).
+- Docs: `bench/general/README.md` y `.litespec/docs/benchmarks.md` (disposición, permisos, terminal, denegación).
+- Lo que la revisión de calidad encontró (perfil nativo que reabre `UNICORN_HOME`, intérprete por PATH, regla de contaminación, rutas repetidas) pasa a un spec nuevo.
+- Archivo autorizado por el usuario el 2026-12-09 («archivemos esos 4, estuve probando esta todo OK (puedes marcar y archivar)»).

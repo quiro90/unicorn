@@ -94,6 +94,8 @@ url = "https://mi-proxy.dev/brave"
 | `extract.rs` | HTML → Markdown liviano con las anclas (`id`) de los títulos; código con su lenguaje aunque esté en contenedores desconocidos (pestañas); cuenta imágenes y junta los enlaces. Una página armada con JavaScript usa su JSON embebido (`ld+json`, `__NEXT_DATA__`) y, por último, `og:description` |
 | `web/` | un `Spec` por motor, `PaidChain`, `reader.rs` (lectura de una URL) y `json.rs` (JSON a `clave: valor` y filtro por claves) |
 
+Con `dev-log` ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir)), `SourceClient::fetch` registra cada pedido (`net fetch`: fuente, método, URL, ms, caché, bytes, error) y `request` cada reintento por 429/503 (`net retry`). Los encabezados no se registran: llevan la clave.
+
 ## Claves
 
 - `keys::Auth::key` resuelve el id fijo de cada proveedor con `keys::resolve(store, id)`: primero la variable de entorno `id` y después el almacén del SO (`keyring`); un error equivale a "sin clave". Rust solo lee; escribe el instalador (`go-keyring Set("unicorn", id, clave)`).

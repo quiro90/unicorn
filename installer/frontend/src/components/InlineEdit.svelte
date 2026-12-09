@@ -1,7 +1,8 @@
 <script lang="ts">
   // Un texto que se corrige en su lugar: el campo hereda fuente, tamaño y color de lo que
   // reemplaza, con el borde de los campos de la app (.inline-edit en app.css), y crece con el
-  // texto. Enter guarda y Esc cancela; Esc no llega al diálogo, que si no se cerraría.
+  // texto. Enter guarda y Esc cancela; Esc no llega al diálogo, que si no se cerraría. Enter
+  // durante una composición (IME) la confirma, no guarda.
   import { onMount } from 'svelte'
 
   let { value = $bindable(), label, focus = false, onsave, oncancel }: {
@@ -21,7 +22,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault()
       onsave()
     } else if (e.key === 'Escape') {
@@ -32,8 +33,3 @@
 </script>
 
 <textarea class="inline-edit" rows="1" aria-label={label} bind:this={field} bind:value oninput={fit} onkeydown={keydown}></textarea>
-
-<style>
-  /* el borde y el relleno quedan por fuera del texto, que no se corre de donde estaba */
-  .inline-edit { display: block; padding: 2px 8px; margin: -3px 0 -3px -9px; width: calc(100% + 9px); font: inherit; letter-spacing: inherit; resize: none; overflow: hidden }
-</style>

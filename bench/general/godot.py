@@ -62,11 +62,12 @@ def reference(workspace):
 
 
 def assigns(block, source, variable, literal):
-    # El bloque puede asignar el literal directo o una constante con ese literal en el mismo archivo.
-    if literal in block:
+    # El bloque asigna a esa variable el literal directo o una constante definida con ese literal
+    # en el mismo archivo (`static const String NOMBRE("valor");`).
+    if re.search(rf'\b{variable}\s*=\s*{re.escape(literal)}\s*;', block):
         return True
-    for name in re.findall(rf'{variable}\s*=\s*([A-Z_]+)\s*;', block):
-        if re.search(rf'\b{name}\s*\(\s*{re.escape(literal)}\s*\)', source):
+    for name in re.findall(rf'\b{variable}\s*=\s*([A-Z_]+)\s*;', block):
+        if re.search(rf'static\s+const\s+String\s+{name}\s*\(\s*{re.escape(literal)}\s*\)', source):
             return True
     return False
 

@@ -25,7 +25,7 @@ pub const AWAY_BUDGET: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Lo que se sabe de la máquina en este momento.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "dev-pace", derive(serde::Serialize))]
+#[cfg_attr(feature = "dev-log", derive(serde::Serialize))]
 pub struct Signals {
     /// Segundos sin entrada en la sesión del usuario; `None` si no se sabe.
     pub idle: Option<u64>,
@@ -35,7 +35,7 @@ pub struct Signals {
 /// Una tanda de la corrida.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
-    feature = "dev-pace",
+    feature = "dev-log",
     derive(serde::Serialize),
     serde(rename_all = "snake_case")
 )]

@@ -4,7 +4,8 @@
   // si está configurado. El modelo y la URL (apis.toml) se eligen en la misma ventana: lo
   // recomendado, la alternativa que ofrece unicorn o uno personalizado.
   import { Browser } from '@wailsio/runtime'
-  import { app, errorText, monogram, type Choice } from '../lib/app.svelte'
+  import { app, monogram, type Choice } from '../lib/app.svelte'
+  import { errorText } from '../lib/errors'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { ProviderState } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Modal from './Modal.svelte'

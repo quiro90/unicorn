@@ -436,8 +436,9 @@ func (s *ManagerService) SessionsForget(kind, value string) error {
 }
 
 // SessionsRenameTopic corrige el título de un tema. Las reglas (vacío, largo) son del núcleo.
+// El título va pegado a su opción: uno que empieza con «-» no se confunde con otra opción.
 func (s *ManagerService) SessionsRenameTopic(topic int64, title string) error {
-	return s.memoryJSON(nil, "sessions-edit", "--topic", fmt.Sprint(topic), "--title", title)
+	return s.sessionsEdit("--topic", fmt.Sprint(topic), "--title="+title)
 }
 
 // SessionsEditNote corrige las líneas vigentes de una nota y el núcleo recalcula sus vectores.
@@ -446,7 +447,22 @@ func (s *ManagerService) SessionsEditNote(note int64, lines []SessionsLineEdit) 
 	if err != nil {
 		return err
 	}
-	return s.memoryJSON(nil, "sessions-edit", "--note", fmt.Sprint(note), "--lines", string(data))
+	return s.sessionsEdit("--note", fmt.Sprint(note), "--lines", string(data))
+}
+
+// sessionsEdit corre la corrección y avisa si el tema o la nota ya no existen (otra ventana o
+// una corrida los borró entre la vista y el guardado): sin esto la ventana diría «guardado».
+func (s *ManagerService) sessionsEdit(args ...string) error {
+	var reply struct {
+		Edited bool `json:"edited"`
+	}
+	if err := s.memoryJSON(&reply, append([]string{"sessions-edit"}, args...)...); err != nil {
+		return err
+	}
+	if !reply.Edited {
+		return errors.New(initialLanguage(s.env).text("el tema o la nota ya no existe", "the topic or note no longer exists"))
+	}
+	return nil
 }
 
 func (s *ManagerService) SessionsExclude(project string, excluded bool) error {

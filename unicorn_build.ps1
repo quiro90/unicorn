@@ -37,6 +37,16 @@ Opciones (se pueden combinar):
                     la de Cargo.toml). Tiene que coincidir con ella.
   --help            Esta ayuda.
 
+Diagnóstico (solo para probar; ninguna se combina con --package, y sin
+--core Unicorn Manager embebe ese núcleo):
+  --debug           Todo el diagnóstico: hoy, lo mismo que --dev-log.
+  --dev-log         Registro de eventos en ~/.unicorn/logs/dev.jsonl (rota a
+                    los 5 MB y nunca borra). Guarda comandos y entradas
+                    completas. unicorn --version termina en +dev-log.
+  --dev-pace        Memoria de sesiones a ritmo de prueba: la ausencia cuenta
+                    desde 1 min, no 10. Para verla paso a paso, con --dev-log.
+  Ver .litespec/docs/benchmarks.md (Features de compilación para medir).
+
 Necesita en el PATH: cargo (Rust, rustup.rs); sin --core, además go (1.26+)
 y npm (Node.js 24+). Si Windows dice que la ejecución de scripts está
 deshabilitada, una vez por usuario:
@@ -51,6 +61,7 @@ Ejemplos:
   .\unicorn_build.ps1 --clean            todo desde cero
   .\unicorn_build.ps1 --purge            compila y deja solo out/
   .\unicorn_build.ps1 --core --bench     núcleo y medición rápida
+  .\unicorn_build.ps1 --core --debug     núcleo con registro de diagnóstico
   .\unicorn_build.ps1 --version v0.5.10 --package   paquete de release
 '@
 
@@ -96,7 +107,7 @@ function Invoke-Build([string[]]$arguments) {
 
 function Read-Options([string[]]$arguments) {
     # Flags al estilo GNU (--test) y también con un guion (-test), como los pasa PowerShell.
-    $o = [ordered]@{ Core = $false; Test = $false; Clean = $false; Purge = $false; Bench = $false; Package = $false; Help = $false; Version = '' }
+    $o = [ordered]@{ Core = $false; Test = $false; Clean = $false; Purge = $false; Bench = $false; Package = $false; DevLog = $false; DevPace = $false; Help = $false; Version = '' }
     for ($i = 0; $i -lt $arguments.Count; $i++) {
         switch -Regex ($arguments[$i]) {
             '^--?(h|help|\?)$' { $o.Help = $true }
@@ -106,6 +117,8 @@ function Read-Options([string[]]$arguments) {
             '^--?purge$' { $o.Purge = $true }
             '^--?bench$' { $o.Bench = $true }
             '^--?package$' { $o.Package = $true }
+            '^--?(debug|dev-log)$' { $o.DevLog = $true }
+            '^--?dev-pace$' { $o.DevPace = $true }
             '^--?version$' {
                 $i++
                 if ($i -ge $arguments.Count) { Stop-Build '--version necesita un valor (vX.Y.Z).' }
@@ -115,7 +128,17 @@ function Read-Options([string[]]$arguments) {
         }
     }
     if ($o.Core -and $o.Package) { Stop-Build '--package necesita Unicorn Manager: no se combina con --core.' }
+    if ($o.Package -and ($o.DevLog -or $o.DevPace)) {
+        Stop-Build '--package es una release: no se combina con --debug, --dev-log ni --dev-pace.'
+    }
+    $o.Features = @(Get-Features $o)
     $o
+}
+
+# Las features de diagnóstico de unicorn-cli que pidieron los flags.
+function Get-Features($o) {
+    if ($o.DevLog) { 'dev-log' }
+    if ($o.DevPace) { 'dev-pace' }
 }
 
 function Stop-Build([string]$message) {
@@ -194,20 +217,27 @@ function Assert-TargetSize {
     }
 }
 
+# Clippy y los tests corren dos veces: sin features y con todas las de diagnóstico, así el código
+# que solo existe con ellas no se rompe sin que nadie lo note. No dependen de los flags.
 function Test-Rust {
-    Step 'verificaciones de Rust (fmt, clippy, test)'
+    Step 'verificaciones de Rust (fmt, clippy, test; sin y con diagnóstico)'
+    $diagnostic = 'unicorn-cli/dev-log,unicorn-cli/dev-pace'
     Push-Location $repo
     try {
         Invoke-Tool cargo fmt --all --check
         # '--' entre comillas: sin ellas PowerShell se lo queda y no llega a cargo.
         Invoke-Tool cargo clippy --workspace --all-targets --locked '--' -D warnings
+        Invoke-Tool cargo clippy --workspace --all-targets --locked --features $diagnostic '--' -D warnings
         Invoke-Tool cargo test --workspace --locked
+        Invoke-Tool cargo test --workspace --locked --features $diagnostic
     } finally { Pop-Location }
 }
 
 function Build-Core {
-    Step 'unicorn (release)'
-    Invoke-Tool cargo build --release --locked -p unicorn-cli --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $target
+    $features = @()
+    if ($opt.Features) { $features = '--features', ($opt.Features -join ',') }
+    Step ('unicorn (release{0})' -f (($opt.Features | ForEach-Object { " + $_" }) -join ''))
+    Invoke-Tool cargo build --release --locked -p unicorn-cli @features --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $target
     Copy-Item -LiteralPath (Join-Path $target "release/unicorn$exe") -Destination $out -Force
 }
 
@@ -292,6 +322,10 @@ function Show-Summary {
     Step ("listo en {0:mm\:ss} -> {1}" -f $elapsed, $out)
     Get-ChildItem -LiteralPath $out -File | ForEach-Object {
         Write-Host ("  {0,-44} {1,8:N1} MB" -f $_.Name, ($_.Length / 1MB))
+    }
+    if ($opt.Features) {
+        $embedded = if ($opt.Core) { '' } else { ' Unicorn Manager lo embebe.' }
+        Write-Host ("`nAVISO: binario de diagnóstico ({0}): no distribuir.{1}" -f ($opt.Features -join ', '), $embedded) -ForegroundColor Yellow
     }
 }
 

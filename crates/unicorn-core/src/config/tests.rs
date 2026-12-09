@@ -414,3 +414,25 @@ fn the_os_user_folder_is_skipped_even_written_with_another_name() {
     assert_ne!(nearest_project_file(&project, &[&aliased]), Some(file));
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[cfg(feature = "dev-log")]
+#[test]
+fn with_dev_log_an_unreadable_config_is_logged() {
+    let user = crate::test_util::TempPath::new("config-dev-log");
+    std::fs::create_dir_all(&*user).unwrap();
+    std::fs::write(
+        user.join(FILE),
+        "[web
+language =",
+    )
+    .unwrap();
+    let (failed, lines) =
+        crate::devlog::capture::events(|| Config::load_from(Some(&user), &user).is_err());
+    assert!(failed);
+    assert_eq!(
+        (&lines[0]["area"], &lines[0]["event"]),
+        (&"config".into(), &"invalid".into())
+    );
+    assert!(lines[0]["user"].as_str().unwrap().ends_with(FILE));
+    assert!(lines[0]["error"].as_str().unwrap().contains("invalid"));
+}

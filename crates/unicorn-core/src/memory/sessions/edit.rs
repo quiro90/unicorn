@@ -13,7 +13,7 @@ use super::store::{tags_from, to_blob};
 use super::topics::{self, MAX_LINE, MAX_TITLE};
 
 /// El texto nuevo de una línea vigente; vacío la borra.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct LineEdit {
     pub id: i64,
     pub text: String,
@@ -37,22 +37,42 @@ pub fn edit_note(c: &Connection, note: i64, edits: &[LineEdit], embed: Embed) ->
         return Ok(false);
     };
     let removed = current.apply(note, edits)?;
-    let (_, whole, line_vectors) = pipeline::with_vectors(current.note(), embed);
     for id in removed {
         c.execute("DELETE FROM lines WHERE id = ?1", [id])?;
     }
-    for ((id, text), vector) in current.lines.iter().zip(&line_vectors) {
-        c.execute(
-            "UPDATE lines SET text = ?2, vector = ?3 WHERE id = ?1",
-            params![id, text, to_blob(vector.as_deref())],
-        )?;
+    let (_, whole, line_vectors) = pipeline::with_vectors(current.note(), embed);
+    match whole {
+        Some(whole) => {
+            for ((id, text), vector) in current.lines.iter().zip(&line_vectors) {
+                set_line(c, *id, text, vector.as_deref())?;
+            }
+            c.execute(
+                "UPDATE notes SET vector = ?2 WHERE id = ?1",
+                params![note, to_blob(Some(whole.as_slice()))],
+            )?;
+            topics::refresh_vector(c, current.topic)?;
+        }
+        // Sin Blink solo las líneas corregidas pierden su vector: corregir una palabra con el
+        // motor caído no tiene que degradar la búsqueda por significado de toda la nota.
+        None => {
+            for (id, text) in current
+                .lines
+                .iter()
+                .filter(|(id, _)| current.edited.contains(id))
+            {
+                set_line(c, *id, text, None)?;
+            }
+        }
     }
-    c.execute(
-        "UPDATE notes SET vector = ?2 WHERE id = ?1",
-        params![note, to_blob(whole.as_deref())],
-    )?;
-    topics::refresh_vector(c, current.topic)?;
     Ok(true)
+}
+
+fn set_line(c: &Connection, id: i64, text: &str, vector: Option<&[f32]>) -> Result<()> {
+    c.execute(
+        "UPDATE lines SET text = ?2, vector = ?3 WHERE id = ?1",
+        params![id, text, to_blob(vector)],
+    )?;
+    Ok(())
 }
 
 /// Lo vigente de una nota: lo que se edita y lo que hace falta para su vector.
@@ -63,6 +83,8 @@ struct Current {
     unverified: Vec<String>,
     /// Id y texto de cada línea vigente, en orden.
     lines: Vec<(i64, String)>,
+    /// Ids de las líneas con texto corregido (no las borradas).
+    edited: Vec<i64>,
 }
 
 impl Current {
@@ -96,6 +118,7 @@ impl Current {
             tags: tags_from(&tags),
             unverified: tags_from(&unverified),
             lines,
+            edited: Vec::new(),
         }))
     }
 
@@ -111,6 +134,7 @@ impl Current {
                 removed.push(self.lines.remove(i).0);
             } else {
                 self.lines[i].1 = text;
+                self.edited.push(edit.id);
             }
         }
         ensure!(
@@ -132,15 +156,17 @@ impl Current {
     }
 }
 
-/// Sin espacios en los bordes y dentro de los topes de lo que guarda la corrida.
+/// Sin espacios en los bordes y dentro de los topes de lo que guarda la corrida (el recorte
+/// puede caer justo después de un espacio).
 fn clean(text: &str, max: usize) -> String {
     let mut text = text.trim().to_string();
     topics::cut(&mut text, max);
-    text
+    text.trim_end().to_string()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::store::Store;
     use super::super::topics::tests::{new, store, unit};
     use super::super::topics::{JOIN, save, view};
     use super::*;
@@ -158,16 +184,16 @@ mod tests {
         })
     }
 
-    /// Una base con un tema de una nota con dos líneas, y los ids del tema, la nota y las líneas.
-    fn base(
-        name: &str,
-    ) -> (
-        TempPath,
-        crate::memory::sessions::store::Store,
-        i64,
-        i64,
-        Vec<i64>,
-    ) {
+    /// Una base con un tema de una nota con dos líneas.
+    struct Fixture {
+        _tmp: TempPath,
+        s: Store,
+        topic: i64,
+        note: i64,
+        lines: Vec<i64>,
+    }
+
+    fn base(name: &str) -> Fixture {
         let (tmp, mut s, p) = store(name);
         let note = new(
             "Interfaz",
@@ -178,8 +204,14 @@ mod tests {
         );
         let topic = s.write(|c| save(c, p, note, JOIN)).unwrap().topic;
         let v = view(s.conn(), topic, true).unwrap().unwrap();
-        let ids = v.notes[0].lines.iter().map(|l| l.id).collect();
-        (tmp, s, topic, v.notes[0].id, ids)
+        let lines = v.notes[0].lines.iter().map(|l| l.id).collect();
+        Fixture {
+            _tmp: tmp,
+            s,
+            topic,
+            note: v.notes[0].id,
+            lines,
+        }
     }
 
     fn vector(c: &Connection, sql: &str, id: i64) -> Option<Vec<u8>> {
@@ -188,7 +220,7 @@ mod tests {
 
     #[test]
     fn renaming_trims_cuts_and_rejects_an_empty_title() {
-        let (_tmp, mut s, topic, _, _) = base("sess-edit-rename");
+        let Fixture { mut s, topic, .. } = base("sess-edit-rename");
         assert!(
             s.write(|c| rename_topic(c, topic, "  Interfaz gráfica "))
                 .unwrap()
@@ -207,7 +239,13 @@ mod tests {
 
     #[test]
     fn editing_a_line_changes_its_text_and_every_vector_but_no_date() {
-        let (_tmp, mut s, topic, note, ids) = base("sess-edit-line");
+        let Fixture {
+            mut s,
+            topic,
+            note,
+            lines: ids,
+            ..
+        } = base("sess-edit-line");
         let before = |c: &Connection| {
             (
                 vector(c, "SELECT vector FROM lines WHERE id = ?1", ids[0]),
@@ -241,7 +279,13 @@ mod tests {
 
     #[test]
     fn an_empty_line_is_removed_but_a_note_cannot_be_left_empty() {
-        let (_tmp, mut s, topic, note, ids) = base("sess-edit-empty");
+        let Fixture {
+            mut s,
+            topic,
+            note,
+            lines: ids,
+            ..
+        } = base("sess-edit-empty");
         let one = [LineEdit {
             id: ids[1],
             text: "  ".into(),
@@ -268,7 +312,13 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_current_in_the_note_fails_and_changes_nothing() {
-        let (_tmp, mut s, topic, note, ids) = base("sess-edit-foreign");
+        let Fixture {
+            mut s,
+            topic,
+            note,
+            lines: ids,
+            ..
+        } = base("sess-edit-foreign");
         s.write(|c| {
             c.execute(
                 "UPDATE lines SET replaced_by = ?2 WHERE id = ?1",
@@ -300,8 +350,20 @@ mod tests {
     }
 
     #[test]
-    fn without_blink_the_text_is_saved_with_no_vectors() {
-        let (_tmp, mut s, topic, note, ids) = base("sess-edit-noblink");
+    fn without_blink_only_the_edited_line_loses_its_vector() {
+        let Fixture {
+            mut s,
+            topic,
+            note,
+            lines: ids,
+            ..
+        } = base("sess-edit-noblink");
+        let line = "SELECT vector FROM lines WHERE id = ?1";
+        let (other, whole, average) = (
+            vector(s.conn(), line, ids[1]),
+            vector(s.conn(), "SELECT vector FROM notes WHERE id = ?1", note),
+            vector(s.conn(), "SELECT vector FROM topics WHERE id = ?1", topic),
+        );
         let edits = [LineEdit {
             id: ids[0],
             text: "Se eligió `iced`.".into(),
@@ -314,6 +376,49 @@ mod tests {
             view(s.conn(), topic, true).unwrap().unwrap().notes[0].lines[0].text,
             "Se eligió `iced`."
         );
-        assert!(vector(s.conn(), "SELECT vector FROM lines WHERE id = ?1", ids[0]).is_none());
+        assert!(vector(s.conn(), line, ids[0]).is_none());
+        assert!(other.is_some());
+        assert_eq!(vector(s.conn(), line, ids[1]), other);
+        assert_eq!(
+            vector(s.conn(), "SELECT vector FROM notes WHERE id = ?1", note),
+            whole
+        );
+        assert_eq!(
+            vector(s.conn(), "SELECT vector FROM topics WHERE id = ?1", topic),
+            average
+        );
+    }
+
+    #[test]
+    fn a_successful_edit_leaves_replacements_as_they_were() {
+        let Fixture {
+            mut s,
+            note,
+            lines: ids,
+            ..
+        } = base("sess-edit-replaced");
+        // la primera línea ya fue reemplazada por la segunda; se corrige la segunda
+        s.write(|c| {
+            c.execute(
+                "UPDATE lines SET replaced_by = ?2 WHERE id = ?1",
+                params![ids[0], ids[1]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let edits = [LineEdit {
+            id: ids[1],
+            text: "Tema oscuro listo.".into(),
+        }];
+        assert!(s.write(|c| edit_note(c, note, &edits, &fake)).unwrap());
+        let replaced_by = |id: i64| {
+            s.conn()
+                .query_row("SELECT replaced_by FROM lines WHERE id = ?1", [id], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(replaced_by(ids[0]), Some(ids[1]));
+        assert_eq!(replaced_by(ids[1]), None);
     }
 }

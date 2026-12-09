@@ -7,6 +7,7 @@
   import Heading from './Heading.svelte'
   import Metric from '../components/Metric.svelte'
   import Icon from '../components/Icon.svelte'
+  import ProjectPicker from '../components/ProjectPicker.svelte'
 
   let stats = $state<Stats | null>(null)
   // '' es Todos; si no, la ruta del proyecto elegido
@@ -15,6 +16,7 @@
   $effect(() => { refresh() })
 
   const view = $derived(stats?.projects?.find((p) => p.path === selected) ?? stats?.total)
+  const paths = $derived((stats?.projects ?? []).map((p) => p.path))
   const peak = $derived(Math.max(1, ...(view?.latency ?? [0])))
 
   // Nombres de los tipos de llamada (stats/usage.rs `Kind`).
@@ -40,17 +42,16 @@
 <Heading eyebrow={app.t('Actividad local', 'Local activity')} title={app.t('Estadísticas', 'Statistics')}
   text={app.t('Lo que Unicorn anota en tu equipo, sin telemetría: solo números por proyecto.', 'What Unicorn records on your machine, no telemetry: only numbers per project.')}>
   {#snippet action()}
-    <div class="actions">
-      {#if stats?.available}
-        <select class="inline" aria-label={app.t('Proyecto', 'Project')} bind:value={selected}>
-          <option value="">{app.t('Todos los proyectos', 'All projects')}</option>
-          {#each stats.projects as p (p.path)}<option value={p.path}>{p.path}</option>{/each}
-        </select>
-      {/if}
-      <button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar datos', 'Reload data')}</button>
-    </div>
+    <button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar datos', 'Reload data')}</button>
   {/snippet}
 </Heading>
+
+<!-- en su propia fila y a todo el ancho: una ruta larga no empuja la cabecera fuera de la pantalla -->
+{#if stats?.available}
+  <div class="filter">
+    <ProjectPicker bind:value={selected} projects={paths} allLabel={app.t('Todos los proyectos', 'All projects')} label={app.t('Proyecto', 'Project')} />
+  </div>
+{/if}
 
 {#if stats && !stats.available}
   <div class="glass empty">
@@ -132,6 +133,6 @@
 {/if}
 
 <style>
-  .actions { display: flex; gap: 8px; align-items: center }
+  .filter { margin: -8px 0 22px }
   tr.current td { background: #d9f5eb60 }
 </style>

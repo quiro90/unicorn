@@ -1,8 +1,8 @@
 # Hook
 
-El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|codex|qwen|qoder|devin|gemini|copilot|pi` (oculto) con el JSON del evento por stdin. El CLI lo atiende sin clap (`unicorn-cli/src/hook.rs`, `run/wrap.rs`) y el Manager lo escribe en la configuración de cada cliente (`installer/hooks.go`).
+El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|codex|qwen|qoder|devin|gemini|copilot|pi` (oculto) con el JSON del evento por stdin. El CLI lo atiende sin clap (`unicorn-cli/src/hook/`, `run/wrap.rs`) y el Manager lo escribe en la configuración de cada cliente (`installer/hooks.go`).
 
-## Qué responde (`hook.rs`)
+## Qué responde (`hook/`)
 
 - **`pre-tool`:** si `tool_input.command` de una herramienta de terminal (`Bash`, `PowerShell`, `exec`, `exec_command`, `run_shell_command`, `shell`) es una lectura simple, devuelve `updatedInput` con `unicorn ` delante y el resto igual.
   - Lectura simple (`run/wrap.rs::wraps`): sin `|`, `&`, `;`, `<`, `>`, salto de línea ni comilla abierta fuera de comillas; herramienta de la lista blanca; no `tool::is_direct` ni `curl` que envía o guarda.
@@ -12,7 +12,7 @@ El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|
   - Los nombres dependen de la shell: `ls`, `cat`, `find`, `curl`, `wget`, `tree` solo en bash; `dir`, `type`, `gc` solo en PowerShell; `findstr` en PowerShell y con shell desconocida (Git Bash convierte `/S` en una ruta); `fd`, `git grep` en todas. Con shell desconocida (agentes que no son Claude, en Windows; Codex manda `command` como string sin la shell), solo los que no son alias de otra cosa.
   - En PowerShell, `ls` y `cat` se reescriben con su cmdlet (`unicorn Get-ChildItem …`, `unicorn Get-Content …`); `curl` no se toca (es `Invoke-WebRequest` o `curl.exe` según la versión).
   - Respuesta por agente: Claude y los de su formato **sin decisión** de permiso (las reglas del agente siguen valiendo); Codex con `permissionDecision: "allow"` (lo exige); Pi en el formato de Claude, con sus nombres de herramienta (`bash`, que es bash también en Windows, y `powershell`); Gemini en `hookSpecificOutput.tool_input` (`BeforeTool`).
-- **Búsqueda y listado nativos** (`hook.rs::native_search`): se niegan con el comando de Unicorn que los reemplaza. La lectura nativa (`Read`, `read_file`) no se toca, salvo el `Read` de Claude Code sobre un documento o un comprimido (`hook.rs::opaque_read`), que no sabe abrirlos: se niega con `unicorn cat ARCHIVO --words "<key terms>"` o `unicorn ls ARCHIVO`. Lo demás: los agentes la exigen antes de editar.
+- **Búsqueda y listado nativos** (`hook/tools.rs::native_search`): se niegan con el comando de Unicorn que los reemplaza. La lectura nativa (`Read`, `read_file`) no se toca, salvo el `Read` de Claude Code sobre un documento o un comprimido (`hook/tools.rs::opaque_read`), que no sabe abrirlos: se niega con `unicorn cat ARCHIVO --words "<key terms>"` o `unicorn ls ARCHIVO`. Lo demás: los agentes la exigen antes de editar.
 
   | Agente | Herramienta | Reemplazo |
   |---|---|---|
@@ -28,19 +28,19 @@ El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|
   - Sin patrón: nada.
   - Qoder y Devin quedan solo con la skill: sus campos no están documentados (paso 00 de [unicorn-captar-herramientas](../archived/2612050527-unicorn-captar-herramientas/00-formatos.md)).
 - `Edit`, `Write`, `MultiEdit` y `NotebookEdit` (Claude Code) solo se anotan como eventos de memoria.
-- **Web nativa** (`hook.rs::web_replacement`):
+- **Web nativa** (`hook/tools.rs::web_replacement`):
   - Búsqueda: Claude Code `WebSearch`, Gemini `google_web_search` y Qwen `web_search` (`query`) se niegan con `unicorn web '<consulta>'`.
   - Lectura: Claude Code `WebFetch` y Qwen `web_fetch` (`url`, `prompt`) se niegan con `unicorn web <URL> '<prompt>'`. Gemini `web_fetch`, con la primera URL y el resto como pregunta.
   - Formato de la negación: Claude y Qwen con `permissionDecision: "deny"`; Gemini con `{"decision": "deny", "reason"}`.
   - Sin consulta o sin URL: nada.
-- **`post-tool`** (`hook.rs::shell_run`, `run/after.rs`): el comando de terminal ya corrió tal cual (un script, un bucle, un pipe que `pre-tool` no reescribe). Si Unicorn entiende la salida, la reemplaza por una reordenada o achicada; si no, no imprime nada y la IA recibe la original.
+- **`post-tool`** (`hook/agent.rs::shell_run`, `run/after/`: `shape.rs` la forma, `filter.rs` dependencias y lo ya visto, `paths.rs` listas de rutas, `topic.rs` el tema): el comando de terminal ya corrió tal cual (un script, un bucle, un pipe que `pre-tool` no reescribe). Si Unicorn entiende la salida, la reemplaza por una reordenada o achicada; si no, no imprime nada y la IA recibe la original.
   - Agentes (paso 00 de [salida-post-ejecucion](../archived/2612071513-salida-post-ejecucion/00-agentes.md)):
     - Claude Code (`PostToolUse`, `Bash|PowerShell`): `tool_response.stdout`. Con más de ~30.000 caracteres, Claude Code guarda la salida en su archivo y el hook recibe `stdout` cortado, con `persistedOutputPath` y `persistedOutputSize`: Unicorn lee ese archivo (hasta 32 MB). Responde `updatedToolOutput` con la respuesta original, solo `stdout` cambiado y sin los dos campos de salida guardada.
     - Pi (`tool_result` de `bash`/`powershell`, desde su extensión): `tool_response.stdout` con lo que Pi dejó y `persistedOutputPath` con su archivo de salida completa (`details.fullOutputPath`); responde `updatedToolOutput` como Claude Code y la extensión cambia el texto de `content`.
     - Copilot CLI (`postToolUse`, `bash|powershell`): `toolArgs` es texto JSON y la salida está en `toolResult.textResultForLlm`. Responde `modifiedResult`.
     - Quedan afuera los que no pueden reemplazar la salida: Codex, Qwen y Cursor (solo agregan contexto, que suma tokens), Gemini (el reemplazo le llega a la IA como `Tool result blocked`, un error) y OpenCode (plugin JS con una API que cambió entre v1 y v2).
   - Cuándo interviene (`after::reduce`):
-    - El 60 % de las líneas son `archivo:línea:texto` o rutas (se decide con una muestra de 200 líneas), y son al menos 5. Las demás líneas (encabezados del script, otra salida) se entregan tal cual, en su orden, arriba (`-- N lines of other output, as is:`).
+    - El 60 % de las líneas son `archivo:línea:texto` o rutas (se decide con una muestra de 200 líneas), y son al menos 5. Las demás líneas (encabezados del script, otra salida) se entregan tal cual, en su orden, arriba (`-- N lines of other output, as is:` y luego `-- the rest:`). Con menos de 5 se corta antes de mirar el disco. Al achicar, esas líneas, la cabecera y el aviso de lo ya visto se descuentan del tope, y la cabecera cuenta solo las coincidencias o rutas.
     - La mitad de una muestra de 30 rutas existe, desde `cwd` o desde una carpeta que nombra el comando (`Get-ChildItem crates -Recurse -Name`).
   - No interviene si el comando ya usa `unicorn`, ni si la respuesta está interrumpida o falló. Tablas, logs, texto sin rutas y rutas de otra carpeta tampoco se tocan.
   - Qué hace, según el tamaño (`Output::after_budget`):
@@ -57,6 +57,12 @@ El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|
 - **`session-start`:** `additionalContext` = `run::guide()` y, con la memoria de sesiones activada y temas abiertos en el proyecto, la línea `-- session memory: …` ([memoria.md](memoria.md#memoria-de-sesiones)).
 - Ante cualquier error o evento desconocido no imprime nada y sale con 0: el agente sigue con su comando. El comando reescrito usa `unicorn` si está en el PATH; si no, la ruta del binario (sin espacios).
 - El JSON del evento se parsea una vez (`respond_to`) y sirve para responder y para anotar el evento de memoria.
+- **Qué y cómo, separados** (`hook/`): `mod.rs` decide (`pre_tool`, `post_tool_main` y `session_start` devuelven un `Answer`: `Deny`, `Rewrite`, `Context` o `Replace`, sin formato); `agent.rs` es el único con el protocolo de cada agente (`Agent::render` escribe el JSON, `Agent::shell` la shell de su terminal, `shell_run` lee el evento de un comando ya corrido); `tools.rs` las herramientas nativas que se niegan (`tools::denial` da el motivo con el comando de Unicorn). Un formato nuevo o cambiado se toca solo en `render`.
+- **Decisión:** `respond_to` devuelve `Decision` (`Result<(tipo, Value), Pass>`): la respuesta ya en el formato del agente o el motivo por el que no responde (`Pass`: hook o agente desconocido, sin evento, sin `tool_name`, no es terminal, comando no reescribible…). `Unsupported` sale de un solo lugar: `render` cuando el agente no admite esa respuesta (Copilot en `pre-tool`, reemplazar la salida en quien no lo permite). `hook::answer` es el único que la registra e imprime; un stdout cerrado no hace panic.
+
+## Diagnóstico con `dev-log`
+
+Con una compilación `--debug` (`--features dev-log`), cada llamada deja en `~/.unicorn/logs/dev.jsonl` ([estado.md](estado.md)) una línea por paso, con `pid`, `proc` (`hook pre-tool`…) y `ms` desde el arranque: `start` (argv, cwd, exe, versión) → `input` (bytes, ms de lectura, error, si es JSON y el evento completo en `payload`) → `decision` (`kind`: `pass` con `reason`, o `deny`/`rewrite`/`context`/`replace` con la respuesta) → `output` (bytes, error de escritura) → `after` (ms de `record_tool`, `record_reduced` o la línea de memoria de sesiones) → `end` (código). En `post-tool`, además `reduce` (ms, comando, tokens antes y después). Un panic deja `panic` con mensaje y `archivo:línea`. Si un `pid` tiene `start` y no `end`, el proceso se colgó o lo cortaron; ese es el caso del aviso de Claude Code «a hook gave no usable answer».
 
 ## Qué escribe el Manager (`hooks.go`, `clients.go`)
 

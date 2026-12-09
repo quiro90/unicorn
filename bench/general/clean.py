@@ -16,6 +16,9 @@ def clean(run, dry_run=False):
         raise ValueError('Indicá la carpeta externa RUN de la corrida.')
     state = json.loads((run / 'run.json').read_text(encoding='utf-8'))
     work_root = Path(state['work_root'])
+    # Un run.json alterado no puede llevar el borrado a otra raíz: la corrida cuelga de su raíz.
+    if run.parent != work_root.resolve() / 'runs':
+        raise ValueError(f'La corrida no está en {work_root / "runs"}')
     targets = []
     for field in ('corpus', 'profiles'):
         path = Path(state[field])

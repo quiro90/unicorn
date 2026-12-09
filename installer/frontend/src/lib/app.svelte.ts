@@ -8,8 +8,6 @@ import { ManagerCloseRequested, ManagerLog, ManagerProgress } from '../../bindin
 import { errorText } from './errors'
 import { Pending } from './pending.svelte'
 
-export { errorText }
-
 export type Lang = 'es' | 'en'
 export type Page = 'home' | 'agents' | 'api' | 'stats' | 'memory' | 'installed' | 'settings' | 'advanced'
 
@@ -251,13 +249,14 @@ class AppState {
   toggleMaximise = () => Window.ToggleMaximise()
   // con una operación en curso no se cierra: dejaría una descarga o una calibración a medias
   // (Go también cancela el cierre desde el sistema); un cambio con Deshacer pendiente se guarda
-  // ya, sin preguntar; con cambios sin aplicar, se pregunta
+  // ya, sin preguntar (si no se pudo guardar, no se cierra: el aviso de error queda a la vista);
+  // con cambios sin aplicar, se pregunta
   close = async () => {
     if (this.op?.running) {
       this.say(this.t('Esperá a que termine la operación en curso.', 'Wait for the running operation to finish.'), true)
       return
     }
-    await this.pending.flush()
+    if (!(await this.pending.flush())) return
     if (this.unsaved) this.leaving = { close: true }
     else this.closeNow()
   }

@@ -30,3 +30,9 @@ Estado del cambio: **done** (2026-12-09). Pedido por el usuario el 2026-12-09 (�
 Cambio chico de un solo paso, inline (ver contrato de especificación):
 
 1. Corregir `reference()` en `bench/general/godot.py` para resolver constantes `NULL_*_DRIVER` del mismo archivo y agregar los tests en `bench/general/test_general.py`. Estado: **done** (2026-12-09). La corrida con `--allow-credit` que siguió es trabajo del usuario, fuera de este cambio.
+
+## Cierre (2026-12-09)
+
+- Paso único hecho y verificado (test de `reference()` y preflight de 8 casos sin crédito).
+- Docs: sin cambios en `.litespec/docs/`; el ajuste es interno de `bench/general/godot.py`.
+- Archivo autorizado por el usuario el 2026-12-09 («archivemos esos 4, estuve probando esta todo OK (puedes marcar y archivar)»).

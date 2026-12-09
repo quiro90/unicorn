@@ -41,6 +41,7 @@ Cargar los modelos cuesta ~0,2 s (code) y ~0,7 s (multilingual) por proceso. El 
 - **Respaldo:** cualquier falla (canal, sandbox que bloquea procesos de fondo, daemon caído o lento; los named pipes no tienen tiempos de espera, así que cada pedido corre en un hilo con tope de 20 s) → el cliente calcula en su proceso. La salida es idéntica con y sin daemon (medido).
 - **Medido:** prosa y web de ~0,85 s a ~0,1 s; la primera consulta cuesta como sin daemon.
 - El instalador lo cierra (`unicorn engine --stop`) antes de reemplazar el binario y al desinstalar.
+- **Diagnóstico** (`dev-log`, [benchmarks.md](benchmarks.md#features-de-compilación-para-medir)): el cliente registra cada pedido (`engine call`: tipo, ms, error), el lanzamiento (`engine spawn`) y la conexión (`engine connect`); el daemon, su inicio y su fin (`serve`, `exit` con el motivo), cada pedido atendido (`handled`), la carga de un modelo (`load`) y otra versión (`other_build`). `neural` registra la carga en el proceso cuando el daemon no respondió (`in_process`) y la búsqueda que siguió solo léxica (`lexical_only`).
 
 El código está en `neural.rs` (configuración, `Model`, `Blink`, `Engines`, `similarities`, `embed`, `retrieve`), `engine.rs` (daemon; el protocolo usa `neural::Model` como `"code"`/`"text"`) y `semantic.rs`.
 

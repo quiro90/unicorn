@@ -36,3 +36,18 @@ class CleanupTest(unittest.TestCase):
             self.assertFalse(profiles.exists())
             self.assertTrue(auth.is_dir())
             self.assertEqual(report.read_text(), 'evidence')
+
+    def test_refuse_a_manifest_that_points_to_another_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            name = '2026-12-08_12-00-00Z_codex_model_abc'
+            run = root / 'runs' / name
+            other = root / 'other'
+            corpus = other / 'corpus' / name
+            for folder in (run, corpus, other / 'profiles' / name):
+                folder.mkdir(parents=True)
+            state = dict(corpus=str(corpus), profiles=str(other / 'profiles' / name), work_root=str(other))
+            (run / 'run.json').write_text(json.dumps(state))
+            with self.assertRaises(ValueError):
+                clean(run)
+            self.assertTrue(corpus.exists())

@@ -60,6 +60,19 @@ enum Request {
     Stop,
 }
 
+impl Request {
+    /// El nombre del pedido, para el registro de diagnóstico.
+    fn kind(&self) -> &'static str {
+        match self {
+            Request::Info { .. } => "info",
+            Request::Query { .. } => "query",
+            Request::Documents { .. } => "documents",
+            Request::Status => "status",
+            Request::Stop => "stop",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Default)]
 struct Reply {
     error: Option<String>,
@@ -191,8 +204,21 @@ pub fn serve(
     load: impl Fn(Model) -> Result<SharedEngine> + Send + Sync + 'static,
 ) -> Result<()> {
     let Some(listener) = endpoint.listen()? else {
+        crate::dev_log!(
+            engine,
+            serve {
+                outcome: "already_running"
+            }
+        );
         return Ok(());
     };
+    crate::dev_log!(
+        engine,
+        serve {
+            outcome: "listening",
+            idle_secs: idle.as_secs()
+        }
+    );
     let state = Arc::new(Server {
         build: build.to_owned(),
         idle,
@@ -204,6 +230,7 @@ pub fn serve(
     });
     loop {
         if state.stop.load(Ordering::SeqCst) {
+            crate::dev_log!(engine, exit { reason: "stop" });
             return Ok(());
         }
         match listener.accept() {
@@ -212,18 +239,37 @@ pub fn serve(
                 state.busy.fetch_add(1, Ordering::SeqCst);
                 let state = state.clone();
                 std::thread::spawn(move || {
-                    let _ = state.handle(stream);
+                    let watch = crate::devlog::Stopwatch::start();
+                    let handled = state.handle(stream);
+                    crate::dev_log!(
+                        engine,
+                        handled {
+                            ms: watch.ms(),
+                            error: crate::devlog::error(&handled),
+                            request: handled.ok(),
+                        }
+                    );
                     state.touch();
                     state.busy.fetch_sub(1, Ordering::SeqCst);
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 if state.busy.load(Ordering::SeqCst) == 0 && state.idle_for() >= idle {
+                    crate::dev_log!(engine, exit { reason: "idle" });
                     return Ok(());
                 }
                 std::thread::sleep(POLL);
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                crate::dev_log!(
+                    engine,
+                    exit {
+                        reason: "accept_error",
+                        error: e.to_string()
+                    }
+                );
+                return Err(e.into());
+            }
         }
     }
 }
@@ -249,9 +295,11 @@ impl Server {
         self.last_use.lock().unwrap().elapsed()
     }
 
-    fn handle(&self, mut stream: LocalSocketStream) -> Result<()> {
+    /// Atiende un pedido; devuelve qué pedido era.
+    fn handle(&self, mut stream: LocalSocketStream) -> Result<&'static str> {
         let _ = stream.set_recv_timeout(Some(REPLY_TIMEOUT));
         let request: Request = serde_json::from_slice(&read_frame(&mut stream)?)?;
+        let kind = request.kind();
         let (reply, vectors) = match self.answer(request) {
             Ok(done) => done,
             Err(e) => (
@@ -271,7 +319,7 @@ impl Server {
         }
         stream.write_all(&raw)?;
         stream.flush()?;
-        Ok(())
+        Ok(kind)
     }
 
     fn answer(&self, request: Request) -> Result<(Reply, Vec<Vec<f32>>)> {
@@ -286,6 +334,13 @@ impl Server {
             | Request::Documents { build, model, .. } => (build, *model),
         };
         if *build != self.build {
+            crate::dev_log!(
+                engine,
+                other_build {
+                    mine: self.build,
+                    theirs: build
+                }
+            );
             self.stop.store(true, Ordering::SeqCst);
             bail!("another binary: the daemon exits");
         }
@@ -311,7 +366,17 @@ impl Server {
         if let Some(e) = models.get(&model) {
             return Ok(e.clone());
         }
-        let engine = (self.load)(model)?;
+        let watch = crate::devlog::Stopwatch::start();
+        let loaded = (self.load)(model);
+        crate::dev_log!(
+            engine,
+            load {
+                model: model.name(),
+                ms: watch.ms(),
+                error: crate::devlog::error(&loaded),
+            }
+        );
+        let engine = loaded?;
         models.insert(model, engine.clone());
         Ok(engine)
     }
@@ -363,23 +428,24 @@ impl Remote {
             build: build.to_owned(),
             model,
         };
+        let watch = crate::devlog::Stopwatch::start();
         let reply = match call(endpoint, &info) {
-            Ok((reply, _)) => reply,
-            Err(_) => {
-                spawn()?;
-                let deadline = Instant::now() + wait;
-                loop {
-                    match call(endpoint, &info) {
-                        Ok((reply, _)) => break reply,
-                        Err(e) if Instant::now() >= deadline => return Err(e),
-                        Err(_) => std::thread::sleep(POLL),
-                    }
-                }
-            }
-        };
-        if let Some(e) = reply.error {
-            bail!("daemon: {e}");
+            Ok((reply, _)) => Ok(reply),
+            Err(_) => launch(endpoint, &info, spawn, wait),
         }
+        .and_then(|reply| match &reply.error {
+            Some(e) => bail!("daemon: {e}"),
+            None => Ok(reply),
+        });
+        crate::dev_log!(
+            engine,
+            connect {
+                model: model.name(),
+                ms: watch.ms(),
+                error: crate::devlog::error(&reply),
+            }
+        );
+        let reply = reply?;
         Ok(Self {
             endpoint: endpoint.clone(),
             build: build.to_owned(),
@@ -426,18 +492,54 @@ impl EmbedEngine for Remote {
     }
 }
 
+/// Lanza el daemon con `spawn` y le pide `info` hasta que responda o venza `wait`.
+fn launch(
+    endpoint: &Endpoint,
+    info: &Request,
+    spawn: impl FnOnce() -> Result<()>,
+    wait: Duration,
+) -> Result<Reply> {
+    let spawned = spawn();
+    crate::dev_log!(
+        engine,
+        spawn {
+            error: crate::devlog::error(&spawned)
+        }
+    );
+    spawned?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match call(endpoint, info) {
+            Ok((reply, _)) => return Ok(reply),
+            Err(e) if Instant::now() >= deadline => return Err(e),
+            Err(_) => std::thread::sleep(POLL),
+        }
+    }
+}
+
 /// Un pedido y su respuesta (con los vectores, si los trae), con tope de [`REPLY_TIMEOUT`]:
 /// un daemon colgado nunca deja colgada la búsqueda (si vence, el hilo queda y el proceso
 /// sigue cargando el modelo por su cuenta).
 fn call(endpoint: &Endpoint, request: &Request) -> Result<(Reply, Vec<Vec<f32>>)> {
+    let watch = crate::devlog::Stopwatch::start();
     let endpoint = endpoint.clone();
     let body = serde_json::to_vec(request)?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(exchange(&endpoint, &body));
     });
-    rx.recv_timeout(REPLY_TIMEOUT)
-        .unwrap_or_else(|_| bail!("the daemon did not answer in time"))
+    let answered = rx
+        .recv_timeout(REPLY_TIMEOUT)
+        .unwrap_or_else(|_| bail!("the daemon did not answer in time"));
+    crate::dev_log!(
+        engine,
+        call {
+            request: request.kind(),
+            ms: watch.ms(),
+            error: crate::devlog::error(&answered),
+        }
+    );
+    answered
 }
 
 fn exchange(endpoint: &Endpoint, body: &[u8]) -> Result<(Reply, Vec<Vec<f32>>)> {
@@ -738,5 +840,42 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(status(&endpoint).is_none());
         assert!(!stop(&endpoint));
+    }
+
+    #[cfg(feature = "dev-log")]
+    #[test]
+    fn with_dev_log_the_client_leaves_its_calls() {
+        let endpoint = Endpoint::of(&home());
+        let (failed, lines) = crate::devlog::capture::events(|| {
+            Remote::connect(&endpoint, Model::Code, "b1", no_spawn, Duration::ZERO).is_err()
+        });
+        assert!(failed);
+        let events: Vec<&str> = lines.iter().map(|l| l["event"].as_str().unwrap()).collect();
+        assert_eq!(events, ["call", "spawn", "connect"]);
+        assert_eq!(lines[0]["request"], "info");
+        assert!(lines[0]["error"].is_string());
+        assert!(lines[1]["error"].as_str().unwrap().contains("no se lanza"));
+        assert_eq!(lines[2]["error"], lines[1]["error"]);
+
+        let (daemon, _) = start(&endpoint, Duration::from_secs(5));
+        let (connected, lines) = crate::devlog::capture::events(|| {
+            Remote::connect(
+                &endpoint,
+                Model::Code,
+                "b1",
+                no_spawn,
+                Duration::from_secs(5),
+            )
+            .is_ok()
+        });
+        assert!(connected);
+        let last = lines.last().unwrap();
+        assert_eq!(
+            (&last["event"], &last["model"]),
+            (&"connect".into(), &"code".into())
+        );
+        assert!(last["error"].is_null());
+        assert!(stop(&endpoint));
+        daemon.join().unwrap().unwrap();
     }
 }

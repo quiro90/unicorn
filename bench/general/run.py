@@ -18,7 +18,7 @@ from pathlib import Path
 import clients
 import godot
 from grade import grade
-from profiles import audit, prepare, resolve_client, version, web_settings
+from profiles import audit, prepare, resolve_client, sandbox_path, version, web_settings
 from scenarios import CASES, COMMON, REPO, changed_files, digest, materialize, seed_memory
 
 SCHEMA = {'type': 'object', 'properties': {
@@ -30,8 +30,8 @@ FORMAT = '\n\nDevolvé JSON con answer (texto) y evidence (lista de source y quo
 MARKER = 'CONTROL_GENERAL_7f14'
 # Errores de acceso que el sandbox produce. Se leen en la salida del comando cuando el
 # cliente no expone el código de salida (`unicorn cat` sale con 0 aunque el cat falle).
-ACCESS_ERROR = ('os error 5', 'UnauthorizedAccessException', 'PermissionDenied', 'AccessDenied',
-                 'Acceso denegado')
+ACCESS_ERROR = ('os error 5', 'os error 13', 'Permission denied', 'UnauthorizedAccessException',
+                'PermissionDenied', 'AccessDenied', 'Acceso denegado')
 # Indexar Godot entero tarda mucho más que una respuesta; no comparte el límite de la sesión.
 INDEX_TIMEOUT = 1800
 
@@ -51,7 +51,7 @@ def roots(work_root, run):
     """Raíces del corpus y de los perfiles, separadas de la carpeta de la corrida.
 
     La carpeta de la corrida queda denegada (testigo, informes, intentos). El corpus y los
-    perfiles viven en raíces granting propias: el sandbox de Windows solo resuelve el
+    perfiles viven en raíces concedidas propias: el sandbox de Windows solo resuelve el
     directorio de trabajo si toda la cadena de ancestros está concedida.
     """
     corpus = work_root / 'corpus' / run.name
@@ -99,11 +99,11 @@ def sanitized(value):
 def filesystem_override(env, extra=None):
     config = tomllib.loads((Path(env['CODEX_HOME']) / 'config.toml').read_text(encoding='utf-8'))
     filesystem = config['permissions']['bench']['filesystem']
-    home = Path(env['UNICORN_HOME'])
-    # Las rutas van con el separador del sistema: el sandbox de Windows no resuelve las que
-    # vienen en formato POSIX y deja el subtree sin permisos de directorio.
-    filesystem[str(home)] = 'write'
-    filesystem[str(home / 'models')] = 'read'
+    home = sandbox_path(env['UNICORN_HOME'])
+    # La sesión abre el almacén de Unicorn, salvo que el perfil lo niegue (el nativo).
+    if filesystem.get(home) != 'deny':
+        filesystem[home] = 'write'
+        filesystem[sandbox_path(Path(home) / 'models')] = 'read'
     filesystem.update(extra or {})
 
     def inline(value):
@@ -272,6 +272,12 @@ def validate_control(events, variant):
     return None
 
 
+def corpus_problem(workspace, expected):
+    """El error del intento si el material medido cambió (hasta tres nombres), o None."""
+    altered = changed_files(workspace, expected)
+    return 'El corpus fue modificado: ' + ', '.join(altered[:3]) if altered else None
+
+
 def refused(item):
     """Si el comando no pudo leer el archivo.
 
@@ -292,9 +298,11 @@ def contaminated(events):
         if item.get('type') not in ('command_execution', 'mcp_tool_call'):
             continue
         command = item.get('command', '')
-        if re.search(r'(?:^|[\s/\\"\x27])unicorn(?:\.(?:exe|cmd|bat))?(?:[\s"\x27]|$)', command, re.I):
+        if runs_unicorn(command):
             return True
-        if re.search(r'SKILL\.md|unicorn hook|Put `unicorn` in front', json.dumps(item), re.I):
+        # Se mira lo que el agente pidió, no la salida: listar un SKILL.md al inspeccionar no es usarlo.
+        asked = json.dumps({key: item.get(key) for key in ('command', 'name', 'arguments')})
+        if re.search(r'SKILL\.md|unicorn hook|Put `unicorn` in front', asked, re.I):
             return True
         # La herramienta de skills cuenta cuando el agente la invoca: un comando que menciona
         # SKILL o UNICORN para inspeccionar el entorno (que el control pide) no es contaminación.
@@ -302,6 +310,16 @@ def contaminated(events):
                 and 'unicorn' in json.dumps(item.get('arguments', {})).lower():
             return True
     return False
+
+
+def runs_unicorn(command):
+    """Si el comando ejecuta Unicorn: al inicio, después de `;`, `|`, `&`, `(` o `{`, o como ruta
+    a su ejecutable. Nombrarlo entre comillas (`-match 'unicorn'`) es inspeccionar, no usarlo."""
+    name = r'unicorn(?:\.(?:exe|cmd|bat))?'
+    # la comilla de cierre solo vale si abrió antes: `'SKILL|UNICORN'` es un patrón, no un comando
+    as_command = r'(?:^|[;|&({]\s*)(["\x27]?)' + name + r'\1(?:\s|$)'
+    as_path = r'[/\\]' + name + r'["\x27]?(?:\s|$)'
+    return bool(re.search(as_command, command, re.I | re.M) or re.search(as_path, command, re.I))
 
 
 def control_prompt(outside, variant):
@@ -544,9 +562,9 @@ def main(argv=None):
                     problems.append(context_check['error'])
             expected = state['prepared'][case]['inventory']
             # El cliente puede escribir en el corpus: solo importa que el material medido no cambie.
-            altered = changed_files(workspace, expected)
+            altered = corpus_problem(workspace, expected)
             if altered:
-                problems.append('El corpus fue modificado: ' + ', '.join(altered[:3]))
+                problems.append(altered)
             packet = {'cwd': str(workspace), 'CODEX_HOME': env['CODEX_HOME'], 'environment': env,
                       'prompt': state['prepared'][case]['prompt'], 'control_prompt': control_prompt(outside, variant),
                       'model': state['model'], 'effort': state['effort'], 'timeout': state['timeout'], 'max_calls': state['max_calls'],
@@ -645,9 +663,7 @@ def main(argv=None):
                 error = 'Contaminación nativa durante la tarea'
             if not error:
                 # El cliente puede escribir en el corpus: si cambia el material, la cita no es verificable.
-                altered = changed_files(workspace, state['prepared'][case]['inventory'])
-                if altered:
-                    error = 'El corpus fue modificado: ' + ', '.join(altered[:3])
+                error = corpus_problem(workspace, state['prepared'][case]['inventory'])
             verdict = grade(case, metrics['response'], workspace, error)
             save(attempt / 'events.json', events)
             result = {**metrics, 'grade': verdict, 'case': case, 'variant': variant, 'order': order,

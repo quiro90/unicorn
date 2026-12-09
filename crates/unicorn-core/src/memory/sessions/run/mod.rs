@@ -20,7 +20,6 @@ use super::ready::{Ready, blocks_in, explore};
 use super::round::{self, Tally, process};
 use super::store::{self, Store};
 use super::topics::{self, Event as TopicEvent};
-use super::trace::{self, Event, Stop};
 use crate::config::Sessions;
 use crate::system::Power;
 
@@ -167,19 +166,35 @@ fn work(
     summary: &mut Summary,
 ) -> Result<()> {
     let ready_blocks = summary.pending;
-    trace::trace(
-        dir,
-        Event::Start {
+    crate::dev_log!(
+        sessions,
+        start {
             ready: ready_blocks,
             while_away: cfg.while_away,
-        },
+        }
     );
     let mut model = Model::start(dir, cfg, deps)?;
     let stop = rounds(store, &mut model, ready, summary)?;
-    trace::trace(dir, Event::Stop { reason: stop });
+    crate::dev_log!(sessions, stop { reason: stop });
     summary.stepped_down = model.stepped_down.take();
     summary.load_ms = model.load.as_millis() as u64;
     Ok(())
+}
+
+/// Por qué terminaron las tandas de una corrida.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "dev-log",
+    derive(serde::Serialize),
+    serde(rename_all = "snake_case")
+)]
+enum Stop {
+    /// No quedó nada listo.
+    Done,
+    /// `pace` no dejó seguir: volvió la persona, se pasó el tiempo o la opción está apagada.
+    Paced,
+    /// Falló un bloque: lo reintenta la próxima corrida.
+    Failed,
 }
 
 /// Las tandas con el modelo ya levantado: la base y, mientras `pace` lo permita, las extra, cada
@@ -195,12 +210,12 @@ fn rounds(
     let mut round = Round::Base;
     loop {
         let tally = process(store, model, &ready, deps.now(), round)?;
-        trace::trace(
-            model.dir,
-            Event::Round {
+        crate::dev_log!(
+            sessions,
+            round {
                 round,
                 blocks: tally.blocks,
-            },
+            }
         );
         summary.pending = blocks_in(&ready) - tally.blocks - tally.failed;
         summary.add(&tally);

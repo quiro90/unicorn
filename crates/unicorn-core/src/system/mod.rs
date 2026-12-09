@@ -24,7 +24,7 @@ pub use windows::{free_ram, idle_seconds, power};
 
 /// De qué se alimenta la PC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "dev-pace", derive(serde::Serialize))]
+#[cfg_attr(feature = "dev-log", derive(serde::Serialize))]
 pub enum Power {
     /// Enchufada, o un equipo sin batería.
     Ac,

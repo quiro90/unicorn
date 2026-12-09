@@ -7,10 +7,12 @@ license.workspace = true
 [features]
 # Solo para pruebas: `Client::new` deja pasar 127.0.0.1. Nunca se activa en una compilación normal.
 test-loopback = []
-# Solo para medir en desarrollo la memoria de sesiones (`sessions::pace`): ausencia a 1 min y
-# registro `memory/sessions-pace.jsonl`. Nunca se activa en una compilación normal; ver
-# `.litespec/docs/benchmarks.md`.
+# Solo para medir en desarrollo la memoria de sesiones (`sessions::pace`): la ausencia cuenta desde
+# 1 min. Nunca se activa en una release; ver `.litespec/docs/benchmarks.md`.
 dev-pace = []
+# Solo para diagnosticar en desarrollo: registro de eventos en `logs/dev.jsonl` (`devlog`). Sin la
+# feature no queda nada en el binario. Nunca se activa en una release; ver `.litespec/docs/benchmarks.md`.
+dev-log = []
 
 [dependencies]
 anyhow.workspace = true

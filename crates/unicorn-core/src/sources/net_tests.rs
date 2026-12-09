@@ -457,3 +457,29 @@ fn documents_by_url_become_markdown() {
         "{err:#}"
     );
 }
+
+#[cfg(feature = "dev-log")]
+#[test]
+fn with_dev_log_each_fetch_is_logged_without_its_headers() {
+    let server = open_site(|_, _| Reply::new(200, "hola"));
+    let src = client()
+        .source("t", policy())
+        .with_auth("x-api-key", "secreto-123");
+    let ((), lines) = crate::devlog::capture::events(|| {
+        src.get(&server.url("/a")).unwrap();
+        src.get(&server.url("/a")).unwrap();
+    });
+    let fetches: Vec<_> = lines.iter().filter(|l| l["event"] == "fetch").collect();
+    assert_eq!(fetches.len(), 2);
+    assert_eq!(
+        (&fetches[0]["source"], &fetches[0]["method"]),
+        (&"t".into(), &"GET".into())
+    );
+    assert_eq!(
+        (&fetches[0]["cached"], &fetches[1]["cached"]),
+        (&false.into(), &true.into())
+    );
+    assert_eq!(fetches[0]["bytes"], 4);
+    assert!(fetches[0]["url"].as_str().unwrap().ends_with("/a"));
+    assert!(lines.iter().all(|l| !l.to_string().contains("secreto-123")));
+}

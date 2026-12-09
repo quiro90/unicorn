@@ -3,7 +3,8 @@
   // la nota del cliente (aprobar los hooks, reiniciar) o el bloque de hooks para agregar a mano.
   import { Clipboard } from '@wailsio/runtime'
   import type { NextStep } from '../../bindings/github.com/quiro90/unicorn/installer'
-  import { app, errorText } from '../lib/app.svelte'
+  import { app } from '../lib/app.svelte'
+  import { errorText } from '../lib/errors'
   import Icon from './Icon.svelte'
 
   let { steps }: { steps: NextStep[] } = $props()

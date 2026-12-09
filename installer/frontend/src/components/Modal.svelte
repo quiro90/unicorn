@@ -1,7 +1,3 @@
-<script module lang="ts">
-  let opened = 0
-</script>
-
 <script lang="ts">
   // Diálogo modal: atrapa el foco mientras está abierto; la cruz, Esc o un clic en el fondo lo
   // cierran, y al cerrarse devuelve el foco a donde estaba. `large` es para ver y gestionar
@@ -18,7 +14,7 @@
   } = $props()
   let box: HTMLDivElement
   // los diálogos se pueden encimar (un tema sobre la lista de temas): cada título con su id
-  const titleId = `modal-title-${++opened}`
+  const titleId = $props.id()
   const focusable = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
   onMount(() => {

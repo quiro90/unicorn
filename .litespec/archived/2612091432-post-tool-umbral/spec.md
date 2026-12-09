@@ -38,3 +38,10 @@ Cambio chico, inline:
 2. `run/after.rs`: reordenar bajo el disparador, achicar arriba, salidas mixtas. Estado: **done**.
 3. Manager: `step` en `Setting`, texto de la clave nueva. Estado: **done**.
 4. Docs (`hook.md`, `cli.md`, `instalador.md`) y verificación (`cargo fmt`, `clippy`, `cargo test`, `npm run check && npm run build`, `gofmt`, `go vet`, `go test`). Estado: **done**.
+
+## Cierre (2026-12-09)
+
+- Los 4 pasos hechos y verificados; la revisión estática de HEAD confirma que no quedan `LARGE_FACTOR`, `MIN_SAVING` ni la heurística de pasos del Manager.
+- Docs: `hook.md`, `cli.md` e `instalador.md`.
+- Lo que la revisión de calidad encontró (`after.rs` largo, recorrido de `Found` repetido, cabecera y tope en salidas mixtas, tests de borde) pasa a un spec nuevo.
+- Archivo autorizado por el usuario el 2026-12-09 («archivemos esos 4, estuve probando esta todo OK (puedes marcar y archivar)»).

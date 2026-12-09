@@ -122,20 +122,35 @@ func TestMemoryErrorsFromTheBinaryReachTheWindow(t *testing.T) {
 }
 
 func TestSessionsEditsReachTheBinaryWithTheirArguments(t *testing.T) {
-	fake := &fakeMemory{}
+	fake := &fakeMemory{reply: map[string]string{"sessions-edit": `{"edited":true}`}}
 	s := memoryService(t, fake)
 	if err := s.SessionsRenameTopic(4, "Interfaz «gráfica»"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SessionsRenameTopic(5, "-x"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SessionsEditNote(9, []SessionsLineEdit{{ID: 12, Text: "Se eligió \"iced\""}, {ID: 13}}); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{
-		{"memory", "sessions-edit", "--topic", "4", "--title", "Interfaz «gráfica»"},
+		{"memory", "sessions-edit", "--topic", "4", "--title=Interfaz «gráfica»"},
+		{"memory", "sessions-edit", "--topic", "5", "--title=-x"},
 		{"memory", "sessions-edit", "--note", "9", "--lines", `[{"id":12,"text":"Se eligió \"iced\""},{"id":13,"text":""}]`},
 	}
 	if !slices.EqualFunc(fake.calls, want, slices.Equal) {
 		t.Fatalf("comandos\n%q\nquería\n%q", fake.calls, want)
+	}
+}
+
+func TestSessionsEditOfSomethingGoneIsAnError(t *testing.T) {
+	fake := &fakeMemory{reply: map[string]string{"sessions-edit": `{"edited":false}`}}
+	s := memoryService(t, fake)
+	if err := s.SessionsRenameTopic(4, "x"); err == nil {
+		t.Fatal("un tema que ya no existe tiene que dar error")
+	}
+	if err := s.SessionsEditNote(9, []SessionsLineEdit{{ID: 1, Text: "y"}}); err == nil {
+		t.Fatal("una nota que ya no existe tiene que dar error")
 	}
 }
 

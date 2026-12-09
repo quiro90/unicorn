@@ -14,7 +14,7 @@
 //! often_used_max = 3      # archivos de `-- often used with:` (0 = sin sugerencias)
 //! massive_trigger = 9     # salida masiva: desde 9 × su tope normal (4 a 12)
 //! massive_factor = 2.5    # techo de una salida masiva: 2,5 × su tope normal (2 a 4, de a 0,5)
-//! after_trigger = 1.2     # post-tool: hasta 1,2 × total_tokens solo reordena; más, achica (1 a 2,5)
+//! after_trigger = 1.2     # post-tool: hasta 1,2 × total_tokens solo reordena; más, achica (1 a 2,5, de a 0,1)
 //!
 //! [search]
 //! max_files = 300         # archivos de la salida que se rankean

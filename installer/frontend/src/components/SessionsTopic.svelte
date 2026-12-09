@@ -132,7 +132,6 @@
   .title.edit :global(.inline-edit) { flex: 1 }
   .plain { padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: text; min-width: 0 }
   .plain:disabled { cursor: default }
-  .meta { font-size: 11px; word-break: break-all }
   .warn { color: #a15c00 }
   .note { border-top: 1px solid var(--line); padding: 10px 0 }
   .note-head { display: flex; align-items: center; justify-content: space-between; gap: 8px }

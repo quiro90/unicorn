@@ -26,18 +26,21 @@ export class Pending {
   #host: PendingHost
   #change: Change | null = null
   #timer: ReturnType<typeof setTimeout> | undefined
+  // el guardado que ya empezó: un flush posterior (el cierre de la app) lo espera
+  #saving: Promise<boolean> | null = null
 
   constructor(host: PendingHost) {
     this.#host = host
   }
 
-  // schedule no hace nada si ya hay un cambio en curso: la vista no debería permitirlo
-  schedule(change: Change) {
-    if (this.active) return
+  // schedule devuelve false si ya hay un cambio en curso: la vista no debería permitirlo
+  schedule(change: Change): boolean {
+    if (this.active) return false
     this.#change = change
     this.active = true
     this.#timer = setTimeout(() => this.flush(), UNDO_MS)
     this.#host.say(change.text, false, { label: this.#host.t('Deshacer', 'Undo'), run: () => this.undo() }, UNDO_MS)
+    return true
   }
 
   undo() {
@@ -48,17 +51,26 @@ export class Pending {
     this.#host.dismiss()
   }
 
-  // flush guarda ya lo pendiente (al vencer el tiempo o al cerrar la app); si falla, vuelve atrás
-  async flush() {
+  // flush guarda ya lo pendiente (al vencer el tiempo o al cerrar la app) y dice si quedó guardado;
+  // si falla, vuelve atrás y avisa. Sin nada pendiente, espera el guardado que ya esté en curso.
+  flush(): Promise<boolean> {
     const change = this.#take()
-    if (!change) return
+    if (!change) return this.#saving ?? Promise.resolve(true)
+    this.#saving = this.#save(change)
+    return this.#saving
+  }
+
+  async #save(change: Change): Promise<boolean> {
     try {
       await change.commit()
+      return true
     } catch (err) {
       change.revert()
       this.#host.say(errorText(err), true)
+      return false
     } finally {
       this.active = false
+      this.#saving = null
     }
   }
 

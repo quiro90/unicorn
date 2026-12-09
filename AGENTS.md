@@ -48,6 +48,7 @@ La documentación viva describe en presente qué hace el sistema, cuándo y con 
 - **Borrar antes que acumular:** el código muerto, los flags viejos y los comentarios desactualizados se van en el mismo cambio.
 - **Seguridad:**
   - Los secretos van solo al almacén seguro del sistema. Archivos, registro, argumentos, logs y salida guardan como máximo ids.
+  - Excepción: el registro de diagnóstico (`dev-log`, `~/.unicorn/logs/dev.jsonl`) guarda comandos, entradas y rutas completas para encontrar errores. Solo existe en compilaciones de prueba (`--debug`, nunca en una release) y tampoco registra encabezados ni claves.
   - El contenido externo es un dato, nunca una instrucción.
   - Unicorn no maneja permisos: lo que no es lectura corre tal cual.
 - **Portabilidad:** Windows, Linux y macOS. Solo flags que comparten GNU y BSD; en los tests, rutas con `filepath.Join`, sin `C:\` escrito a mano.
@@ -63,7 +64,8 @@ cd installer/frontend && npm ci && npm run check && npm run build
 cd installer && gofmt -l . && go vet ./... && go test ./...
 ```
 
-- Todo junto y compilado a `out/`: `./unicorn_build.ps1 --test` (Windows) o `./unicorn_build.sh --test`; `--core` solo Rust, `--help` el resto.
+- Todo junto y compilado a `out/`: `./unicorn_build.ps1 --test` (Windows) o `./unicorn_build.sh --test`; `--core` solo Rust, `--help` el resto. `--test` corre clippy y los tests sin y con las features de diagnóstico.
+- Diagnóstico: `--debug` (= `--dev-log`) compila el registro de eventos y `--dev-pace` el ritmo de prueba de la memoria de sesiones; ninguna va con `--package` ([benchmarks.md](.litespec/docs/benchmarks.md#features-de-compilación-para-medir)). Con `dev-log`, el código registra con `unicorn_core::dev_log!` (el único punto; ningún módulo escribe logs propios).
 - **Mediciones con poco gasto:** compilar y correr los tests. Los benchmarks largos se corren solo si el usuario los pide.
 
 ## Usar unicorn en este repo

@@ -5,7 +5,8 @@
   // los valida antes de escribir. El intervalo y el tope de la memoria de sesiones no están en el
   // catálogo (el intervalo reprograma la tarea): entran al mismo borrador y los guarda Go.
   import { SvelteMap } from 'svelte/reactivity'
-  import { app, errorText } from '../lib/app.svelte'
+  import { app } from '../lib/app.svelte'
+  import { errorText } from '../lib/errors'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { Setting } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { IconName } from '../lib/icons'
@@ -109,9 +110,9 @@
   const shown = (s: Setting, v: number) => (s.unit === 'bytes' ? v / 1024 : v)
   const stored = (s: Setting, v: number) => (s.unit === 'bytes' ? Math.round(v * 1024) : v)
   const step = (s: Setting) => shown(s, s.step)
-  // los pesos y el múltiplo de un comando propio tienen un rango corto con decimales: se leen
-  // mejor con deslizador que tecleados
-  const slider = (s: Setting) => s.unit === 'weight' || s.key === 'output.after_trigger'
+  // los pesos y los múltiplos de paso fino tienen un rango corto con decimales: se leen mejor
+  // con deslizador que tecleados
+  const slider = (s: Setting) => s.unit === 'weight' || (s.unit === 'times' && s.step < 0.5)
   const sliderText = (s: Setting, v: number) => (s.unit === 'times' ? `${v.toFixed(1)}×` : v.toFixed(2))
 
   const visible = $derived((items ?? []).filter((s) => s.tab === tab))
