@@ -3,16 +3,16 @@
   // por defecto: se pueden cambiar, volver a ellos o calibrar de nuevo. Tienen su propio Guardar
   // porque viven en `[sessions] args`, fuera del catálogo de `unicorn settings`.
   import { app } from '../lib/app.svelte'
-  import { errorText } from '../lib/errors'
+  import { attempt } from '../lib/actions'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { SessionsStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Icon from '../components/Icon.svelte'
-  import Modal from '../components/Modal.svelte'
+  import ConfirmDialog, { type Confirmation } from '../components/ConfirmDialog.svelte'
   import OperationInline from '../components/OperationInline.svelte'
 
   let status = $state<SessionsStatus | null>(null)
   let argsText = $state('')
-  let confirmCalibrate = $state(false)
+  let confirm = $state<Confirmation | null>(null)
 
   const running = $derived(status?.running != null)
   const saved = $derived((status?.args ?? []).join(' '))
@@ -20,28 +20,28 @@
   refresh()
 
   async function refresh() {
-    try {
+    await attempt(async () => {
       status = await ManagerService.SessionsStatus()
       argsText = saved
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
+    })
   }
 
   async function call(action: () => Promise<unknown>, done: string) {
-    try {
-      await action()
-      app.say(done)
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
+    await attempt(action, done)
     await refresh()
   }
 
-  async function recalibrate() {
-    confirmCalibrate = false
-    await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate(), 'advanced')
-    await refresh()
+  function askRecalibrate() {
+    confirm = {
+      title: app.t('¿Calibrar de nuevo?', 'Calibrate again?'),
+      text: app.t('Se prueban de nuevo las configuraciones de llama-server y se usan los flags elegidos (reemplazan los personalizados).', 'The llama-server settings are tried again and the chosen flags are used (they replace custom ones).'),
+      label: app.t('Calibrar', 'Calibrate'),
+      danger: false,
+      action: async () => {
+        await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate(), 'advanced')
+        await refresh()
+      },
+    }
   }
 </script>
 
@@ -59,20 +59,12 @@
   {/each}
   <div class="foot">
     <button type="button" class="btn" disabled={!status?.calibrated?.length} onclick={() => call(() => ManagerService.SessionsResetArgs(), app.t('Flags calibrados', 'Calibrated flags'))}>{app.t('Volver a lo calibrado', 'Back to calibrated')}</button>
-    <button type="button" class="btn" disabled={running || !!app.op?.running} onclick={() => (confirmCalibrate = true)}><Icon name="refresh" />{app.t('Calibrar de nuevo', 'Calibrate again')}</button>
+    <button type="button" class="btn" disabled={running || !!app.op?.running} onclick={askRecalibrate}><Icon name="refresh" />{app.t('Calibrar de nuevo', 'Calibrate again')}</button>
   </div>
   <OperationInline place="advanced" />
 </section>
 
-{#if confirmCalibrate}
-  <Modal title={app.t('¿Calibrar de nuevo?', 'Calibrate again?')} onclose={() => (confirmCalibrate = false)}>
-    <p>{app.t('Se prueban de nuevo las configuraciones de llama-server y se usan los flags elegidos (reemplazan los personalizados).', 'The llama-server settings are tried again and the chosen flags are used (they replace custom ones).')}</p>
-    {#snippet actions()}
-      <button type="button" class="btn" onclick={() => (confirmCalibrate = false)}>{app.t('Cancelar', 'Cancel')}</button>
-      <button type="button" class="btn primary" onclick={recalibrate}>{app.t('Calibrar', 'Calibrate')}</button>
-    {/snippet}
-  </Modal>
-{/if}
+<ConfirmDialog bind:request={confirm} />
 
 <style>
   h2 { display: flex; align-items: center; gap: 8px }

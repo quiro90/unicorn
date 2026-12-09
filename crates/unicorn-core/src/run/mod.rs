@@ -158,24 +158,15 @@ fn unsupported(cmd: &str) -> String {
     )
 }
 
-/// Patrones que escribió la IA (para saber qué busca).
+/// Patrones que escribió la IA (para saber qué busca). Los de las búsquedas de contenido salen de
+/// [`builtin::written`], la misma lectura que usa la ejecución.
 fn patterns(tool: Tool, parsed: &[Arg]) -> Vec<String> {
     let own = |v: Vec<&str>| v.into_iter().map(str::to_owned).collect::<Vec<_>>();
     match tool {
-        Tool::Rg | Tool::Grep | Tool::GitGrep => {
-            let e = args::values(parsed, &["-e", "--regexp"]);
-            if e.is_empty() {
-                own(args::positionals(parsed).into_iter().take(1).collect())
-            } else {
-                own(e)
-            }
-        }
-        Tool::SelectString => {
-            let p = args::values_ci(parsed, &["-pattern"]);
-            if p.is_empty() {
-                own(args::positionals(parsed).into_iter().take(1).collect())
-            } else {
-                own(p)
+        Tool::Rg | Tool::Grep | Tool::GitGrep | Tool::SelectString | Tool::Findstr => {
+            match builtin::written(tool, parsed) {
+                builtin::Written::Flags(p) | builtin::Written::Positional(p) => p,
+                builtin::Written::File | builtin::Written::Absent => vec![],
             }
         }
         Tool::Find => own(args::values(
@@ -183,14 +174,6 @@ fn patterns(tool: Tool, parsed: &[Arg]) -> Vec<String> {
             &["-name", "-iname", "-path", "-ipath"],
         )),
         Tool::GetChildItem => own(args::values_ci(parsed, &["-filter", "-include"])),
-        Tool::Findstr => {
-            let c = args::values(parsed, &["/c"]);
-            if c.is_empty() {
-                own(args::positionals(parsed).into_iter().take(1).collect())
-            } else {
-                own(c)
-            }
-        }
         Tool::Fd => own(args::positionals(parsed).into_iter().take(1).collect()),
         Tool::Tree => own(args::values(parsed, &["-P"])),
         _ => vec![],
@@ -210,16 +193,17 @@ fn words_search(tool: Tool, argv: &[String], words: &[String], cwd: &Path) -> Op
         return None;
     }
     let parsed = tool.scan(argv);
-    let has_pattern = match tool {
-        Tool::SelectString => !args::values_ci(&parsed, &["-pattern"]).is_empty(),
-        _ => !args::values(&parsed, &["-e", "--regexp", "-f", "--file"]).is_empty(),
+    let has_pattern = match builtin::written(tool, &parsed) {
+        // sin `-e`, el primer posicional es el patrón, salvo que sea una ruta que existe
+        // (`unicorn rg --words "…" src/`)
+        builtin::Written::Positional(_) => args::positionals(&parsed)
+            .first()
+            .is_some_and(|p| !content::exists(&cwd.join(p))),
+        builtin::Written::Flags(_) | builtin::Written::File => true,
+        // `rg --files` lista archivos: no lleva `-e`; `--words` ordena igual por `Intent`
+        builtin::Written::Absent => tool == Tool::Rg && args::has(&parsed, &["--files"]),
     };
-    // sin `-e`, el primer posicional es el patrón, salvo que sea una ruta que existe
-    // (`unicorn rg --words "…" src/`)
-    let first_is_pattern = args::positionals(&parsed)
-        .first()
-        .is_some_and(|p| !content::exists(&cwd.join(p)));
-    if has_pattern || first_is_pattern {
+    if has_pattern {
         return None;
     }
     // las palabras enteras, como las escribió la IA: `llama_decode` no se parte en `llama` y
@@ -323,7 +307,8 @@ fn local(
         });
     }
     // la intención sale de lo que escribió la IA, no de los sinónimos que sumó Unicorn
-    let mut intent = analyze::Intent::new(&patterns(tool, &typed), words, weight);
+    let mut intent =
+        analyze::Intent::new(&patterns(tool, &typed), words, weight).configured(config);
     // solo el patrón que escribió la IA identifica una definición; el armado con `--words` no
     if explicit
         && intent.has_ranking_words()
@@ -332,9 +317,6 @@ fn local(
     {
         intent.set_exact(&name, insensitive);
     }
-    // el motor semántico busca candidatos altos hasta llenar la etapa alta
-    intent.fill = config.output.max_candidates;
-    intent.search = config.search.clone();
     let shortcut = if tool.family() == Family::Read {
         shortcut(tool, &parsed, cwd)?
     } else {
@@ -367,19 +349,27 @@ fn local(
         config,
         after_run: false,
         recent: recent.as_ref(),
-        suggested: Default::default(),
     };
     note_found(&out.found);
-    let (text, shown) = match &out.found {
-        Found::Lines(hits) => paging.lines(hits),
-        Found::Files(files) => paging.files(files),
-        Found::Counts(counts) => paging.counts(counts),
-        Found::Content(c) if intent.words.is_empty() => {
-            (page::content_plain(&out, c, &config.output), vec![])
+    // solo las coincidencias llevan anexo, así que solo ellas sugieren
+    let (text, shown, suggested) = match &out.found {
+        Found::Lines(hits) => {
+            let page = paging.lines(hits);
+            (page.text, page.shown, page.suggested)
         }
-        Found::Content(c) => (paging.content(c), vec![]),
+        Found::Files(files) => {
+            let (text, shown) = paging.files(files);
+            (text, shown, vec![])
+        }
+        Found::Counts(counts) => {
+            let (text, shown) = paging.counts(counts);
+            (text, shown, vec![])
+        }
+        Found::Content(c) if intent.words.is_empty() => {
+            (page::content_plain(&out, c, &config.output), vec![], vec![])
+        }
+        Found::Content(c) => (paging.content(c), vec![], vec![]),
     };
-    let suggested = paging.suggested.take();
     if let Some(mut recent) = recent {
         recent.remember(Kind::Shown, &shown);
         recent.remember(Kind::Suggested, &suggested);
@@ -468,8 +458,6 @@ struct Paging<'a> {
     /// Lo que ya se le dio a este agente; `None` en la salida de un comando ya corrido, que
     /// maneja [`after`].
     recent: Option<&'a Recent>,
-    /// Lo que sugirió `-- often used with:` en esta página, para anotarlo en la memoria corta.
-    suggested: std::cell::RefCell<Vec<String>>,
 }
 
 impl Paging<'_> {
@@ -484,8 +472,8 @@ impl Paging<'_> {
         strikes::record(self.cwd, status, &self.config.strikes)
     }
 
-    /// La página de coincidencias y los archivos que quedaron a la vista.
-    fn lines(&self, hits: &[found::Hit]) -> (String, Vec<String>) {
+    /// La página de coincidencias, con lo que quedó a la vista y lo que sugirió.
+    fn lines(&self, hits: &[found::Hit]) -> page::LinesPage {
         let intent = self.intent;
         let mut ranked = analyze::rank_lines(hits, intent, self.cwd);
         let already = demote(&mut ranked.units, |u| u.path.as_str(), self.recent);
@@ -506,9 +494,10 @@ impl Paging<'_> {
             vec![]
         };
         let limits = &self.config.output;
+        let searched = status == Status::Ok && !self.after_run;
         let annex = |top: &[analyze::Unit]| {
-            if status != Status::Ok || self.after_run {
-                return vec![];
+            if !searched {
+                return page::Annex::default();
             }
             let mut lines = related::annex(
                 top,
@@ -519,10 +508,13 @@ impl Paging<'_> {
                 limits.related_max,
                 |q, texts| crate::neural::similarities(crate::neural::Model::Code, q, texts),
             );
-            lines.extend(self.memory_line(top, hits, &lines.join("\n")));
-            lines
+            let (line, suggested) = self
+                .memory_line(top, hits, &lines.join("\n"))
+                .map_or((None, vec![]), |(l, s)| (Some(l), s));
+            lines.extend(line);
+            page::Annex { lines, suggested }
         };
-        let (text, shown) = page::lines(
+        let mut page = page::lines(
             self.out,
             hits,
             &ranked,
@@ -533,17 +525,23 @@ impl Paging<'_> {
             &names,
             annex,
         );
-        (already.unwrap_or_default() + &text, shown)
+        // la memoria aprende de la etapa alta y de lo sugerido que se vio
+        if searched && !page.top.is_empty() {
+            crate::stats::note_memory(page.top.clone(), page.suggested.clone());
+        }
+        page.text = already.unwrap_or_default() + &page.text;
+        page
     }
 
-    /// La línea `-- often used with:` de la memoria de archivos, si hay algo verificado y no se
-    /// le sugirió ya a este agente. Anota lo mostrado y lo sugerido para que la memoria aprenda.
+    /// La línea `-- often used with:` de la memoria de archivos y las rutas que sugiere, si hay
+    /// algo verificado y no se le sugirió ya a este agente. No anota nada: lo hace
+    /// [`Paging::lines`] con lo que entró en la página.
     fn memory_line(
         &self,
         top: &[analyze::Unit],
         hits: &[found::Hit],
         also: &str,
-    ) -> Option<String> {
+    ) -> Option<(String, Vec<String>)> {
         let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut shown: Vec<String> = Vec::new();
         for path in top
@@ -555,14 +553,13 @@ impl Paging<'_> {
                 shown.push(path.clone());
             }
         }
-        let anchors: Vec<String> = top.iter().map(|u| u.path.clone()).collect();
         let fingerprint = crate::stats::current_fingerprint();
         let relates = |path: &str, text: &str| memory_relates(self.intent, path, text);
         let suggested_before = self
             .recent
             .map(|r| r.paths(Kind::Suggested))
             .unwrap_or_default();
-        let found = crate::memory::suggestion(&crate::memory::SuggestRequest {
+        crate::memory::suggestion(&crate::memory::SuggestRequest {
             cwd: self.cwd,
             shown: &shown,
             fingerprint: &fingerprint,
@@ -570,11 +567,7 @@ impl Paging<'_> {
             relates: &relates,
             max_shown: self.config.output.often_used_max,
             suggested_before: &suggested_before,
-        });
-        let (line, suggested) = found.map_or((None, vec![]), |(l, s)| (Some(l), s));
-        self.suggested.replace(suggested.clone());
-        crate::stats::note_memory(anchors, suggested);
-        line
+        })
     }
 
     /// La página de rutas y las que quedaron a la vista.
@@ -846,6 +839,49 @@ mod tests {
         let mut none = s(&["a.rs"]);
         assert_eq!(demote(&mut none, String::as_str, Some(&r)), None);
         assert_eq!(demote(&mut items, String::as_str, None), None);
+    }
+
+    #[test]
+    fn patterns_follow_the_tool_parser() {
+        let p = |tool: Tool, argv: &[&str]| patterns(tool, &tool.scan(&s(argv)));
+        assert_eq!(p(Tool::Rg, &["-e", "a", "-e", "b", "src"]), s(&["a", "b"]));
+        assert_eq!(p(Tool::Rg, &["decode", "src"]), s(&["decode"]));
+        // un listado o un archivo de patrones: la ruta no es el patrón
+        assert!(p(Tool::Rg, &["--files", "src"]).is_empty());
+        assert!(p(Tool::Rg, &["-f", "pats.txt", "src"]).is_empty());
+        assert_eq!(p(Tool::Grep, &["-r", "-e", "x", "."]), s(&["x"]));
+        assert_eq!(p(Tool::GitGrep, &["x"]), s(&["x"]));
+        assert_eq!(
+            p(Tool::SelectString, &["-Pattern", "a,b", "-Path", "f"]),
+            s(&["a", "b"])
+        );
+        assert_eq!(p(Tool::SelectString, &["foo", "f.txt"]), s(&["foo"]));
+        assert_eq!(
+            p(Tool::Findstr, &["/c:fn decode", "a.rs"]),
+            s(&["fn decode"])
+        );
+        assert_eq!(p(Tool::Findstr, &["decode", "a.rs"]), s(&["decode"]));
+        assert!(p(Tool::Findstr, &["/g:pats.txt", "a.rs"]).is_empty());
+    }
+
+    #[test]
+    fn a_patterns_file_keeps_the_paths_as_the_scope() {
+        let parsed = Tool::Rg.scan(&s(&["-f", "pats.txt", "src"]));
+        let scope = builtin::search_scope(Tool::Rg, &parsed).unwrap();
+        assert_eq!(scope.roots, s(&["src"]));
+        let listing = Tool::Rg.scan(&s(&["--files", "src"]));
+        assert_eq!(
+            builtin::search_scope(Tool::Rg, &listing).unwrap().roots,
+            s(&["src"])
+        );
+    }
+
+    #[test]
+    fn a_listing_or_patterns_file_does_not_get_words_as_pattern() {
+        let cwd = std::env::current_dir().unwrap();
+        let words = s(&["page bytes"]);
+        assert!(words_search(Tool::Rg, &s(&["--files", "src"]), &words, &cwd).is_none());
+        assert!(words_search(Tool::Rg, &s(&["-f", "p.txt", "src"]), &words, &cwd).is_none());
     }
 
     #[test]

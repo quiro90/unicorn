@@ -4,14 +4,14 @@
   // acá (vive en app.op). El registro se despliega con «Ver detalle»; al terminar queda «Listo»
   // o el error hasta cerrarlo.
   import type { Page } from '../lib/app.svelte'
-  import { app } from '../lib/app.svelte'
+  import { app, percent } from '../lib/app.svelte'
   import Icon from './Icon.svelte'
   import OperationLog from './OperationLog.svelte'
 
   let { place }: { place: Page } = $props()
   let open = $state(false)
   const op = $derived(app.op?.place === place ? app.op : null)
-  const percent = $derived(op?.progress && op.progress.total > 0 ? Math.min(100, Math.round((op.progress.done * 100) / op.progress.total)) : 0)
+  const percentDone = $derived(percent(op))
 
   function close() {
     if (!op?.running) {
@@ -27,7 +27,7 @@
       <span class="tile-icon"><Icon name={op.running ? 'refresh' : op.error ? 'info' : 'check'} /></span>
       <div class="body">
         <strong>{op.title}</strong>
-        <small>{op.running ? (op.progress ? `${op.progress.label} · ${percent}%` : app.t('Trabajando…', 'Working…')) : op.error ? app.t('Falló', 'Failed') : app.t('Listo', 'Done')}</small>
+        <small>{op.running ? (op.progress ? `${op.progress.label} · ${percentDone}%` : app.t('Trabajando…', 'Working…')) : op.error ? app.t('Falló', 'Failed') : app.t('Listo', 'Done')}</small>
       </div>
       <button type="button" class="btn small" onclick={() => (open = !open)}>{open ? app.t('Ocultar detalle', 'Hide details') : app.t('Ver detalle', 'Show details')}</button>
       {#if !op.running}
@@ -40,7 +40,7 @@
       {#if op.error}
         <div class="notice error" role="alert">{op.error}</div>
       {:else}
-        <div class="progress-track"><div class="progress-fill" class:busy={op.running && !op.progress} style="width:{op.running ? percent : 100}%"></div></div>
+        <div class="progress-track"><div class="progress-fill" class:busy={op.running && !op.progress} style="width:{op.running ? percentDone : 100}%"></div></div>
       {/if}
     {/if}
   </div>
@@ -54,4 +54,5 @@
   .head small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   .tile-icon { width: 32px; height: 32px }
   .detail { max-height: 260px; overflow: auto }
+  .notice { margin: 0 }
 </style>

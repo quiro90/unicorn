@@ -41,10 +41,12 @@ class GeneralTests(unittest.TestCase):
         # Cada prueba tiene sus propios perfiles; el negativo no contamina a las demás.
         self.work = tempfile.TemporaryDirectory(prefix='general-tests-', dir=os.environ.get('PUBLIC', tempfile.gettempdir()))
         self.addCleanup(self.work.cleanup)
+        self.results = Path(self.work.name) / 'resultados'
 
     def execute(self, *extra):
         with contextlib.redirect_stdout(io.StringIO()):
-            return run.main(['--agent', 'simulated', '--model', 'offline', '--work-root', self.work.name, *extra])
+            return run.main(['--agent', 'simulated', '--model', 'offline', '--work-root', self.work.name,
+                             '--results', str(self.results), *extra])
 
     def result(self, root, case, variant='native', attempt='001'):
         return run.load(root / 'attempts' / case / variant / attempt / 'result.json')
@@ -432,9 +434,20 @@ class GeneralTests(unittest.TestCase):
         with patch('run.version', return_value='fixture'), patch('run.web_settings', return_value={}), patch('profiles.isolated_install', return_value=(str(fake), fake.parent)), contextlib.redirect_stdout(io.StringIO()):
             root = run.main(['--agent', 'manual', '--client-name', 'manual-fixture', '--model', 'offline', '--case', 'F1',
                              '--work-root', str(Path(self.work.name) / 'manual-work'),
-                             '--unicorn', str(fake), '--import-manual', str(captures)])
+                             '--unicorn', str(fake), '--import-manual', str(captures), '--results', str(self.results)])
         self.assertEqual(self.result(root, 'F1')['grade']['status'], 'correct')
         self.assertEqual(self.result(root, 'F1')['client_version'], 'manual-fixture')
+
+    def test_summary_in_results_keeps_observations_on_resume(self):
+        root = self.execute('--case', 'F1')
+        summary = self.results / (root.name + '.md')
+        text = summary.read_text(encoding='utf-8')
+        self.assertIn('| F1 | correct | correct |', text)
+        self.assertIn('## Observaciones', text)
+        summary.write_text(text.replace('## Observaciones', '## Observaciones\n\n- OBSERVACION_REAL'), encoding='utf-8')
+        self.execute('--resume', str(root))
+        self.assertIn('OBSERVACION_REAL', summary.read_text(encoding='utf-8'))
+        self.assertEqual(len(list(self.results.iterdir())), 1)
 
 
 if __name__ == '__main__':

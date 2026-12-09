@@ -27,13 +27,12 @@ func newManagerService(env environment, emit func(name string, data any)) *Manag
 // la de la otra etapa de la misma cuenta. Remove son los proveedores que la persona quitó: solo
 // sus claves se borran.
 type ApplyRequest struct {
-	Language        string            `json:"language"`
-	Clients         []string          `json:"clients"`
-	ClaudeProfiles  []string          `json:"claudeProfiles"`
-	CodexProfiles   []string          `json:"codexProfiles"`
-	MiniMaxProfiles []string          `json:"minimaxProfiles"`
-	Providers       []ProviderRequest `json:"providers"`
-	Remove          []string          `json:"remove"`
+	Language string   `json:"language"`
+	Clients  []string `json:"clients"`
+	// Profiles son los perfiles marcados por nombre de cliente (solo los que tienen perfiles).
+	Profiles  map[string][]string `json:"profiles"`
+	Providers []ProviderRequest   `json:"providers"`
+	Remove    []string            `json:"remove"`
 }
 
 func (s *ManagerService) State() State { return currentState(s.env) }
@@ -79,35 +78,9 @@ func (s *ManagerService) Reapply() (Result, error) {
 // puede reintentar por separado.
 func (s *ManagerService) Update() (Result, error) {
 	var result Result
-	err := s.run(initialLanguage(s.env), func(ui UI) error {
-		if !s.State().Foreign {
-			return errors.New(ui.Lang().text("abrí el nuevo archivo del Manager", "open the new Manager file"))
-		}
-		if err := refuseDowngrade(s.env, ui.Lang()); err != nil {
-			return err
-		}
-		if err := ensureLayout(s.env.home); err != nil {
-			return err
-		}
-		if err := installPrograms(s.env, ui); err != nil {
-			return err
-		}
-		var err error
-		if result.Reset, err = resetIncompatible(s.env, ui); err != nil {
-			return err
-		}
-		// lo aplicado (agentes y perfiles) sale del registro; claves y apis.toml quedan como están
-		plan, err := newPlan(appliedRequest(s.State()), s.env, ui.Lang())
-		if err != nil {
-			return err
-		}
-		if err := installBase(plan.Lang, s.env, ui); err != nil {
-			return err
-		}
-		if result.Next, err = installIntegrations(plan, s.env, ui); err != nil {
-			return err
-		}
-		return finishInstall(s.env, ui)
+	err := s.run(initialLanguage(s.env), func(ui UI) (err error) {
+		result, err = update(s.env, ui)
+		return err
 	})
 	return result, err
 }
@@ -124,31 +97,11 @@ func (s *ManagerService) OpenInstalled() (bool, error) {
 	return true, nil
 }
 
-// appliedRequest es lo instalado, como si la ventana lo pidiera de nuevo: sin claves nuevas y sin
-// nada que quitar.
-func appliedRequest(state State) ApplyRequest {
-	req := ApplyRequest{Language: state.Language}
-	for _, c := range state.Clients {
-		if c.Selected {
-			req.Clients = append(req.Clients, c.Name)
-		}
-	}
-	req.ClaudeProfiles = selectedPaths(state.ClaudeProfiles)
-	req.CodexProfiles = selectedPaths(state.CodexProfiles)
-	req.MiniMaxProfiles = selectedPaths(state.MiniMaxProfiles)
-	for _, p := range state.Providers {
-		if p.Configured {
-			req.Providers = append(req.Providers, ProviderRequest{Name: p.Name, Model: p.Model, URL: p.URL})
-		}
-	}
-	return req
-}
-
-// Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta
-// se borra cuando el manager se cierra.
 // UninstallPreview es lo que Uninstall va a quitar, para mostrarlo antes de confirmar.
 func (s *ManagerService) UninstallPreview() (UninstallPreview, error) { return previewUninstall(s.env) }
 
+// Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta
+// se borra cuando el manager se cierra.
 func (s *ManagerService) Uninstall() error {
 	return s.run(initialLanguage(s.env), func(ui UI) error { return uninstall(s.env, ui) })
 }

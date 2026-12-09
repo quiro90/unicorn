@@ -58,7 +58,7 @@ func TestLlamaListShowsOriginAccelerationAndTheOneInUse(t *testing.T) {
 
 func TestStatusDescribesTheEngineInUse(t *testing.T) {
 	s, own, _ := installedEnv(t)
-	s.env.memory = (&fakeMemory{reply: map[string]string{"sessions-status": `{"enabled":true,"server":` + jsonString(own) +
+	s.env.cli = (&fakeMemory{reply: map[string]string{"sessions-status": `{"enabled":true,"server":` + jsonString(own) +
 		`,"model":"/m/gemma.gguf","args":[],"missing":null,"budget_mb":500,"size_bytes":0,"projects":[],"running":null,"last_run":null}`}}).runner()
 	status, err := s.SessionsStatus()
 	if err != nil {

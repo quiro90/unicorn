@@ -185,14 +185,16 @@ fn reorder(job: &Job, shaped: &Shaped, recent: &Recent) -> Option<Page> {
 fn ranked_paths(job: &Job, found: &Found) -> Vec<String> {
     match found {
         Found::Lines(hits) => {
-            let intent = hits_intent(&job.patterns, job.config);
+            let intent = Intent::new(&job.patterns, &[], &[]).configured(job.config);
             analyze::rank_lines(hits, &intent, job.ran.cwd)
                 .units
                 .into_iter()
                 .map(|u| u.path)
                 .collect()
         }
-        Found::Files(paths) => by_topic(paths, &job.patterns, job.topic).unwrap_or_default(),
+        Found::Files(paths) => {
+            by_topic(paths, &job.patterns, job.topic, job.config).unwrap_or_default()
+        }
         _ => vec![],
     }
 }
@@ -385,7 +387,7 @@ fn hits_page(
     cwd: &Path,
     config: &Config,
 ) -> String {
-    let intent = hits_intent(patterns, config);
+    let intent = Intent::new(patterns, &[], &[]).configured(config);
     let paging = Paging {
         out,
         intent: &intent,
@@ -393,17 +395,8 @@ fn hits_page(
         config,
         after_run: true,
         recent: None,
-        suggested: Default::default(),
     };
-    paging.lines(hits).0
-}
-
-/// La intención para rankear coincidencias: el patrón del comando, como en `unicorn rg`.
-fn hits_intent(patterns: &[String], config: &Config) -> Intent {
-    let mut intent = Intent::new(patterns, &[], &[]);
-    intent.fill = config.output.max_candidates;
-    intent.search = config.search.clone();
-    intent
+    paging.lines(hits).text
 }
 
 /// Guarda la salida completa y borra las de más de un día; devuelve su ruta.

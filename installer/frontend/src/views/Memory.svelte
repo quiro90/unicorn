@@ -4,27 +4,29 @@
   // abre la base. Acá se ve y se actúa; los topes e intervalos se ajustan en Avanzado › Memoria.
   import { onDestroy } from 'svelte'
   import { app, fmt } from '../lib/app.svelte'
-  import { errorText } from '../lib/errors'
+  import { attempt } from '../lib/actions'
+  import { ProjectListing } from '../lib/listing.svelte'
+  import { Poller } from '../lib/poll'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
-  import type { MemoryListing, MemoryStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
+  import type { MemoryStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Heading from './Heading.svelte'
   import Metric from '../components/Metric.svelte'
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
+  import ConfirmDialog, { type Confirmation } from '../components/ConfirmDialog.svelte'
+  import Tabs from '../components/Tabs.svelte'
+  import Pager from '../components/Pager.svelte'
+  import SpaceCard from '../components/SpaceCard.svelte'
   import Sessions from './Sessions.svelte'
   import { matches } from '../lib/filter'
 
-  const PAGE = 25
-
   let tab = $state(app.takeTab(['files', 'sessions'] as const, 'files'))
   let status = $state<MemoryStatus | null>(null)
-  let project = $state('')
   let projectQuery = $state('')
-  let filter = $state('')
-  let offset = $state(0)
-  let listing = $state<MemoryListing | null>(null)
-  let confirm = $state<{ title: string; text: string; label: string; action: () => Promise<void> } | null>(null)
-  let timer: ReturnType<typeof setInterval> | undefined
+  let confirm = $state<Confirmation | null>(null)
+  const listing = new ProjectListing((project, filter, offset, limit) => ManagerService.MemoryList(project, filter, offset, limit))
+  // mientras explora, se mira el avance cada segundo
+  const poll = new Poller(refresh, 1000)
 
   const running = $derived(status?.running != null)
   const progress = $derived(status?.progress ?? null)
@@ -35,31 +37,17 @@
   })
   const shownProjects = $derived((status?.projects ?? []).filter((p) => matches(p.root, projectQuery)))
   const lastExplored = $derived(Math.max(0, ...(status?.projects ?? []).map((p) => p.explored_at)))
-  const usedPct = $derived(status ? Math.min(100, (100 * status.size_bytes) / (status.budget_mb * 1048576)) : 0)
 
   async function refresh() {
-    try {
-      status = await ManagerService.MemoryStatus()
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
-    // mientras explora, se mira el avance cada segundo; al terminar se deja de mirar
-    if (running && !timer) timer = setInterval(refresh, 1000)
-    if (!running && timer) {
-      clearInterval(timer)
-      timer = undefined
-      if (project) await load()
-    }
+    await attempt(async () => (status = await ManagerService.MemoryStatus()))
+    // al terminar una exploración, lo abierto cambió
+    if (poll.keep(running) && listing.project) await listing.load()
   }
   $effect(() => { refresh() })
-  onDestroy(() => clearInterval(timer))
+  onDestroy(() => poll.stop())
 
   async function call(action: () => Promise<unknown>) {
-    try {
-      await action()
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
+    await attempt(action)
     await refresh()
   }
 
@@ -67,42 +55,7 @@
   const cancel = () => call(() => ManagerService.MemoryCancel())
 
   function ask(title: string, text: string, label: string, action: () => Promise<unknown>) {
-    confirm = { title, text, label, action: async () => { confirm = null; await call(action); if (project) await load() } }
-  }
-
-  // ---- Controlar ----
-
-  async function open(root: string) {
-    project = root
-    filter = ''
-    offset = 0
-    await load()
-  }
-
-  function closeProject() {
-    project = ''
-    listing = null
-  }
-
-  async function load() {
-    try {
-      listing = await ManagerService.MemoryList(project, filter, offset, PAGE)
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
-  }
-
-  let typing: ReturnType<typeof setTimeout> | undefined
-  function search(value: string) {
-    filter = value
-    offset = 0
-    clearTimeout(typing)
-    typing = setTimeout(load, 200)
-  }
-
-  function page(delta: number) {
-    offset = Math.max(0, offset + delta * PAGE)
-    load()
+    confirm = { title, text, label, action: async () => { await call(action); if (listing.project) await listing.load() } }
   }
 
   function phaseName(phase: string): string {
@@ -131,14 +84,10 @@
   {#snippet action()}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar datos', 'Reload data')}</button>{/snippet}
 </Heading>
 
-<div class="tabs" role="tablist">
-  <button type="button" role="tab" aria-selected={tab === 'files'} class:active={tab === 'files'} onclick={() => (tab = 'files')}>
-    <Icon name="folder" />{app.t('Relaciones de archivos', 'File relations')}
-  </button>
-  <button type="button" role="tab" aria-selected={tab === 'sessions'} class:active={tab === 'sessions'} onclick={() => (tab = 'sessions')}>
-    <Icon name="brain" />{app.t('Sesiones', 'Sessions')}
-  </button>
-</div>
+<Tabs bind:value={tab} tabs={[
+  { id: 'files', icon: 'folder', label: app.t('Relaciones de archivos', 'File relations') },
+  { id: 'sessions', icon: 'brain', label: app.t('Sesiones', 'Sessions') },
+]} />
 
 {#if tab === 'sessions'}
   <Sessions />
@@ -150,7 +99,7 @@
     <Metric label={app.t('Espacio', 'Space')} value={fmt.mb(status?.size_bytes ?? 0)} sub={`${app.t('de', 'of')} ${fmt.num(status?.budget_mb ?? 300)} MB`} icon="database" />
   </div>
 
-  <div class="grid two" style="margin-top:14px">
+  <div class="grid two">
     <div class="glass card">
       <h2>{app.t('Explorar relaciones', 'Explore relations')}</h2>
       <p>{app.t('Lee los historiales de tus agentes y Git para aprender qué archivos se usan juntos, y borra los que ya no existen. Corre aparte y con prioridad baja: podés seguir usando el Manager y tus agentes.', 'Reads your agents’ histories and Git to learn which files are used together, and removes the ones that no longer exist. It runs on its own at low priority: you can keep using the Manager and your agents.')}</p>
@@ -173,24 +122,15 @@
       </div>
     </div>
 
-    <div class="glass card">
-      <h2>{app.t('Espacio', 'Space')}</h2>
-      <div class="split" role="img" aria-label={app.t('Espacio usado', 'Space used')}><i class="a" style="width:{usedPct}%"></i><i class="b" style="width:{100 - usedPct}%"></i></div>
-      <p>{app.t('Siempre activa. Al pasar el 90 % del tope se olvidan las relaciones menos usadas hasta bajar al 75 %.', 'Always on. Past 90% of the limit, the least used relations are forgotten until it is back at 75%.')}</p>
-      <p class="small">{app.t('Tope', 'Limit')}: {fmt.num(status?.budget_mb ?? 300)} MB ·
-        <button type="button" class="link" onclick={() => app.requestPage('advanced', 'memory')}>{app.t('Ajustar en Avanzado', 'Adjust in Advanced')}</button></p>
-      <div class="foot">
-        <button type="button" class="btn danger" disabled={running} onclick={() => ask(
-          app.t('¿Vaciar la memoria?', 'Empty the memory?'),
-          app.t('Se borran todas las relaciones de todos los proyectos. La memoria sigue activa y vuelve a aprender desde cero.', 'All relations of every project are deleted. The memory stays on and learns again from scratch.'),
-          app.t('Vaciar memoria', 'Empty memory'), () => ManagerService.MemoryForgetAll())}>
-          <Icon name="trash" />{app.t('Vaciar memoria', 'Empty memory')}
-        </button>
-      </div>
-    </div>
+    <SpaceCard size={status?.size_bytes ?? 0} budgetMb={status?.budget_mb ?? 300} disabled={running} emptyLabel={app.t('Vaciar memoria', 'Empty memory')}
+      text={app.t('Siempre activa. Al pasar el 90 % del tope se olvidan las relaciones menos usadas hasta bajar al 75 %.', 'Always on. Past 90% of the limit, the least used relations are forgotten until it is back at 75%.')}
+      onempty={() => ask(
+        app.t('¿Vaciar la memoria?', 'Empty the memory?'),
+        app.t('Se borran todas las relaciones de todos los proyectos. La memoria sigue activa y vuelve a aprender desde cero.', 'All relations of every project are deleted. The memory stays on and learns again from scratch.'),
+        app.t('Vaciar memoria', 'Empty memory'), () => ManagerService.MemoryForgetAll())} />
   </div>
 
-  <div class="glass card" style="margin-top:14px">
+  <div class="glass card">
     <div class="subhead first">
       <h2>{app.t('Proyectos', 'Projects')}</h2>
       {#if status?.projects?.length}<input class="search" type="search" placeholder={app.t('Filtrar proyectos', 'Filter projects')} aria-label={app.t('Filtrar proyectos', 'Filter projects')} bind:value={projectQuery} />{/if}
@@ -208,7 +148,7 @@
             <h3 class="mono">{p.root}</h3>
             <p>{p.excluded ? app.t('Excluido: no aprende', 'Excluded: does not learn') : `${fmt.num(p.files)} ${app.t('archivos', 'files')} · ${fmt.num(p.pairs)} ${app.t('relaciones', 'relations')} · ${fmt.date(p.explored_at)}`}</p>
           </div>
-          {#if !p.excluded}<button type="button" class="btn small" onclick={() => open(p.root)}><Icon name="search" />{app.t('Controlar', 'Review')}</button>{/if}
+          {#if !p.excluded}<button type="button" class="btn small" onclick={() => listing.open(p.root)}><Icon name="search" />{app.t('Controlar', 'Review')}</button>{/if}
           <button type="button" class="btn small" disabled={running} onclick={() => call(() => ManagerService.MemoryExclude(p.root, !p.excluded))}>
             {p.excluded ? app.t('Incluir', 'Include') : app.t('Excluir', 'Exclude')}
           </button>
@@ -220,15 +160,16 @@
     </div>
   </div>
 
-  {#if project}
-    <Modal title={app.t('Controlar', 'Review')} subtitle={project} size="large" onclose={closeProject}>
+  {#if listing.project}
+    {@const project = listing.project}
+    <Modal title={app.t('Controlar', 'Review')} subtitle={project} size="large" onclose={() => listing.close()}>
       {#snippet tools()}
-        <input class="search" type="search" placeholder={app.t('Buscar por ruta', 'Search by path')} aria-label={app.t('Buscar por ruta', 'Search by path')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
+        <input class="search" type="search" placeholder={app.t('Buscar por ruta', 'Search by path')} aria-label={app.t('Buscar por ruta', 'Search by path')} value={listing.filter} oninput={(e) => listing.search(e.currentTarget.value)} />
       {/snippet}
-      {#if listing}
-        {#if !listing.files?.length}<p>{app.t('Ningún archivo coincide.', 'No file matches.')}</p>{/if}
+      {#if listing.data}
+        {#if !listing.data.files?.length}<p>{app.t('Ningún archivo coincide.', 'No file matches.')}</p>{/if}
         <div class="list">
-          {#each listing.files ?? [] as f (f.path)}
+          {#each listing.data.files ?? [] as f (f.path)}
             <div class="listrow file">
               <div class="body">
                 <h3 class="mono">{f.path}</h3>
@@ -238,7 +179,7 @@
                     <span class="tag neutral">{origin(r.git, r.used)}</span>
                     <small>{r.score.toFixed(1)} · {r.seen}×{r.last_use ? ` · ${fmt.date(r.last_use)}` : ''}</small>
                     <button type="button" class="btn small danger" disabled={running} aria-label={app.t('Borrar relación', 'Delete relation')}
-                      onclick={() => call(async () => { await ManagerService.MemoryForgetPair(project, f.path, r.path); await load() })}><Icon name="close" /></button>
+                      onclick={() => call(async () => { await ManagerService.MemoryForgetPair(project, f.path, r.path); await listing.load() })}><Icon name="close" /></button>
                   </div>
                 {/each}
               </div>
@@ -250,33 +191,17 @@
           {/each}
         </div>
       {/if}
-      {#snippet actions()}
-        {#if listing}
-          <small class="range">{listing.total ? offset + 1 : 0}–{Math.min(offset + PAGE, listing.total)} {app.t('de', 'of')} {fmt.num(listing.total)}</small>
-          <button type="button" class="btn small" disabled={offset === 0} onclick={() => page(-1)}>{app.t('Anterior', 'Previous')}</button>
-          <button type="button" class="btn small" disabled={offset + PAGE >= listing.total} onclick={() => page(1)}>{app.t('Siguiente', 'Next')}</button>
-        {/if}
-      {/snippet}
+      {#snippet actions()}<Pager {listing} />{/snippet}
     </Modal>
   {/if}
 {/if}
 
-{#if confirm}
-  {@const c = confirm}
-  <Modal title={c.title} onclose={() => (confirm = null)}>
-    <p>{c.text}</p>
-    {#snippet actions()}
-      <button type="button" class="btn" onclick={() => (confirm = null)}>{app.t('Cancelar', 'Cancel')}</button>
-      <button type="button" class="btn danger" onclick={c.action}><Icon name="trash" />{c.label}</button>
-    {/snippet}
-  </Modal>
-{/if}
+<ConfirmDialog bind:request={confirm} />
 
 <style>
   .file { align-items: flex-start }
   .relation { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap }
   .relation small { color: var(--muted) }
   .small { font-size: 11px; word-break: break-all }
-  .range { margin-right: auto; color: var(--muted) }
   .subhead.first { margin-top: 0 }
 </style>

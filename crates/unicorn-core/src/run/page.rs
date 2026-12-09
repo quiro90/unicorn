@@ -199,6 +199,26 @@ pub fn direct(name: &str, ran: &super::exec::Ran, limits: &Limits) -> String {
     s
 }
 
+/// Lo que va debajo de la etapa alta: las líneas del anexo (`-- related:`, `-- often used
+/// with:`) y las rutas que sugiere la memoria de archivos.
+#[derive(Debug, Default)]
+pub struct Annex {
+    pub lines: Vec<String>,
+    pub suggested: Vec<String>,
+}
+
+/// La página de coincidencias y lo que se anota de ella. `suggested` solo trae lo sugerido si
+/// el anexo entró en la página: lo que no se vio no cuenta como dado.
+#[derive(Debug, Default)]
+pub struct LinesPage {
+    pub text: String,
+    /// Archivos a la vista en las dos etapas.
+    pub shown: Vec<String>,
+    /// Archivos de la etapa alta (vacío si no hubo etapa alta).
+    pub top: Vec<String>,
+    pub suggested: Vec<String>,
+}
+
 /// `rg`/`grep`/`Select-String`.
 #[allow(clippy::too_many_arguments)]
 pub fn lines(
@@ -210,11 +230,14 @@ pub fn lines(
     max_lines: usize,
     tally: &Tally,
     try_names: &[String],
-    related: impl FnOnce(&[Unit]) -> Vec<String>,
-) -> (String, Vec<String>) {
+    related: impl FnOnce(&[Unit]) -> Annex,
+) -> LinesPage {
     let matches = hits.iter().filter(|h| !h.context).count();
     if matches == 0 {
-        return (no_results(out, tally), vec![]);
+        return LinesPage {
+            text: no_results(out, tally),
+            ..LinesPage::default()
+        };
     }
     let files: BTreeSet<&str> = hits.iter().map(|h| h.path.as_str()).collect();
     let mut page = Page::new(limits);
@@ -233,15 +256,16 @@ pub fn lines(
     let (high, shown, visible) =
         high_relevance(&ranked.units, hits, intent, limits.max_candidates, room);
     let level1 = visible.len();
+    let top: Vec<String> = visible.iter().map(|u| u.path.clone()).collect();
+    let mut suggested = vec![];
     if level1 > 0 {
         let in_high = shown.iter().filter(|&&i| !hits[i].context).count();
         page.set_body(head(in_high) + &high);
-        let annex: String = related(&visible)
-            .iter()
-            .map(|line| format!("{line}\n"))
-            .collect();
-        if !annex.is_empty() && page.fits(&annex) {
-            page.push(&annex);
+        let annex = related(&visible);
+        let text: String = annex.lines.iter().map(|line| format!("{line}\n")).collect();
+        if !text.is_empty() && page.fits(&text) {
+            page.push(&text);
+            suggested = annex.suggested;
         }
     }
     // etapa baja: el resto de las coincidencias, en el formato de la herramienta
@@ -295,9 +319,14 @@ pub fn lines(
             plural(files.len(), "file", "files")
         ));
     }
-    let shown_files: Vec<String> = shown_files.into_iter().map(str::to_owned).collect();
+    let shown: Vec<String> = shown_files.into_iter().map(str::to_owned).collect();
     common_foot(&mut page, out, max_lines, tally, try_names);
-    (page.finish(), shown_files)
+    LinesPage {
+        text: page.finish(),
+        shown,
+        top,
+        suggested,
+    }
 }
 
 /// Etapa alta: los bloques de mayor puntaje que entran en `room`. Devuelve el texto, los
@@ -638,4 +667,75 @@ pub fn content_words(
     }
     common_foot(&mut page, out, 0, tally, &[]);
     page.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run::found::Found;
+    use crate::run::strikes::Status;
+
+    /// Una página de una coincidencia con un anexo de `annex_line` que sugiere `b.rs`.
+    fn page_with_annex(annex_line: &str) -> LinesPage {
+        let hits = vec![Hit {
+            path: "a.rs".into(),
+            line: 3,
+            text: "fn decode() {}".into(),
+            context: false,
+        }];
+        let ranked = RankedLines {
+            units: vec![Unit {
+                path: "a.rs".into(),
+                lines: [3, 3],
+                symbol: None,
+                score: 1.0,
+                hits: vec![0],
+                body: None,
+                coverage: 1.0,
+                related: true,
+            }],
+            ranked: vec![],
+            omitted_files: 0,
+            nothing_related: false,
+        };
+        let out = Output::new(Found::Lines(hits.clone()), "rg");
+        let intent = Intent::new(&["decode".into()], &[], &[]);
+        let tally = Tally {
+            status: Status::Ok,
+            streak: 0,
+            limit: u32::MAX,
+        };
+        lines(
+            &out,
+            &hits,
+            &ranked,
+            &intent,
+            &Limits::default(),
+            100,
+            &tally,
+            &[],
+            |_| Annex {
+                lines: vec![annex_line.to_owned()],
+                suggested: vec!["b.rs".into()],
+            },
+        )
+    }
+
+    #[test]
+    fn what_was_suggested_counts_only_if_the_annex_fits() {
+        let fits = page_with_annex("-- often used with: b.rs");
+        assert!(
+            fits.text.contains("-- often used with: b.rs"),
+            "{}",
+            fits.text
+        );
+        assert_eq!(fits.suggested, ["b.rs"]);
+        assert_eq!(fits.top, ["a.rs"]);
+        // un anexo que no entra no se muestra ni cuenta como sugerido; la etapa alta sí
+        let huge = format!("-- often used with: {}", "x".repeat(20_000));
+        let cut = page_with_annex(&huge);
+        assert!(!cut.text.contains("often used with"), "{}", cut.text);
+        assert!(cut.suggested.is_empty());
+        assert_eq!(cut.top, ["a.rs"]);
+    }
 }

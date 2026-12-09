@@ -352,7 +352,10 @@ fn listing_flags(tool: Tool) -> Vec<String> {
 /// comodines ni `/S`. Una ruta absoluta de Windows lleva `:` en la segunda posición.
 fn parse_findstr(lines: &[String], parsed: &[Arg], cwd: &Path) -> Vec<Hit> {
     // con `/C:texto` el patrón no es posicional: todos los posicionales son archivos
-    let skip = usize::from(!args::has(parsed, &["/c"]));
+    let skip = usize::from(matches!(
+        builtin::written(Tool::Findstr, parsed),
+        builtin::Written::Positional(_)
+    ));
     let files: Vec<&str> = args::positionals(parsed).into_iter().skip(skip).collect();
     let single = match files.as_slice() {
         [only] if !only.contains(['*', '?']) && !args::has(parsed, &["/s"]) => Some(*only),

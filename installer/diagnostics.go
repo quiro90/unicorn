@@ -76,14 +76,15 @@ func diagnose(env environment) Diagnostics {
 		}
 		out.Models = append(out.Models, info)
 	}
-	if info, ok := sessionsModel(env.home); ok {
+	if info, ok := sessionsModel(env.home, env.llama.catalog.Model); ok {
 		out.Models = append(out.Models, info)
 	}
 	return out
 }
 
-// sessionsModel es el GGUF de `[sessions] model`, si está en disco.
-func sessionsModel(home string) (ModelInfo, bool) {
+// sessionsModel es el GGUF de `[sessions] model`, si está en disco. Si es el del catálogo
+// (catalog), lleva su nombre y licencia; uno elegido a mano, solo el nombre del archivo.
+func sessionsModel(home string, catalog model) (ModelInfo, bool) {
 	path := readSessionsConfig(home).model
 	if path == "" {
 		return ModelInfo{}, false
@@ -93,8 +94,8 @@ func sessionsModel(home string) (ModelInfo, bool) {
 		return ModelInfo{}, false
 	}
 	name, license := filepath.Base(path), ""
-	if c, err := loadLlamaCatalog(); err == nil && filepath.Dir(path) == c.Model.dir(home) {
-		name, license = c.Model.Name, c.Model.License
+	if filepath.Dir(path) == catalog.dir(home) {
+		name, license = catalog.Name, catalog.License
 	}
 	return ModelInfo{Name: name, Dir: filepath.Dir(path), License: license, Bytes: stat.Size(), Present: true, Sessions: true}, true
 }

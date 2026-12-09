@@ -79,7 +79,7 @@ fn is_own(first: Option<&str>) -> bool {
     )
 }
 
-/// La versión, con las features de diagnóstico compiladas (`0.5.10+dev-log`): así se sabe si el
+/// La versión, con las features de diagnóstico compiladas (`0.5.11+dev-log`): así se sabe si el
 /// binario instalado registra.
 fn version() -> &'static str {
     // clap pide un texto que viva hasta el final del proceso

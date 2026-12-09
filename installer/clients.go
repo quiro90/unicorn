@@ -1,10 +1,8 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 )
 
@@ -29,9 +27,10 @@ type Client struct {
 	ConfigDir string // carpeta de configuración relativa al home (".codex")
 	EnvSubdir string // carpeta que el cliente crea dentro de la variable
 
-	// profile dice si el cliente tiene varias carpetas de configuración (perfiles) que se
-	// eligen en la ventana: sus hooks, y la skill si profileSkills no está vacío, van a cada una.
-	profile profileKind
+	// profiles detecta las carpetas de configuración (perfiles) del cliente que se eligen en la
+	// ventana: sus hooks, y la skill si profileSkills no está vacío, van a cada una. nil si el
+	// cliente no tiene perfiles. Sumar uno es completar este campo en su fila.
+	profiles func(env environment) []string
 	// profileSkills es la carpeta de skills dentro de cada perfil.
 	profileSkills string
 	// hook es cómo se registra su hook; nil si solo recibe la skill.
@@ -39,16 +38,6 @@ type Client struct {
 	// note es lo que la persona tiene que hacer en el cliente para que el hook corra (es, en).
 	note [2]string
 }
-
-// profileKind es la familia de perfiles de un cliente.
-type profileKind int
-
-const (
-	noProfiles profileKind = iota
-	claudeProfile
-	codexProfile
-	minimaxProfile
-)
 
 const (
 	claudeCodeName    = "Claude Code"
@@ -62,35 +51,35 @@ const (
 // oficial de cada cliente (2026-11-28; Zed, DAEX, Pi y Devin Local, 2026-12-08).
 // Codex, Zed, DAEX y Pi comparten ~/.agents/skills.
 var clients = []Client{
-	{Name: codexName, UserSkills: ".agents/skills", profile: codexProfile, // CODEX_HOME: codexProfiles
-		hook: &hookSpec{agent: "codex", profileFile: "hooks.json", root: hooksRoot,
+	{Name: codexName, UserSkills: ".agents/skills", profiles: environment.codexProfiles,
+		hook: &hookSpec{agent: "codex", profileFile: "hooks.json",
 			events: []hookEvent{preTool("PreToolUse", "Bash"), sessionStart}},
 		note: [2]string{"Codex: aprueba el hook una vez con /hooks.", "Codex: approve the hook once with /hooks."}},
-	{Name: claudeCodeName, UserSkills: ".claude/skills", profile: claudeProfile, profileSkills: "skills",
-		hook: &hookSpec{agent: "claude", profileFile: "settings.json", root: hooksRoot,
+	{Name: claudeCodeName, UserSkills: ".claude/skills", profiles: environment.claudeProfiles, profileSkills: "skills",
+		hook: &hookSpec{agent: "claude", profileFile: "settings.json",
 			events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit"), opaqueReads,
 				postTool("PostToolUse", "Bash|PowerShell"), sessionStart}}},
 	// Copilot CLI: solo el hook post-ejecución (reemplaza la salida con `modifiedResult`)
 	{Name: "GitHub Copilot", UserSkills: ".copilot/skills", ConfigEnv: "COPILOT_HOME", ConfigDir: ".copilot",
-		hook: &hookSpec{agent: "copilot", userFile: ".copilot/hooks/unicorn.json", root: hooksRoot, file: ownJSON,
+		hook: &hookSpec{agent: "copilot", userFile: ".copilot/hooks/unicorn.json", file: ownJSON,
 			events: []hookEvent{postTool("postToolUse", "bash|powershell")}},
 		note: [2]string{"Copilot CLI: reinicia la CLI para que lea el hook.", "Copilot CLI: restart the CLI so it loads the hook."}},
 	{Name: "Cursor", UserSkills: ".cursor/skills"},
 	{Name: "OpenCode", UserSkills: ".config/opencode/skills", ConfigDir: ".config/opencode"},
 	{Name: "Qoder CLI", UserSkills: ".qoder/skills",
-		hook: &hookSpec{agent: "qoder", userFile: ".qoder/settings.json", root: hooksRoot,
+		hook: &hookSpec{agent: "qoder", userFile: ".qoder/settings.json",
 			events: []hookEvent{preTool("PreToolUse", "Bash"), sessionStart}},
 		note: [2]string{"Qoder: reinicia el IDE para que lea los hooks.", "Qoder: restart the IDE so it loads the hooks."}},
 	{Name: "Gemini CLI", UserSkills: ".gemini/skills", ConfigEnv: "GEMINI_CLI_HOME", ConfigDir: ".gemini", EnvSubdir: ".gemini",
-		hook: &hookSpec{agent: "gemini", userFile: ".gemini/settings.json", root: hooksRoot,
+		hook: &hookSpec{agent: "gemini", userFile: ".gemini/settings.json",
 			events: []hookEvent{preTool("BeforeTool", "run_shell_command|grep_search|search_file_content|glob|list_directory|google_web_search|web_fetch"), sessionStart}}},
 	{Name: "Antigravity", UserSkills: ".gemini/config/skills"},
 	{Name: "Qwen Code", UserSkills: ".qwen/skills", ConfigEnv: "QWEN_HOME", ConfigDir: ".qwen",
-		hook: &hookSpec{agent: "qwen", userFile: ".qwen/settings.json", root: hooksRoot,
+		hook: &hookSpec{agent: "qwen", userFile: ".qwen/settings.json",
 			events: []hookEvent{preTool("PreToolUse", "run_shell_command|grep_search|glob|list_directory|web_search|web_fetch"), sessionStart}}},
 	{Name: "Cline", UserSkills: ".cline/skills"},
 	{Name: "Devin Local", UserSkills: "devin/skills", appConfig: true,
-		hook: &hookSpec{agent: "devin", userFile: "devin/config.json", root: hooksRoot,
+		hook: &hookSpec{agent: "devin", userFile: "devin/config.json",
 			events: []hookEvent{preTool("PreToolUse", "exec"), sessionStart}}},
 	// DAEX (antes ADE) guarda sus datos en ~/.daex; Zed, su configuración en la de aplicaciones.
 	{Name: "DAEX", UserSkills: ".agents/skills", detectDir: inHome(".daex")},
@@ -101,7 +90,7 @@ var clients = []Client{
 		ConfigEnv: "PI_CODING_AGENT_DIR", ConfigDir: ".pi/agent",
 		hook: &hookSpec{agent: "pi", userFile: ".pi/agent/extensions/unicorn.ts", file: tsExtension},
 		note: [2]string{"Pi: reinicia Pi o usa /reload para cargar la extensión.", "Pi: restart Pi or run /reload to load the extension."}},
-	{Name: minimaxName, UserSkills: ".minimax/skills", profile: minimaxProfile, profileSkills: "skills"},
+	{Name: minimaxName, UserSkills: ".minimax/skills", profiles: environment.minimaxProfiles, profileSkills: "skills"},
 }
 
 // inHome es una carpeta de detección relativa al home; la variable del cliente la mueve como a
@@ -174,103 +163,11 @@ func (env environment) appConfigPath(rel string) string {
 	return filepath.Join(env.userHome, ".config", filepath.FromSlash(rel))
 }
 
-// claudeProfiles son los directorios de configuración de Claude Code del
-// usuario: $CLAUDE_CONFIG_DIR (o ~/.claude) y cada carpeta ~/.claude* que
-// tenga un .claude.json.
-func (env environment) claudeProfiles() []string {
-	return env.profilesUnder(".claude", "CLAUDE_CONFIG_DIR", func(dir string) bool { return fileExists(env.claudeJSON(dir)) })
-}
-
-// codexProfiles son los directorios de configuración de Codex del usuario: $CODEX_HOME (o
-// ~/.codex) y cada carpeta ~/.codex* que tenga un config.toml.
-func (env environment) codexProfiles() []string {
-	return env.profilesUnder(".codex", "CODEX_HOME", func(dir string) bool { return fileExists(filepath.Join(dir, "config.toml")) })
-}
-
-// profilesUnder es la carpeta principal (variable o ~/<name>) seguida de cada carpeta del home
-// que empieza con name y que isProfile reconoce.
-func (env environment) profilesUnder(name, variable string, isProfile func(dir string) bool) []string {
-	primary := filepath.Join(env.userHome, name)
-	if dir := env.getenv(variable); dir != "" {
-		primary = filepath.Clean(dir)
-	}
-	found := []string{primary}
-	entries, _ := os.ReadDir(env.userHome)
-	for _, entry := range entries {
-		dir := filepath.Join(env.userHome, entry.Name())
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), name) && !slices.Contains(found, dir) && isProfile(dir) {
-			found = append(found, dir)
-		}
-	}
-	return found
-}
-
-// MiniMax también usa .minimax-code para el programa. Exigimos config.yaml
-// en los perfiles con sufijo para distinguirlos del directorio de instalación.
-func (env environment) minimaxProfiles() []string {
-	variable := "MINIMAX_DATA_DIR"
-	if env.getenv(variable) == "" {
-		variable = "MAVIS_DATA_DIR"
-	}
-	found := env.profilesUnder(".minimax", variable, func(dir string) bool {
-		name := filepath.Base(dir)
-		return (name == ".minimax" || (strings.HasPrefix(name, ".minimax-") && name != ".minimax-")) && fileExists(filepath.Join(dir, "config.yaml"))
-	})
-	// Si solo existen perfiles con nombre, la selección inicial no debe
-	// crear además un perfil principal que la persona nunca usó.
-	if len(found) > 1 && env.getenv(variable) == "" {
-		if _, err := os.Stat(found[0]); os.IsNotExist(err) {
-			return found[1:]
-		}
-	}
-	return found
-}
-
-// allProfiles son todas las carpetas que hay en el equipo (para desinstalar).
-func (env environment) allProfiles() profiles {
-	return profiles{env.claudeProfiles(), env.codexProfiles(), env.minimaxProfiles()}
-}
-
-// profilesOf son las carpetas de una familia de perfiles que hay en el equipo.
-func (env environment) profilesOf(kind profileKind) []string {
-	switch kind {
-	case claudeProfile:
-		return env.claudeProfiles()
-	case codexProfile:
-		return env.codexProfiles()
-	case minimaxProfile:
-		return env.minimaxProfiles()
-	}
-	return nil
-}
-
-// of son los perfiles elegidos de una familia.
-func (chosen profiles) of(kind profileKind) []string {
-	switch kind {
-	case claudeProfile:
-		return chosen.claude
-	case codexProfile:
-		return chosen.codex
-	case minimaxProfile:
-		return chosen.minimax
-	}
-	return nil
-}
-
-// claudeJSON es el archivo de configuración de un perfil. Para ~/.claude es
-// ~/.claude.json, su ubicación documentada; para los demás, <perfil>/.claude.json.
-func (env environment) claudeJSON(profile string) string {
-	if profile == filepath.Join(env.userHome, ".claude") {
-		return filepath.Join(env.userHome, ".claude.json")
-	}
-	return filepath.Join(profile, ".claude.json")
-}
-
 // userSkillRoots son las carpetas de skills de usuario del cliente: una por perfil si las
 // tiene dentro del perfil, o la de UserSkills.
-func (env environment) userSkillRoots(client Client, chosen profiles) []string {
+func (env environment) userSkillRoots(client Client, chosen chosenProfiles) []string {
 	if client.profileSkills != "" {
-		dirs := chosen.of(client.profile)
+		dirs := chosen[client.Name]
 		roots := make([]string, len(dirs))
 		for i, profile := range dirs {
 			roots[i] = filepath.Join(profile, client.profileSkills)

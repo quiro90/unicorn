@@ -64,8 +64,8 @@ func TestInstallSkillsForEveryClient(t *testing.T) {
 	env := skillEnvironment(t)
 	personal := filepath.Join(env.userHome, ".claude-personal")
 	plan := Plan{
-		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor"), clientNamed("Zed"), clientNamed("Devin Local")},
-		ClaudeProfiles: []string{filepath.Join(env.userHome, ".claude"), personal},
+		Clients:  []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor"), clientNamed("Zed"), clientNamed("Devin Local")},
+		Profiles: chosenProfiles{claudeCodeName: {filepath.Join(env.userHome, ".claude"), personal}},
 	}
 	ui := &recordingUI{}
 	files, err := installSkills(plan, env, ui)

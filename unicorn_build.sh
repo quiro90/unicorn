@@ -58,7 +58,7 @@ Ejemplos:
   ./unicorn_build.sh --purge             compila y deja solo out/
   ./unicorn_build.sh --core --bench      núcleo y medición rápida
   ./unicorn_build.sh --core --debug      núcleo con registro de diagnóstico
-  ./unicorn_build.sh --version v0.5.10 --package   paquete de release
+  ./unicorn_build.sh --version v0.5.11 --package   paquete de release
 EOF
 }
 
@@ -193,10 +193,13 @@ remove_target() {
   cargo clean --manifest-path "$repo/Cargo.toml" --target-dir "$target"
 }
 
+# Es solo un aviso, después de una compilación que ya salió bien: si no se puede medir (otro
+# cargo borra archivos de target/ mientras `du` lo recorre), no avisa y el script sigue.
 check_target_size() {
   local size_kb
   [ -d "$target" ] || return 0
-  size_kb="$(du -sk "$target" | cut -f1)"
+  size_kb="$(du -sk "$target" 2>/dev/null | cut -f1)" || return 0
+  case "$size_kb" in '' | *[!0-9]*) return 0 ;; esac
   if [ "$size_kb" -gt $((10 * 1024 * 1024)) ]; then
     printf '\n\033[33mAVISO: target/ ocupa %s GB. Para liberarlo: ./unicorn_build.sh --purge\033[0m\n' \
       "$(awk -v kb="$size_kb" 'BEGIN { printf "%.1f", kb / 1048576 }')"

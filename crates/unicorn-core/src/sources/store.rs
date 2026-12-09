@@ -114,9 +114,14 @@ impl Store {
         match Self::open(&path).and_then(|s| s.writable().map(|()| s)) {
             Ok(store) => Ok(store),
             Err(e) => {
-                eprintln!(
-                    "unicorn: source cache kept in memory ({}: {e})",
-                    path.display()
+                // las fuentes responden igual: a la IA no le sirve el aviso; la causa se busca
+                // en el registro de diagnóstico
+                crate::dev_log!(
+                    net,
+                    cache_in_memory {
+                        path: path.display().to_string(),
+                        error: format!("{e:#}"),
+                    }
                 );
                 Self::open(Path::new(":memory:"))
             }

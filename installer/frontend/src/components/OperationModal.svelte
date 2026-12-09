@@ -1,6 +1,6 @@
 <script lang="ts">
   // Operación del administrador (aplicar, reaplicar, revisar modelos) en un diálogo con su
-  // registro; se cierra cuando terminó. Las de aviso discreto van en OperationToast.
+  // registro; se cierra cuando terminó. Las que se siguen en su tarjeta van en OperationInline.
   import { app } from '../lib/app.svelte'
   import Modal from './Modal.svelte'
   import OperationLog from './OperationLog.svelte'

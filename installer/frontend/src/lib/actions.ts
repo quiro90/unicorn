@@ -1,7 +1,22 @@
-// Acciones del administrador que cambian la instalación y después releen el estado.
+// Acciones del administrador que cambian la instalación y después releen el estado, y attempt,
+// la forma común de llamar al servicio desde una vista.
 import { app } from './app.svelte'
+import { errorText } from './errors'
 import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
 import type { Result } from '../../bindings/github.com/quiro90/unicorn/installer'
+
+// attempt corre action; si falla, el error va al aviso en vez de cortar la vista. done es el
+// aviso de éxito, si lo hay. Devuelve si salió bien.
+export async function attempt(action: () => Promise<unknown>, done?: string): Promise<boolean> {
+  try {
+    await action()
+    if (done) app.say(done)
+    return true
+  } catch (err) {
+    app.say(errorText(err), true)
+    return false
+  }
+}
 
 // applyDraft aplica lo marcado (agentes, perfiles, proveedores) mostrando el registro y los
 // próximos pasos; devuelve si salió bien (el aviso de cambios sin aplicar cierra la app solo en

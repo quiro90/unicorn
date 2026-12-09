@@ -25,11 +25,12 @@ python bench/general/run.py --agent AGENTE --model "MODELO" --case F1 M2 --allow
 ```
 
 - Agentes: `codex`, `claude-code`, `minimax-code`, `opencode`. También están `simulated --model offline` (sin red ni crédito) y `manual` (exporta paquetes e importa capturas con `--import-manual`, para un cliente sin adaptador).
-- Todo queda fuera del checkout, en `%PUBLIC%/unicorn-bench` (en Windows) o en el temporal del sistema. Se puede cambiar con `--work-root`:
+- Todo queda fuera del checkout, en `C:\unicorn-bench` (en Windows, la unidad del sistema) o en `~/unicorn-bench` ([paths.py](paths.py)), salvo el resumen. Los tests usan otra raíz con `--work-root`:
   - `runs/<fecha UTC>_<agente>_<modelo>_<id>/`: `run.json`, `report.md`, `notes.md`, `controls/` y `attempts/CASO/VARIANTE/NNN/`. Esta carpeta queda **denegada** dentro del sandbox: el testigo, los informes y los intentos de otras corridas no se leen.
   - `corpus/<corrida>/` y `profiles/<corrida>/`: el material de cada caso y los perfiles aislados. Viven fuera de `runs/` porque el sandbox solo resuelve el directorio de trabajo si toda la cadena de ancestros está concedida. Se borran con `python bench/general/clean.py --run RUN`.
   - `codex-auth/<sandbox>/`: el login aislado de Codex, que se hace una vez por equipo. Su configuración y su login viven en la misma carpeta, así que no se puede usar la personal. Claude Code, MiniMax y OpenCode usan el login de siempre.
   - `cache/`: el ZIP de Godot.
+- **Resumen en el repo:** al terminar (no en `--preflight`), el runner escribe `bench/resultados/<corrida>.md`, con el mismo nombre que la carpeta de la corrida: datos de la corrida, tabla por caso, totales de los casos con las dos variantes válidas (sin M1 ni M2), intentos inválidos y una sección `## Observaciones` que completa el agente. Al reanudar se reescriben las tablas y se conservan las observaciones. `--results` cambia la carpeta (los tests usan una temporal).
 - `--resume RUN` continúa una corrida y `--retry-invalid` repite solo los intentos inválidos. `--effort medium`, `--timeout 180` (por sesión) y `--max-calls 30` son los valores por defecto. El índice de Unicorn se prepara fuera del tiempo de respuesta y tiene su propio límite.
 - El límite por sesión tiene que alcanzar para el modelo: con un modelo grande sobre un proveedor lento la primera respuesta puede tardar minutos y el intento queda inválido por `timeout`. Si el modelo no entra en 180 s, hay que subir `--timeout` (las dos variantes comparten el mismo límite, que queda registrado en `run.json` y en cada `result.json`).
 

@@ -1,16 +1,16 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-// Instalados: qué `llama-server` hay y cuál usa la memoria de sesiones, bajar otra build del
-// catálogo, borrar una propia y borrar el modelo. Lo que no bajó Unicorn nunca se borra, y
-// borrar lo que está en uso desactiva la memoria de sesiones (lo guardado queda).
+// Inventario de `llama-server` (página Instalados): cuáles hay y cuál usa la memoria de
+// sesiones, bajar otra build del catálogo y borrar una propia. Lo que no bajó Unicorn nunca se
+// borra, y borrar lo que está en uso desactiva la memoria de sesiones (lo guardado queda). El
+// modelo se borra con SessionsRemoveModel (sessions.go).
 
 // LlamaInventory es lo que muestra Instalados › Programas.
 type LlamaInventory struct {
@@ -57,7 +57,8 @@ func (s *ManagerService) LlamaDownload(accel string) error {
 		}
 	}
 	if build == nil {
-		return fmt.Errorf("there is no %q llama.cpp build for this system", accel)
+		return fmt.Errorf(initialLanguage(s.env).text("no hay una build %q de llama.cpp para este equipo",
+			"there is no %q llama.cpp build for this system"), accel)
 	}
 	return s.run(initialLanguage(s.env), func(ui UI) error {
 		path, err := installBuild(s.env.home, *build, catalog.Tag, s.env.llama, ui)
@@ -73,32 +74,15 @@ func (s *ManagerService) LlamaDownload(accel string) error {
 func (s *ManagerService) LlamaRemove(path string) error {
 	dir, ok := ownBuildDir(s.env.home, path)
 	if !ok {
-		return fmt.Errorf("%s was not installed by Unicorn: it is not removed", path)
+		return fmt.Errorf(initialLanguage(s.env).text("%s no lo instaló Unicorn: no se borra",
+			"%s was not installed by Unicorn: it is not removed"), path)
 	}
 	if inUse := readSessionsConfig(s.env.home).server; inUse != "" && insideDir(inUse, dir) {
-		if err := s.forgetSessionsKey("server"); err != nil {
+		if err := s.disableSessions("server"); err != nil {
 			return err
 		}
 	}
 	return os.RemoveAll(dir)
-}
-
-// SessionsRemoveModel desactiva la memoria de sesiones y borra el modelo; las notas quedan.
-func (s *ManagerService) SessionsRemoveModel() error {
-	if err := s.forgetSessionsKey("model"); err != nil {
-		return err
-	}
-	return os.RemoveAll(s.env.llama.catalog.Model.dir(s.env.home))
-}
-
-// forgetSessionsKey desactiva la memoria y quita server o model de [sessions]: así no queda
-// apuntando a algo borrado a propósito (eso se mostraría como un faltante).
-func (s *ManagerService) forgetSessionsKey(key string) error {
-	err := writeSessions(s.env.home, func(t map[string]any) {
-		t["enabled"] = false
-		delete(t, key)
-	})
-	return errors.Join(err, s.env.schedule.remove())
 }
 
 // serverInfo describe el `llama-server` en uso, con el origen si está entre los encontrados.

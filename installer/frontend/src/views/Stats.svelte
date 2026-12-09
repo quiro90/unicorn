@@ -69,7 +69,7 @@
     <Metric label={app.t('Caché', 'Cache')} value={`${view.cacheHitPct}%`} sub={app.t('Aciertos de embeddings', 'Embedding hits')} icon="database" />
   </div>
 
-  <div class="grid two" style="margin-top:14px">
+  <div class="grid two">
     <div class="glass chart">
       <div class="chart-head"><div><h2>{app.t('Latencia', 'Latency')}</h2><small>{app.t('Consultas por rango de tiempo', 'Queries per time range')}</small></div></div>
       <div class="bars" role="img" aria-label={app.t('Histograma de latencia', 'Latency histogram')}>

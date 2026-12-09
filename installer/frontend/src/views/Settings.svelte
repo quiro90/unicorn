@@ -79,7 +79,7 @@
         <div class="body"><h3>{app.t('Diagnóstico', 'Diagnostics')}</h3><p>{app.t('Versión del CLI, rutas y modelos; solo lectura.', 'CLI version, paths and models; read only.')}</p></div><Icon name="chevron" />
       </button>
     </div>
-    <div class="section-title"><h2 style="color:var(--red)">{app.t('Desinstalar Unicorn', 'Uninstall Unicorn')}</h2></div>
+    <div class="section-title"><h2 class="danger-title">{app.t('Desinstalar Unicorn', 'Uninstall Unicorn')}</h2></div>
     <p>{app.t('Quita skills, hooks, claves, PATH, acceso directo, la tarea programada y la carpeta de Unicorn con sus memorias y modelos. Antes de confirmar se ve el detalle.', 'Removes skills, hooks, keys, PATH, shortcut, the scheduled task and the Unicorn folder with its memories and models. The details are shown before confirming.')}</p>
     <div class="foot"><button type="button" class="btn danger" onclick={askUninstall}><Icon name="trash" />{app.t('Desinstalar', 'Uninstall')}</button></div>
   </div>
@@ -142,3 +142,7 @@
     {#snippet actions()}<button type="button" class="btn primary" onclick={() => (diag = null)}>{app.t('Cerrar', 'Close')}</button>{/snippet}
   </Modal>
 {/if}
+
+<style>
+  .danger-title { color: var(--red) }
+</style>

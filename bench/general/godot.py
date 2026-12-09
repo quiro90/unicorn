@@ -1,11 +1,12 @@
 """Código de Godot para el caso G1: descarga explícita, caché local y extracción verificada."""
 import argparse
-import os
 import re
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+
+from paths import WORK_ROOT
 
 ORIGIN = 'https://github.com/godotengine/godot.git'
 TAG = '4.3-stable'
@@ -79,7 +80,6 @@ def git(*args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--download', action='store_true', required=True)
-    parser.add_argument('--work-root', type=Path,
-                        default=Path(os.environ.get('PUBLIC', tempfile.gettempdir())) / 'unicorn-bench')
+    parser.add_argument('--work-root', type=Path, default=WORK_ROOT)
     args = parser.parse_args()
     print(download(args.work_root.resolve() / 'cache'))

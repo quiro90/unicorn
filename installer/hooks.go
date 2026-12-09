@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -33,7 +30,6 @@ type hookSpec struct {
 	agent       string // --agent de `unicorn hook`
 	profileFile string // dentro de cada perfil elegido (Claude Code, Codex)
 	userFile    string // relativo a la raíz de usuario del cliente
-	root        []string
 	events      []hookEvent
 	file        hookFile
 }
@@ -77,31 +73,28 @@ var opaqueReads = func() hookEvent {
 	return hookEvent{name: "PreToolUse", matcher: "Read", arg: "pre-tool", when: when}
 }()
 
-// hooksRoot es la ruta del objeto de hooks dentro del archivo, igual en todos los clientes.
-var hooksRoot = []string{"hooks"}
+// hooksKey es el objeto de hooks dentro del archivo, igual en todos los clientes.
+const hooksKey = "hooks"
 
-// hookTarget es un archivo de hooks y la ruta del objeto de hooks dentro de él.
-type hookTarget struct {
-	path string
-	root []string
-}
+// eventKeys es la ruta del arreglo de un evento dentro del archivo: hooks.<evento>.
+func eventKeys(event hookEvent) []string { return []string{hooksKey, event.name} }
 
 // userHookFiles son los archivos de hooks de usuario del cliente (uno por perfil elegido si
 // los tiene); nil si el cliente no recibe hook.
-func (env environment) userHookFiles(client Client, chosen profiles) []hookTarget {
+func (env environment) userHookFiles(client Client, chosen chosenProfiles) []string {
 	spec := client.hook
 	switch {
 	case spec == nil:
 		return nil
 	case spec.profileFile != "":
-		dirs := chosen.of(client.profile)
-		targets := make([]hookTarget, len(dirs))
+		dirs := chosen[client.Name]
+		paths := make([]string, len(dirs))
 		for i, dir := range dirs {
-			targets[i] = hookTarget{filepath.Join(dir, spec.profileFile), spec.root}
+			paths[i] = filepath.Join(dir, spec.profileFile)
 		}
-		return targets
+		return paths
 	}
-	return []hookTarget{{env.userPath(client, spec.userFile), spec.root}}
+	return []string{env.userPath(client, spec.userFile)}
 }
 
 // hookCommand es la línea que corre el cliente. Sin espacios en la ruta, la del binario;
@@ -164,21 +157,20 @@ func isUnicornGroup(raw []byte) bool {
 
 // mergeHooks devuelve data con los grupos de unicorn de cada evento: quita los anteriores y
 // agrega los nuevos (un evento puede tener varios, como el `PreToolUse` de Claude Code).
-func mergeHooks(data []byte, root []string, binPath string, spec hookSpec) ([]byte, error) {
+func mergeHooks(data []byte, binPath string, spec hookSpec) ([]byte, error) {
 	switch spec.file {
 	case tsExtension:
 		return mergePiExtension(data, binPath)
 	case ownJSON:
-		return ownHooksFile(root, binPath, spec)
+		return ownHooksFile(binPath, spec)
 	}
 	var err error
-	if data, err = removeHooks(data, root, spec); err != nil {
+	if data, err = removeHooks(data, spec); err != nil {
 		return nil, err
 	}
 	never := func([]byte) bool { return false }
 	for _, event := range spec.events {
-		keys := append(append([]string{}, root...), event.name)
-		if data, err = upsertElement(data, keys, hookGroup(binPath, spec, event), never); err != nil {
+		if data, err = upsertElement(data, eventKeys(event), hookGroup(binPath, spec, event), never); err != nil {
 			return nil, err
 		}
 	}
@@ -186,17 +178,13 @@ func mergeHooks(data []byte, root []string, binPath string, spec hookSpec) ([]by
 }
 
 // ownHooksFile es el archivo entero de un cliente con archivo propio: `version` y los hooks de
-// unicorn bajo root.
-func ownHooksFile(root []string, binPath string, spec hookSpec) ([]byte, error) {
+// unicorn bajo hooks.
+func ownHooksFile(binPath string, spec hookSpec) ([]byte, error) {
 	events := jsonObject{}
 	for _, event := range spec.events {
 		events = append(events, jsonField{event.name, []any{hookGroup(binPath, spec, event)}})
 	}
-	var doc any = events
-	for i := len(root) - 1; i >= 0; i-- {
-		doc = jsonObject{{root[i], doc}}
-	}
-	doc = append(jsonObject{{"version", 1}}, doc.(jsonObject)...)
+	doc := jsonObject{{"version", 1}, {hooksKey, events}}
 	data, err := encodeJSON(doc, "", "  ")
 	if err != nil {
 		return nil, err
@@ -205,11 +193,10 @@ func ownHooksFile(root []string, binPath string, spec hookSpec) ([]byte, error) 
 }
 
 // removeHooks devuelve data sin los grupos de unicorn; el resto queda igual.
-func removeHooks(data []byte, root []string, spec hookSpec) ([]byte, error) {
+func removeHooks(data []byte, spec hookSpec) ([]byte, error) {
 	var err error
 	for _, event := range spec.events {
-		keys := append(append([]string{}, root...), event.name)
-		if data, err = removeElements(data, keys, isUnicornGroup); err != nil {
+		if data, err = removeElements(data, eventKeys(event), isUnicornGroup); err != nil {
 			return nil, err
 		}
 	}
@@ -217,12 +204,12 @@ func removeHooks(data []byte, root []string, spec hookSpec) ([]byte, error) {
 }
 
 // containsHooks dice si data tiene algún grupo de unicorn.
-func containsHooks(data []byte, root []string, spec hookSpec) bool {
+func containsHooks(data []byte, spec hookSpec) bool {
 	if spec.file == tsExtension {
 		return isPiExtension(data)
 	}
 	for _, event := range spec.events {
-		for _, element := range elementsAt(data, append(append([]string{}, root...), event.name)) {
+		for _, element := range elementsAt(data, eventKeys(event)) {
 			if isUnicornGroup(element) {
 				return true
 			}
@@ -248,16 +235,16 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 		// la extensión de Pi lanza el binario sin shell: la ruta con espacios le sirve
 		hooked = hooked || spec.file != tsExtension
 		wrote := false
-		for _, target := range env.userHookFiles(client, plan.profiles()) {
-			changed, err := editConfigFile(target.path, ui.Lang(), func(current []byte) ([]byte, error) {
-				return mergeHooks(current, target.root, binPath, spec)
+		for _, path := range env.userHookFiles(client, plan.Profiles) {
+			changed, err := rewriteWithBackup(path, ui.Lang(), func(current []byte) ([]byte, error) {
+				return mergeHooks(current, binPath, spec)
 			})
 			switch {
 			case errors.Is(err, errUnmergeable):
-				snippet, _ := mergeHooks(nil, target.root, binPath, spec)
+				snippet, _ := mergeHooks(nil, binPath, spec)
 				ui.Warn(fmt.Sprintf(text("%s: no se modificó %s (%v); el bloque para agregar a mano está en Próximos pasos.",
-					"%s: %s was not modified (%v); the block to add by hand is in Next steps."), client.Name, target.path, err))
-				next = append(next, NextStep{Client: client.Name, Kind: "manual", File: target.path, Snippet: string(snippet),
+					"%s: %s was not modified (%v); the block to add by hand is in Next steps."), client.Name, path, err))
+				next = append(next, NextStep{Client: client.Name, Kind: "manual", File: path, Snippet: string(snippet),
 					Text: manualHint(spec, ui.Lang())})
 				continue
 			case err != nil:
@@ -265,12 +252,12 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 				continue
 			case changed:
 				wrote = true
-				ui.Info(fmt.Sprintf(text("%s: hook instalado en %s", "%s: hook installed in %s"), client.Name, target.path))
+				ui.Info(fmt.Sprintf(text("%s: hook instalado en %s", "%s: hook installed in %s"), client.Name, path))
 			default:
-				ui.Info(fmt.Sprintf(text("%s: el hook ya estaba en %s", "%s: hook already in %s"), client.Name, target.path))
+				ui.Info(fmt.Sprintf(text("%s: el hook ya estaba en %s", "%s: hook already in %s"), client.Name, path))
 			}
-			installed = append(installed, target.path)
-			if err := recordInstallation(env, client.Name, kindHook, target.path); err != nil {
+			installed = append(installed, path)
+			if err := recordInstallation(env, client.Name, kindHook, path); err != nil {
 				return installed, next, err
 			}
 		}
@@ -303,55 +290,18 @@ func removeHookEntries(item installation, lang language) error {
 	}
 	spec := *client.hook
 	if spec.ownsFile() {
-		if err := os.Remove(item.File); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeIfExists(item.File); err != nil {
 			return fmt.Errorf(lang.text("no se pudo borrar %s: %w (bórralo a mano)",
 				"could not delete %s: %w (delete it by hand)"), item.File, err)
 		}
 		return nil
 	}
-	_, err := editConfigFile(item.File, lang, func(current []byte) ([]byte, error) {
-		return removeHooks(current, spec.root, spec)
+	_, err := rewriteWithBackup(item.File, lang, func(current []byte) ([]byte, error) {
+		return removeHooks(current, spec)
 	})
 	if err != nil {
 		return fmt.Errorf(lang.text("no se pudieron quitar los hooks de unicorn de %s: %w (quítalos a mano)",
 			"could not remove the unicorn hooks from %s: %w (remove them by hand)"), item.File, err)
 	}
 	return nil
-}
-
-// editConfigFile reescribe path (un JSON o la extensión de Pi) con el resultado de edit, con
-// respaldo del archivo previo. Devuelve false si el archivo quedó igual.
-func editConfigFile(path string, lang language, edit func(current []byte) ([]byte, error)) (changed bool, err error) {
-	current, err := os.ReadFile(path)
-	exists := err == nil
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, err
-	}
-	edited, err := edit(current)
-	if err != nil {
-		return false, err
-	}
-	if exists && bytes.Equal(edited, current) {
-		return false, nil
-	}
-
-	perm := os.FileMode(0o644)
-	if exists {
-		info, err := os.Stat(path)
-		if err != nil {
-			return false, err
-		}
-		perm = info.Mode().Perm()
-		if err := os.WriteFile(path+".bak-unicorn", current, perm); err != nil {
-			return false, fmt.Errorf(lang.text("no se pudo crear el respaldo: %w", "could not create the backup: %w"), err)
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, err
-	}
-	err = writeAtomic(path, perm, func(file *os.File) error {
-		_, err := file.Write(edited)
-		return err
-	})
-	return err == nil, err
 }

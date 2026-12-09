@@ -22,10 +22,9 @@
   }
 
   function profilesOf(name: string): { list: ProfileState[]; chosen: Set<string> } | null {
-    if (name === 'Claude Code') return { list: app.state?.claudeProfiles ?? [], chosen: app.draft.claude }
-    if (name === 'Codex') return { list: app.state?.codexProfiles ?? [], chosen: app.draft.codex }
-    if (name === 'MiniMax Code') return { list: app.state?.minimaxProfiles ?? [], chosen: app.draft.minimax }
-    return null
+    const list = app.state?.clients?.find((c) => c.name === name)?.profiles
+    const chosen = app.draft.profiles.get(name)
+    return list && chosen ? { list, chosen } : null
   }
 
   function toggle(name: string, on: boolean) {

@@ -18,7 +18,7 @@ Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** a
 - **Integración con agentes:** todos los clientes (14 en total) reciben una skill breve, y los que lo permiten también un **hook** (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, Devin): `rg`, `cat`, `Select-String`… pasan por Unicorn solos, la búsqueda web propia del agente (WebSearch, WebFetch) va a `unicorn web` y cada sesión empieza con la guía corta de uso (y, con la memoria de sesiones activada, los temas abiertos del proyecto).
 - **Seguro por defecto:** los argumentos nunca pasan por un shell, lo que no es lectura (`find -delete`, `sed -i`, `rg --pre`…) ejecuta la herramienta real tal cual para que valgan los permisos del propio agente, las claves de API viven solo en el almacén seguro del sistema, los archivos `.env*`, las claves y los certificados nunca aparecen en los resultados, y la memoria de sesiones tapa los secretos (claves de API, tokens, `Bearer …`, contraseñas, claves privadas) antes de que el modelo local lea una conversación. Unicorn solo sale a la red cuando el agente corre `unicorn web`, `curl`, `wget` o `Invoke-WebRequest`; la búsqueda local y las dos memorias nunca salen del equipo.
 
-> **Experimental (v0.5.10).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
+> **Experimental (v0.5.11).** Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
 
 ## Cómo usa los modelos
 
@@ -197,7 +197,9 @@ Cada API inteligente usa por defecto su modelo más liviano y reciente (OpenAI `
 ./unicorn_build.sh                  # Linux y macOS: lo mismo
 ./unicorn_build.ps1 --test          # primero las verificaciones (Rust, frontend, Go); compila solo si pasan
 ./unicorn_build.ps1 --core --test   # verificaciones de Rust y solo el binario unicorn
+./unicorn_build.ps1 --core --debug  # compilación de prueba con registro de diagnóstico (~/.unicorn/logs/dev.jsonl)
 ./unicorn_build.ps1 --help          # todas las opciones: --core --test --clean --purge --bench --package --version
+                                    #   diagnóstico: --debug (= --dev-log) --dev-log --dev-pace
 ```
 
 Todo queda en `out/` (no se versiona): `unicorn[.exe]` y `unicorn-manager[.exe]`, que embebe unicorn y la skill (Wails 3; en Linux necesita `libgtk-4-dev` y `libwebkitgtk-6.0-dev`). Rust puro: sin compilador C/C++ ni CMake. Si Windows dice que la ejecución de scripts está deshabilitada: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` una vez, o `powershell -ExecutionPolicy Bypass -File .\unicorn_build.ps1`. Con `--package` crea además `unicorn-<versión>-<os>-<arch>.zip|tar.gz` y su `.sha256`.

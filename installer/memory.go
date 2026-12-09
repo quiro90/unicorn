@@ -77,7 +77,7 @@ func (s *ManagerService) MemoryStatus() (MemoryStatus, error) {
 
 // MemoryExplore lanza la exploración desprendida y vuelve enseguida.
 func (s *ManagerService) MemoryExplore() error {
-	return s.env.memory.start(s.env.home, "memory", "explore")
+	return s.env.cli.start(s.env.home, "memory", "explore")
 }
 
 // MemoryCancel termina la exploración en curso. Lo guardado queda completo; la próxima retoma.
@@ -86,7 +86,7 @@ func (s *ManagerService) MemoryCancel() error {
 	if err != nil || status.Running == nil {
 		return err
 	}
-	return s.env.memory.kill(int(*status.Running))
+	return s.env.cli.kill(int(*status.Running))
 }
 
 // MemoryList devuelve una página de archivos de un proyecto, filtrados por texto de la ruta.
@@ -128,7 +128,12 @@ func (s *ManagerService) MemoryExclude(project string, excluded bool) error {
 
 // memoryJSON corre `unicorn memory args…` y decodifica su salida en out (nil: se descarta).
 func (s *ManagerService) memoryJSON(out any, args ...string) error {
-	data, err := s.env.memory.run(s.env.home, append([]string{"memory"}, args...)...)
+	return cliJSON(s.env, out, append([]string{"memory"}, args...)...)
+}
+
+// cliJSON corre `unicorn args…` y decodifica su salida en out (nil: se descarta).
+func cliJSON(env environment, out any, args ...string) error {
+	data, err := env.cli.run(env.home, args...)
 	if err != nil {
 		return err
 	}
@@ -138,8 +143,9 @@ func (s *ManagerService) memoryJSON(out any, args ...string) error {
 	return json.Unmarshal(data, out)
 }
 
-// memoryRunner es cómo el Manager habla con el binario; los tests lo reemplazan.
-type memoryRunner struct {
+// cliRunner es cómo el Manager corre el binario `unicorn` (cualquier subcomando); los tests lo
+// reemplazan.
+type cliRunner struct {
 	// run corre un comando corto y devuelve su salida.
 	run func(home string, args ...string) ([]byte, error)
 	// long corre un comando que puede tardar (la calibración: varios minutos).
@@ -150,8 +156,8 @@ type memoryRunner struct {
 	kill func(pid int) error
 }
 
-func defaultMemoryRunner() memoryRunner {
-	return memoryRunner{run: runUnicorn, long: runUnicornLong, start: startUnicorn, kill: killTree}
+func defaultCLIRunner() cliRunner {
+	return cliRunner{run: runUnicorn, long: runUnicornLong, start: startUnicorn, kill: killTree}
 }
 
 func runUnicorn(home string, args ...string) ([]byte, error) {

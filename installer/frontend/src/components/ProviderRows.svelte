@@ -5,10 +5,11 @@
   // recomendado, la alternativa que ofrece unicorn o uno personalizado.
   import { Browser } from '@wailsio/runtime'
   import { app, monogram, type Choice } from '../lib/app.svelte'
-  import { errorText } from '../lib/errors'
+  import { attempt } from '../lib/actions'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { ProviderState } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Modal from './Modal.svelte'
+  import ConfirmDialog, { type Confirmation } from './ConfirmDialog.svelte'
   import Icon from './Icon.svelte'
 
   type Option = 'recommended' | 'alternative' | 'custom'
@@ -20,7 +21,7 @@
   let option = $state<Option>('recommended')
   let customModel = $state('')
   let customUrl = $state('')
-  let confirmResetAll = $state(false)
+  let confirm = $state<Confirmation | null>(null)
 
   const providers = $derived(app.state?.providers ?? [])
   const initials = (label: string) => monogram(label)
@@ -108,17 +109,22 @@
 
   // resetApis vuelve a lo recomendado en apis.toml (sin nombres, el archivo entero) en el acto.
   async function resetApis(names: string[]) {
-    try {
+    await attempt(async () => {
       await ManagerService.ResetApis(names)
       for (const name of names.length ? names : providers.map((p) => p.name)) app.draft.choices.set(name, { model: '', url: '' })
       await app.load(true)
       option = 'recommended'
       customModel = customUrl = ''
-      confirmResetAll = false
       if (editing) editing = providers.find((p) => p.name === editing?.name) ?? null
-      app.say(app.t('Restablecido', 'Reset'))
-    } catch (err) {
-      app.say(errorText(err), true)
+    }, app.t('Restablecido', 'Reset'))
+  }
+
+  function askResetAll() {
+    confirm = {
+      title: app.t('¿Restablecer apis.toml?', 'Reset apis.toml?'),
+      text: app.t('Se borran los modelos y URL personalizados de todas las API; vuelven los recomendados. Las claves no se tocan.', 'The custom models and URLs of every API are deleted; the recommended ones come back. Keys are kept.'),
+      label: app.t('Restablecer', 'Reset'),
+      action: () => resetApis([]),
     }
   }
 
@@ -149,30 +155,32 @@
   </div>
 {/snippet}
 
-<div class="glass card">
-  <div class="section-title" style="margin-top:0">
-    <div><h2>{app.t('Búsqueda integrada', 'Built-in search')}</h2><p>{app.t('No requiere clave: siempre activa.', 'No key needed: always on.')}</p></div>
-    <span class="tag">{app.t('Siempre disponible', 'Always available')}</span>
+<div class="stack">
+  <div class="glass card">
+    <div class="section-title">
+      <div><h2>{app.t('Búsqueda integrada', 'Built-in search')}</h2><p>{app.t('No requiere clave: siempre activa.', 'No key needed: always on.')}</p></div>
+      <span class="tag">{app.t('Siempre disponible', 'Always available')}</span>
+    </div>
+    <div class="provider-name">{#each app.state?.freeEngines ?? [] as e}<span class="tag neutral">{e}</span>{/each}</div>
   </div>
-  <div class="provider-name">{#each app.state?.freeEngines ?? [] as e}<span class="tag neutral">{e}</span>{/each}</div>
-</div>
-{#if app.state?.apisError}
-  <div class="notice error" style="margin:14px 0 0">
-    <Icon name="info" />
-    <span>{app.t('No se puede leer apis.toml: las respuestas inteligentes y los motores de pago están apagados.', 'apis.toml cannot be read: smart answers and paid engines are off.')} {app.state.apisError}</span>
-    <button type="button" class="btn small danger" onclick={() => (confirmResetAll = true)}><Icon name="refresh" />{app.t('Restablecer', 'Reset')}</button>
-  </div>
-{/if}
-<div class="grid two" style="margin-top:14px">
-  <div class="glass card providers">
-    <h2>{app.t('Respuestas inteligentes', 'Smart answers')}</h2>
-    <p>{app.t('Responden con fuentes; se prueba una por vez, en este orden.', 'They answer with sources; one is tried at a time, in this order.')}</p>
-    {@render rows('answer')}
-  </div>
-  <div class="glass card providers">
-    <h2>{app.t('Motores de búsqueda', 'Search engines')}</h2>
-    <p>{app.t('De pago; se suman al buscador integrado, uno por vez.', 'Paid; added to the built-in search, one at a time.')}</p>
-    {@render rows('search')}
+  {#if app.state?.apisError}
+    <div class="notice error">
+      <Icon name="info" />
+      <span>{app.t('No se puede leer apis.toml: las respuestas inteligentes y los motores de pago están apagados.', 'apis.toml cannot be read: smart answers and paid engines are off.')} {app.state.apisError}</span>
+      <button type="button" class="btn small danger" onclick={askResetAll}><Icon name="refresh" />{app.t('Restablecer', 'Reset')}</button>
+    </div>
+  {/if}
+  <div class="grid two">
+    <div class="glass card providers">
+      <h2>{app.t('Respuestas inteligentes', 'Smart answers')}</h2>
+      <p>{app.t('Responden con fuentes; se prueba una por vez, en este orden.', 'They answer with sources; one is tried at a time, in this order.')}</p>
+      {@render rows('answer')}
+    </div>
+    <div class="glass card providers">
+      <h2>{app.t('Motores de búsqueda', 'Search engines')}</h2>
+      <p>{app.t('De pago; se suman al buscador integrado, uno por vez.', 'Paid; added to the built-in search, one at a time.')}</p>
+      {@render rows('search')}
+    </div>
   </div>
 </div>
 
@@ -195,7 +203,7 @@
       <small>{app.setup ? app.t('La clave se guarda en el almacén seguro al pulsar Instalar.', 'The key is saved to the secure store when you select Install.')
         : app.t('La clave se guarda en el almacén seguro al pulsar Aplicar cambios.', 'The key is saved to the secure store when you select Apply changes.')}</small>
       {#if selectable}
-        <div class="field" style="margin-top:12px">
+        <div class="field">
           <label for="choice">{connection(p) ? app.t('Conexión', 'Connection') : app.t('Modelo', 'Model')}</label>
           <select id="choice" bind:value={option}>
             <option value="recommended">{connection(p) ? app.t('Oficial', 'Official') : app.t(`Recomendado (${p.recommended})`, `Recommended (${p.recommended})`)}</option>
@@ -216,7 +224,7 @@
           </div>
           <small>{app.t('La clave de esta API se envía a esta URL.', 'This API key is sent to this URL.')}</small>
         {/if}
-        {#if p.problem}<div class="notice error" style="margin:12px 0 0">{app.t('Esta configuración no se reconoce y la API está apagada:', 'This setting is not recognized and the API is off:')} {p.problem}</div>{/if}
+        {#if p.problem}<div class="notice error problem">{app.t('Esta configuración no se reconoce y la API está apagada:', 'This setting is not recognized and the API is off:')} {p.problem}</div>{/if}
       {/if}
       <div class="foot">
         <div class="top-actions">
@@ -236,12 +244,8 @@
   </Modal>
 {/if}
 
-{#if confirmResetAll}
-  <Modal title={app.t('¿Restablecer apis.toml?', 'Reset apis.toml?')} onclose={() => (confirmResetAll = false)}>
-    <p>{app.t('Se borran los modelos y URL personalizados de todas las API; vuelven los recomendados. Las claves no se tocan.', 'The custom models and URLs of every API are deleted; the recommended ones come back. Keys are kept.')}</p>
-    {#snippet actions()}
-      <button type="button" class="btn" onclick={() => (confirmResetAll = false)}>{app.t('Cancelar', 'Cancel')}</button>
-      <button type="button" class="btn danger" onclick={() => resetApis([])}><Icon name="refresh" />{app.t('Restablecer', 'Reset')}</button>
-    {/snippet}
-  </Modal>
-{/if}
+<ConfirmDialog bind:request={confirm} />
+
+<style>
+  .problem { margin: 12px 0 0 }
+</style>

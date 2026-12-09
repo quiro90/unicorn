@@ -3,7 +3,7 @@
 import { Events, Window } from '@wailsio/runtime'
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
-import type { ApplyRequest, LogEvent, NextStep, ProgressEvent, State } from '../../bindings/github.com/quiro90/unicorn/installer'
+import type { ApplyRequest, LogEvent, NextStep, ProfileState, ProgressEvent, State } from '../../bindings/github.com/quiro90/unicorn/installer'
 import { ManagerCloseRequested, ManagerLog, ManagerProgress } from '../../bindings/events'
 import { errorText } from './errors'
 import { Pending } from './pending.svelte'
@@ -20,13 +20,12 @@ export interface Choice {
   url: string
 }
 
-// Draft es lo marcado en la ventana. keys guarda solo claves nuevas, en memoria, hasta Apply;
-// choices, el modelo y la URL de cada proveedor (van a apis.toml).
+// Draft es lo marcado en la ventana. profiles tiene los perfiles marcados por nombre de cliente
+// (solo los clientes que State informa con perfiles); keys guarda solo claves nuevas, en
+// memoria, hasta Apply; choices, el modelo y la URL de cada proveedor (van a apis.toml).
 export interface Draft {
   clients: SvelteSet<string>
-  claude: SvelteSet<string>
-  codex: SvelteSet<string>
-  minimax: SvelteSet<string>
+  profiles: SvelteMap<string, SvelteSet<string>>
   providers: SvelteSet<string>
   reuse: SvelteMap<string, string>
   keys: SvelteMap<string, string>
@@ -74,27 +73,9 @@ class AppState {
   uninstalled = $state(false)
   // setup muestra el asistente: sin instalación al abrir, hasta que la persona lo cierra
   setup = $state(false)
+  // opening y openError: la apertura del Manager instalado al terminar (openInstalled)
   opening = $state(false)
   openError = $state('')
-
-  async openInstalled() {
-    if (this.opening) return
-    this.opening = true
-    this.openError = ''
-    try {
-      if (await ManagerService.OpenInstalled()) {
-        await this.closeNow()
-        return
-      }
-      await this.load()
-      this.op = null
-      this.page = 'home'
-      this.setup = false
-    } catch (err) {
-      this.openError = errorText(err)
-    }
-    this.opening = false
-  }
   guard = $state<Guard | null>(null)
   leaving = $state<Leaving | null>(null)
   // agentsDirty y apiDirty: lo marcado en cada sección difiere de lo aplicado. Comparten un
@@ -123,9 +104,7 @@ class AppState {
     const s = this.state, d = this.draft
     if (!s?.installed || this.setup) return false
     return differs(d.clients, (s.clients ?? []).filter((c) => c.selected).map((c) => c.name))
-      || differs(d.claude, (s.claudeProfiles ?? []).filter((p) => p.selected).map((p) => p.path))
-      || differs(d.codex, (s.codexProfiles ?? []).filter((p) => p.selected).map((p) => p.path))
-      || differs(d.minimax, (s.minimaxProfiles ?? []).filter((p) => p.selected).map((p) => p.path))
+      || (s.clients ?? []).some((c) => c.profiles && differs(d.profiles.get(c.name) ?? new Set(), selectedPaths(c.profiles)))
   }
 
   #apiDiffers(): boolean {
@@ -164,9 +143,7 @@ class AppState {
     if (!s) return
     this.draft = {
       clients: new SvelteSet((s.clients ?? []).filter((c) => c.selected).map((c) => c.name)),
-      claude: new SvelteSet((s.claudeProfiles ?? []).filter((p) => p.selected).map((p) => p.path)),
-      codex: new SvelteSet((s.codexProfiles ?? []).filter((p) => p.selected).map((p) => p.path)),
-      minimax: new SvelteSet((s.minimaxProfiles ?? []).filter((p) => p.selected).map((p) => p.path)),
+      profiles: new SvelteMap((s.clients ?? []).filter((c) => c.profiles).map((c) => [c.name, new SvelteSet(selectedPaths(c.profiles))])),
       providers: new SvelteSet((s.providers ?? []).filter((p) => p.configured).map((p) => p.name)),
       reuse: new SvelteMap(),
       keys: new SvelteMap(),
@@ -179,9 +156,7 @@ class AppState {
     return {
       language: this.lang,
       clients: [...d.clients],
-      claudeProfiles: [...d.claude],
-      codexProfiles: [...d.codex],
-      minimaxProfiles: [...d.minimax],
+      profiles: Object.fromEntries([...d.profiles].map(([name, chosen]) => [name, [...chosen]])),
       providers: [...d.providers].map((name) => {
         const choice = d.choices.get(name) ?? { model: '', url: '' }
         return { name, reuseFrom: d.reuse.get(name) ?? '', key: d.keys.get(name) ?? '', model: choice.model, url: choice.url }
@@ -208,6 +183,25 @@ class AppState {
       this.op.error = errorText(err)
       return false
     }
+  }
+
+  async openInstalled() {
+    if (this.opening) return
+    this.opening = true
+    this.openError = ''
+    try {
+      if (await ManagerService.OpenInstalled()) {
+        await this.closeNow()
+        return
+      }
+      await this.load()
+      this.op = null
+      this.page = 'home'
+      this.setup = false
+    } catch (err) {
+      this.openError = errorText(err)
+    }
+    this.opening = false
   }
 
   setLang(lang: Lang) {
@@ -270,13 +264,28 @@ class AppState {
 
 }
 
+// chosenProfiles son los perfiles marcados de los agentes marcados.
+export function chosenProfiles(d: Draft): string[] {
+  return [...d.profiles].filter(([name]) => d.clients.has(name)).flatMap(([, chosen]) => [...chosen])
+}
+
+function selectedPaths(profiles: ProfileState[] | null | undefined): string[] {
+  return (profiles ?? []).filter((p) => p.selected).map((p) => p.path)
+}
+
+// percent es el avance de la operación en %, 0 si no informa un total.
+export function percent(op: Operation | null): number {
+  const p = op?.progress
+  return p && p.total > 0 ? Math.min(100, Math.round((p.done * 100) / p.total)) : 0
+}
+
 // differs dice si lo marcado no es exactamente lo aplicado.
 function differs(marked: Set<string>, applied: string[]): boolean {
   return marked.size !== applied.length || applied.some((x) => !marked.has(x))
 }
 
 function emptyDraft(): Draft {
-  return { clients: new SvelteSet(), claude: new SvelteSet(), codex: new SvelteSet(), minimax: new SvelteSet(), providers: new SvelteSet(), reuse: new SvelteMap(), keys: new SvelteMap(), choices: new SvelteMap() }
+  return { clients: new SvelteSet(), profiles: new SvelteMap(), providers: new SvelteSet(), reuse: new SvelteMap(), keys: new SvelteMap(), choices: new SvelteMap() }
 }
 
 export const app = new AppState()

@@ -76,6 +76,8 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-
 .grid.one { grid-template-columns: minmax(0, 1fr) }
 .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 .grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)) }
+/* bloques seguidos de una página (grillas y tarjetas sueltas): la misma separación sin margen en línea */
+.inner > :is(.grid, .card) + :is(.grid, .card) { margin-top: 14px }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 11px; padding: 10px 15px; border: 1px solid #d6e5df; background: #ffffffa8; font-weight: 650; font-size: 13px; white-space: nowrap }
 .btn:hover:not(:disabled) { filter: brightness(.97) }
 .btn.primary { background: linear-gradient(135deg, #78e9d0, #40d3b6); border-color: #54d9bd; color: #0b5144; box-shadow: 0 5px 13px #24a78b20 }
@@ -90,6 +92,7 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-
 .orbit { position: absolute; width: 145px; height: 145px; border: 1px solid #69c5ac45; border-radius: 38%; transform: rotate(25deg) }
 .orbit.o2 { transform: rotate(-26deg); width: 120px; height: 120px }
 .section-title { display: flex; justify-content: space-between; align-items: center; margin: 24px 0 11px }
+.section-title:first-child { margin-top: 0 }
 .section-title p { font-size: 12px }
 .metric { padding: 17px 18px; min-height: 116px }
 .metric .mi { color: var(--deep); display: flex; justify-content: space-between; align-items: center; font-size: 12px }
@@ -147,6 +150,8 @@ select.inline { width: auto; padding: 7px 10px }
 .mutedlink { color: var(--deep); font-size: 12px; padding: 0; display: inline-flex; gap: 4px; align-items: center }
 .mutedlink svg { width: 13px; height: 13px }
 .mutedlink:hover { text-decoration: underline }
+/* un enlace dentro de un texto (Ajustar en Avanzado, Gestionar en Instalados) */
+.link { padding: 0; text-decoration: underline }
 .mono { font: 12px/1.6 ui-monospace, monospace; overflow-wrap: anywhere }
 .empty { text-align: center; padding: 46px 28px }
 .empty .tile-icon { margin: 0 auto 14px; width: 60px; height: 60px; border-radius: 20px }
@@ -161,6 +166,7 @@ select.inline { width: auto; padding: 7px 10px }
 .wizard-panel { padding: 27px }
 .wizard-panel h2 { font-size: 23px; letter-spacing: -.6px; margin-bottom: 6px }
 .wizard-panel > p { margin-bottom: 21px }
+.wizard-panel > p:last-child { margin-bottom: 0 }
 .intro { min-height: 420px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 35px }
 .intro h1 { font-size: 40px }
 .intro p { max-width: 470px; margin: 13px 0 22px }
@@ -174,6 +180,15 @@ select.inline { width: auto; padding: 7px 10px }
 .log { background: #203b35; color: #c7ede1; border-radius: 12px; padding: 15px; max-height: 240px; overflow: auto; min-height: 100px; white-space: pre-wrap }
 .log div { margin: 4px 0 }
 .log .warn { color: #ffd98a }
+/* stack y operation separan a sus hijos con gap: lo de adentro no lleva márgenes propios, así
+   ninguna nota queda pegada ni con espacio doble */
+.stack { display: grid; gap: 14px }
+.operation { display: grid; gap: 12px; text-align: left }
+.stack > *, .operation > * { margin: 0 }
+.wizard-panel .operation { margin-top: 16px }
+/* en la tarjeta centrada de actualizar, la operación ocupa todo el ancho: centrada, la barra
+   de progreso quedaba sin ancho y el registro, centrado */
+.intro .operation { align-self: stretch; margin-bottom: 20px }
 .modal-bg { position: fixed; inset: 0; background: #173d3450; backdrop-filter: blur(5px); display: grid; place-items: center; padding: 18px; z-index: 20 }
 /* encabezado y pie quedan fijos; solo el cuerpo scrollea */
 .modal { width: min(520px, 100%); padding: 24px; background: #f5fcf9; border: 1px solid white; border-radius: 19px; box-shadow: 0 20px 60px #153d3433; max-height: 90vh; display: flex; flex-direction: column }
@@ -190,7 +205,8 @@ select.inline { width: auto; padding: 7px 10px }
 .modal-body { overflow: auto; min-height: 0; padding: 3px; margin: -3px }
 .modal .foot { flex: none; margin-top: 20px }
 .check { display: flex; gap: 10px; align-items: center; padding: 8px 0 }
-.toast { position: fixed; bottom: 20px; right: 24px; background: #173e35; color: #fff; box-shadow: 0 10px 25px #0002; border-radius: 13px; padding: 13px 18px; font-size: 13px; z-index: 30 }
+/* arriba y al centro, bajo la barra de título: abajo tapaba los botones de los pies (página y diálogos) */
+.toast { position: fixed; top: 56px; left: 50%; transform: translateX(-50%); max-width: min(640px, calc(100vw - 48px)); background: #173e35; color: #fff; box-shadow: 0 10px 25px #0002; border-radius: 13px; padding: 13px 18px; font-size: 13px; z-index: 30 }
 .toast.error { background: #7c2731 }
 .toast-action { margin-left: 14px; padding: 0; border: 0; background: none; color: inherit; font-weight: 650; text-decoration: underline; cursor: pointer }
 table { width: 100%; border-collapse: collapse; font-size: 12px }

@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -27,7 +26,7 @@ type skillTarget struct {
 func skillTargets(plan Plan, env environment) (targets []skillTarget, unsupported []string) {
 	index := map[string]int{}
 	for _, client := range plan.Clients {
-		roots := env.userSkillRoots(client, plan.profiles())
+		roots := env.userSkillRoots(client, plan.Profiles)
 		if len(roots) == 0 {
 			unsupported = append(unsupported, client.Name)
 		}
@@ -88,14 +87,6 @@ func readSkill(payload fs.FS, lang language) (string, error) {
 
 // writeSkill escribe <root>/unicorn/SKILL.md y devuelve su ruta.
 func writeSkill(root, content string) (string, error) {
-	dir := filepath.Join(root, skillFolder)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "SKILL.md")
-	err := writeAtomic(path, 0o644, func(file *os.File) error {
-		_, err := file.WriteString(content)
-		return err
-	})
-	return path, err
+	path := filepath.Join(root, skillFolder, skillFileName)
+	return path, writeFile(path, []byte(content), 0o644)
 }

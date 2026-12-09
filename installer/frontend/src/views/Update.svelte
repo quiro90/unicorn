@@ -8,6 +8,8 @@
   import Logo from '../components/Logo.svelte'
   import OperationLog from '../components/OperationLog.svelte'
   import NextSteps from '../components/NextSteps.svelte'
+  import Note from '../components/Note.svelte'
+  import OpenManagerButton from '../components/OpenManagerButton.svelte'
   import { keepNext } from '../lib/actions'
 
   const s = $derived(app.state)
@@ -51,15 +53,16 @@
   </div>
   {#if installed}
     {#if resetFiles.length}<p>{app.t('Se restableció la configuración predeterminada de', 'Restored default settings for')} {resetFiles.join(', ')}.</p>{/if}
-    {#if op && resetFiles.length}<OperationLog />{/if}
-    {#if op}<NextSteps steps={op.next} />{/if}
-    {#if app.openError}<div class="notice error" role="alert">{app.openError}</div>{/if}
-    <button type="button" class="btn primary" disabled={app.opening} onclick={() => app.openInstalled()}>
-      {app.openError ? app.t('Volver a abrir el administrador', 'Retry opening the manager') : app.t('Abrir administrador', 'Open manager')}
-    </button>
+    {#if op && resetFiles.length}
+      <OperationLog><NextSteps steps={op.next} /></OperationLog>
+    {:else if op?.next.length}
+      <div class="operation"><NextSteps steps={op.next} /></div>
+    {/if}
+    {#if app.openError}<div class="notice error open-error" role="alert">{app.openError}</div>{/if}
+    <OpenManagerButton />
   {:else}
     {#if unknown}
-      <div class="notice"><Icon name="info" /><span>{app.t('No se pudo comprobar la versión instalada. Reinstalar la reemplaza por esta.', 'Could not check the installed version. Reinstalling replaces it with this one.')}</span></div>
+      <Note>{app.t('No se pudo comprobar la versión instalada. Reinstalar la reemplaza por esta.', 'Could not check the installed version. Reinstalling replaces it with this one.')}</Note>
     {/if}
     {#if !blocked}
       <p>{app.t('Se usarán los archivos de este Manager. Si el Manager instalado está abierto, cerralo antes de continuar.', 'This Manager contains the files to install. Close the installed Manager before continuing.')}</p>
@@ -77,4 +80,5 @@
   .versions { display: flex; align-items: center; gap: 18px; margin: 6px 0 16px }
   .versions div { display: grid; gap: 2px }
   .versions small { color: var(--muted) }
+  .open-error { align-self: stretch; margin-bottom: 16px }
 </style>

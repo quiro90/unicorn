@@ -4,19 +4,12 @@
   import { Clipboard } from '@wailsio/runtime'
   import type { NextStep } from '../../bindings/github.com/quiro90/unicorn/installer'
   import { app } from '../lib/app.svelte'
-  import { errorText } from '../lib/errors'
+  import { attempt } from '../lib/actions'
   import Icon from './Icon.svelte'
 
   let { steps }: { steps: NextStep[] } = $props()
 
-  async function copy(text: string) {
-    try {
-      await Clipboard.SetText(text)
-      app.say(app.t('Bloque copiado.', 'Block copied.'))
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
-  }
+  const copy = (text: string) => attempt(() => Clipboard.SetText(text), app.t('Bloque copiado.', 'Block copied.'))
 </script>
 
 {#if steps.length}
@@ -39,10 +32,11 @@
 {/if}
 
 <style>
-  .next { margin-top: 16px }
-  .next h3 { margin: 0 0 8px }
+  /* va dentro de la columna de la operación: la separación la pone el gap, sin márgenes */
+  .next { display: grid; gap: 8px; text-align: left }
   .body { display: grid; gap: 6px; min-width: 0 }
   .body p { margin: 0 }
+  .body .btn { justify-self: start }
   pre { margin: 0; min-height: 0; max-height: 200px }
-  .notice { align-items: flex-start }
+  .notice { align-items: flex-start; margin: 0 }
 </style>

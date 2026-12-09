@@ -47,8 +47,8 @@ func TestStateWithoutInstallation(t *testing.T) {
 		kinds["Devin Local"] != "hook=true skill=true" || kinds["Zed"] != "hook=false skill=true" {
 		t.Errorf("tipos: %v", kinds)
 	}
-	if len(state.ClaudeProfiles) != 1 || !state.ClaudeProfiles[0].Selected {
-		t.Errorf("perfiles de Claude Code: %+v", state.ClaudeProfiles)
+	if claude := profilesOf(state, claudeCodeName); len(claude) != 1 || !claude[0].Selected {
+		t.Errorf("perfiles de Claude Code: %+v", claude)
 	}
 	if state.ModelBytes < 300*bytesPerMB {
 		t.Errorf("tamaño de los modelos: %d", state.ModelBytes)
@@ -62,8 +62,8 @@ func TestApplyKeepsKeysInTheStoreOnly(t *testing.T) {
 	service, recorded, paths := testService(t)
 	_, err := service.Install(ApplyRequest{
 		Language: "es", Clients: []string{claudeCodeName},
-		ClaudeProfiles: []string{filepath.Join(service.env.userHome, ".claude")},
-		Providers:      []ProviderRequest{{Name: "brave-answers", Key: secret}, {Name: "brave", ReuseFrom: "brave-answers"}},
+		Profiles:  map[string][]string{claudeCodeName: {filepath.Join(service.env.userHome, ".claude")}},
+		Providers: []ProviderRequest{{Name: "brave-answers", Key: secret}, {Name: "brave", ReuseFrom: "brave-answers"}},
 	})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, recorded.joined())
@@ -108,7 +108,7 @@ func TestApplyNeedsAKeyForANewProvider(t *testing.T) {
 func TestApplyRejectsUnknownProfiles(t *testing.T) {
 	service, _, _ := testService(t)
 	_, err := service.Install(ApplyRequest{Language: "es", Clients: []string{claudeCodeName},
-		ClaudeProfiles: []string{filepath.Join(t.TempDir(), "otro")}})
+		Profiles: map[string][]string{claudeCodeName: {filepath.Join(t.TempDir(), "otro")}}})
 	if err == nil || !strings.Contains(err.Error(), "perfil desconocido") {
 		t.Fatalf("se esperaba un error de perfil: %v", err)
 	}
@@ -143,8 +143,8 @@ func TestStateAfterInstallReflectsRegistry(t *testing.T) {
 	if got := strings.Join(selected, ","); got != "Codex,Claude Code,Cursor" {
 		t.Errorf("clientes marcados: %s", got)
 	}
-	if len(state.ClaudeProfiles) != 2 || !state.ClaudeProfiles[0].Selected || !state.ClaudeProfiles[1].Selected {
-		t.Errorf("perfiles: %+v", state.ClaudeProfiles)
+	if claude := profilesOf(state, claudeCodeName); len(claude) != 2 || !claude[0].Selected || !claude[1].Selected {
+		t.Errorf("perfiles: %+v", claude)
 	}
 }
 
@@ -310,6 +310,7 @@ func TestDiagnoseListsTheSessionsModelOnlyWhenItIsOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	service.env.llama.catalog = catalog
 	gguf := filepath.Join(catalog.Model.dir(service.env.home), catalog.Model.Files[0].Name)
 	config := "[sessions]\nmodel = '" + filepath.ToSlash(gguf) + "'\n"
 	if err := os.WriteFile(unicornConfigPath(service.env.home), []byte(config), 0o644); err != nil {
@@ -445,7 +446,7 @@ func TestReplacementRefusesChangedVersionBeforeWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli := unicornBin(s.env.home)
-	if err := writeFile(cli, []byte("installed version")); err != nil {
+	if err := writeFile(cli, []byte("installed version"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg := unicornConfigPath(s.env.home)
@@ -461,7 +462,7 @@ func TestReplacementRefusesChangedVersionBeforeWriting(t *testing.T) {
 	// Un CLI que no responde la versión se repara reinstalando.
 	installed = ""
 	s.env.stopEngine = func(string) {}
-	if err := writeFile(s.env.self, []byte("new manager")); err != nil {
+	if err := writeFile(s.env.self, []byte("new manager"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if s.State().VersionOrder != 0 {
@@ -484,19 +485,19 @@ func TestReplacementValidatesWithIncomingCLIAndKeepsKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.env.self = filepath.Join(t.TempDir(), managerName())
-	if err := writeFile(s.env.self, []byte("new manager")); err != nil {
+	if err := writeFile(s.env.self, []byte("new manager"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	api := apisPath(s.env.home)
 	cfg := unicornConfigPath(s.env.home)
-	if err := writeFile(cfg, []byte("[ui]\nlanguage='en'\n[web]\nanswer_tokens=799\n")); err != nil {
+	if err := writeFile(cfg, []byte("[ui]\nlanguage='en'\n[web]\nanswer_tokens=799\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFile(api, []byte("[gemini]\nmodel='custom'\n")); err != nil {
+	if err := writeFile(api, []byte("[gemini]\nmodel='custom'\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	accessErr := false
-	s.env.memory.run = func(_ string, args ...string) ([]byte, error) {
+	s.env.cli.run = func(_ string, args ...string) ([]byte, error) {
 		if len(args) == 1 && args[0] == "apis" {
 			return []byte(`{"apis":[]}`), nil
 		}
@@ -519,7 +520,7 @@ func TestReplacementValidatesWithIncomingCLIAndKeepsKeys(t *testing.T) {
 		{"[gemini]\nobsolete=42\n", true},
 		{"", false},
 	} {
-		if err := writeFile(api, []byte(tc.content)); err != nil {
+		if err := writeFile(api, []byte(tc.content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		result, err := s.Update()
@@ -539,7 +540,7 @@ func TestReplacementValidatesWithIncomingCLIAndKeepsKeys(t *testing.T) {
 		}
 	}
 	accessErr = true
-	if err := writeFile(api, []byte("preserve")); err != nil {
+	if err := writeFile(api, []byte("preserve"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Update(); err == nil || readText(t, api) != "preserve" {

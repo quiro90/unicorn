@@ -1,36 +1,38 @@
 <script lang="ts">
   // Memoria de sesiones: un LLM local (Gemma 4 E4B con llama-server) destila los historiales de
   // los agentes en notas por tema. Acá se activa (descarga, calibración y tarea programada), se
-  // ajusta y se revisa lo guardado. Los flags de llama-server están en Avanzado (LlamaArgs.svelte). Todo pasa por el servicio; acá no se abre la base.
+  // ajusta y se revisa lo guardado. Los flags de llama-server están en Avanzado (LlamaArgs.svelte).
+  // Todo pasa por el servicio; acá no se abre la base.
   import { onDestroy } from 'svelte'
   import { app, fmt } from '../lib/app.svelte'
-  import { errorText } from '../lib/errors'
+  import { attempt } from '../lib/actions'
+  import { ProjectListing } from '../lib/listing.svelte'
+  import { Poller } from '../lib/poll'
+  import { SESSION_INTERVALS } from '../lib/sessions'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
-  import type { SessionsListing, SessionsPlan, SessionsStatus, SessionsTopicView } from '../../bindings/github.com/quiro90/unicorn/installer'
+  import type { SessionsPlan, SessionsStatus, SessionsTopicView } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Metric from '../components/Metric.svelte'
   import Icon from '../components/Icon.svelte'
   import Modal from '../components/Modal.svelte'
+  import ConfirmDialog, { type Confirmation } from '../components/ConfirmDialog.svelte'
+  import Pager from '../components/Pager.svelte'
+  import SpaceCard from '../components/SpaceCard.svelte'
+  import AdvancedLink from '../components/AdvancedLink.svelte'
   import SessionsTopic from '../components/SessionsTopic.svelte'
   import OperationInline from '../components/OperationInline.svelte'
   import { accelName, engineLabel, originName } from '../lib/llama'
   import { matches } from '../lib/filter'
-
-  const PAGE = 25
-  const INTERVALS = [5, 15, 30, 60]
 
   let status = $state<SessionsStatus | null>(null)
   let plan = $state<SessionsPlan | null>(null)
   let choice = $state('') // ruta de un llama-server instalado, o '' para descargar la build
   let recommended = $state<string | null>(null) // la opción que propone el plan
   let interval = $state(15)
-  let project = $state('')
   let projectQuery = $state('')
-  let filter = $state('')
-  let offset = $state(0)
-  let listing = $state<SessionsListing | null>(null)
   let topic = $state<SessionsTopicView | null>(null)
-  let confirm = $state<{ title: string; text: string; label: string; danger: boolean; action: () => Promise<void> } | null>(null)
-  let timer: ReturnType<typeof setInterval> | undefined
+  let confirm = $state<Confirmation | null>(null)
+  const listing = new ProjectListing((project, filter, offset, limit) => ManagerService.SessionsList(project, filter, offset, limit))
+  const poll = new Poller(refresh, 3000)
 
   const running = $derived(status?.running != null)
   // con una corrida o un cambio esperando su Deshacer no se borra ni se edita: chocarían
@@ -43,28 +45,21 @@
   // la corrida registra todo proyecto con historiales; se muestran los que tienen temas o están excluidos
   const projects = $derived((status?.projects ?? []).filter((p) => p.topics > 0 || p.excluded))
   const shownProjects = $derived(projects.filter((p) => matches(p.root, projectQuery)))
-  const usedPct = $derived(status ? Math.min(100, (100 * status.size_bytes) / (status.budget_mb * 1048576)) : 0)
   const download = $derived.by(() => {
     if (!plan) return 0
     return (choice === '' ? plan.build?.size ?? 0 : 0) + (plan.model.present ? 0 : plan.model.size)
   })
 
   async function refresh() {
-    try {
+    await attempt(async () => {
       status = await ManagerService.SessionsStatus()
       interval = status.interval || 15
       if (!status.enabled && !plan) await loadPlan()
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
-    if (running && !timer) timer = setInterval(refresh, 3000)
-    if (!running && timer) {
-      clearInterval(timer)
-      timer = undefined
-    }
+    })
+    poll.keep(running)
   }
   $effect(() => { refresh() })
-  onDestroy(() => clearInterval(timer))
+  onDestroy(() => poll.stop())
 
   async function loadPlan() {
     plan = await ManagerService.SessionsPlan()
@@ -74,17 +69,12 @@
   }
 
   async function call(action: () => Promise<unknown>, done?: string) {
-    try {
-      await action()
-      if (done) app.say(done)
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
+    await attempt(action, done)
     await refresh()
   }
 
   function ask(title: string, text: string, label: string, action: () => Promise<unknown>, danger = true) {
-    confirm = { title, text, label, danger, action: async () => { confirm = null; await action() } }
+    confirm = { title, text, label, danger, action }
   }
 
   function enable() {
@@ -106,45 +96,12 @@
   // ---- explorar ----
 
   async function open(root: string) {
-    project = root
-    filter = ''
-    offset = 0
     topic = null
-    await load()
-  }
-
-  function closeProject() {
-    project = ''
-    listing = null
-  }
-
-  async function load() {
-    try {
-      listing = await ManagerService.SessionsList(project, filter, offset, PAGE)
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
+    await listing.open(root)
   }
 
   async function show(id: number) {
-    try {
-      topic = await ManagerService.SessionsTopic(id)
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
-  }
-
-  let typing: ReturnType<typeof setTimeout> | undefined
-  function search(value: string) {
-    filter = value
-    offset = 0
-    clearTimeout(typing)
-    typing = setTimeout(load, 200)
-  }
-
-  function page(delta: number) {
-    offset = Math.max(0, offset + delta * PAGE)
-    load()
+    await attempt(async () => (topic = await ManagerService.SessionsTopic(id)))
   }
 
   // una corrección del popup: se ve enseguida y se guarda a los pocos segundos, salvo que se
@@ -157,7 +114,7 @@
       commit: async () => {
         await commit()
         if (topic?.id === next.id) await show(next.id)
-        if (project) await load()
+        if (listing.project) await listing.load()
       },
       revert: () => {
         if (topic?.id === next.id) topic = before
@@ -170,7 +127,7 @@
     await call(() => ManagerService.SessionsForget(kind, value))
     if (kind === 'note' && topic) await show(topic.id)
     if (kind === 'topic') topic = null
-    if (project) await load()
+    if (listing.project) await listing.load()
   }
 
   function lastRun(): string {
@@ -215,7 +172,7 @@
       <div class="listrow">
         <span class="tile-icon"><Icon name="clock" /></span>
         <div class="body"><label for="interval-off"><h3>{app.t('Cada cuánto corre', 'How often it runs')}</h3></label><p>{app.t('Procesa las sesiones que quedaron quietas.', 'It processes sessions that went quiet.')}</p></div>
-        <select id="interval-off" class="inline" bind:value={interval}>{#each INTERVALS as m}<option value={m}>{m} min</option>{/each}</select>
+        <select id="interval-off" class="inline" bind:value={interval}>{#each SESSION_INTERVALS as m}<option value={m}>{m} min</option>{/each}</select>
       </div>
       {#if app.op?.place === 'memory'}
         <OperationInline place="memory" />
@@ -238,20 +195,20 @@
     <button type="button" class="btn small" disabled={running} onclick={() => call(() => ManagerService.SessionsDisable(), app.t('Memoria de sesiones desactivada', 'Session memory turned off'))}>{app.t('Desactivar', 'Turn off')}</button>
   </div>
 
-  <div class="grid four" style="margin-top:14px">
+  <div class="grid four">
     <Metric label={app.t('Temas', 'Topics')} value={fmt.num(totals.topics)} sub={`${fmt.num(status?.projects?.length ?? 0)} ${app.t('proyectos', 'projects')}`} icon="brain" />
     <Metric label={app.t('Notas', 'Notes')} value={fmt.num(totals.notes)} sub={app.t('Una por tema y sesión', 'One per topic and session')} icon="search" />
     <Metric label={app.t('Última corrida', 'Last run')} value={status?.last_run?.status ?? '—'} sub={lastRun()} icon="clock" />
     <Metric label={app.t('Espacio', 'Space')} value={fmt.mb(status?.size_bytes ?? 0)} sub={`${app.t('de', 'of')} ${fmt.num(status?.budget_mb ?? 500)} MB`} icon="database" />
   </div>
 
-  <div class="grid two" style="margin-top:14px">
+  <div class="grid two">
     <div class="glass card">
       <h2>{app.t('Procesar', 'Process')}</h2>
       <p>{app.t('Corre sola en segundo plano: primero lo de hoy y ayer, después lo más viejo. Puede tardar según tu CPU y la cantidad de conversaciones. Se salta con batería baja o poca memoria libre.', "It runs on its own in the background: today's and yesterday's first, then the oldest. It may take a while depending on your CPU and how many conversations there are. It skips on low battery or little free memory.")}</p>
       {#if running}<div class="progress-track"><div class="progress-fill busy"></div></div>{/if}
       <p class="meta">{app.t('Cada', 'Every')} {status?.interval} min ·
-        <button type="button" class="link" onclick={() => app.requestPage('advanced', 'memory')}>{app.t('Ajustar en Avanzado', 'Adjust in Advanced')}</button></p>
+        <AdvancedLink /></p>
       <div class="foot">
         {#if running}
           <button type="button" class="btn" onclick={() => call(() => ManagerService.SessionsCancel())}><Icon name="close" />{app.t('Cancelar', 'Cancel')}</button>
@@ -261,24 +218,17 @@
       </div>
     </div>
 
-    <div class="glass card">
-      <h2>{app.t('Espacio', 'Space')}</h2>
-      <div class="split" role="img" aria-label={app.t('Espacio usado', 'Space used')}><i class="a" style="width:{usedPct}%"></i><i class="b" style="width:{100 - usedPct}%"></i></div>
-      <p>{app.t('Al pasar el 90 % del tope se olvidan primero las líneas reemplazadas y después los temas menos usados, hasta bajar al 75 %. Lo decidido o pendiente se conserva más.', 'Past 90% of the limit, replaced lines go first and then the least used topics, until it is back at 75%. What was decided or left pending is kept longer.')}</p>
-      <p class="meta">{app.t('Tope', 'Limit')}: {fmt.num(status?.budget_mb ?? 0)} MB ·
-        <button type="button" class="link" onclick={() => app.requestPage('advanced', 'memory')}>{app.t('Ajustar en Avanzado', 'Adjust in Advanced')}</button></p>
-      <div class="foot">
-        <button type="button" class="btn danger" disabled={busy} onclick={() => ask(
-          app.t('¿Vaciar la memoria de sesiones?', 'Empty session memory?'),
-          app.t('Se borran todos los temas y notas. Sigue activa y vuelve a procesar desde cero.', 'All topics and notes are deleted. It stays on and processes again from scratch.'),
-          app.t('Vaciar', 'Empty'), () => forget('all', ''))}><Icon name="trash" />{app.t('Vaciar', 'Empty')}</button>
-      </div>
-    </div>
+    <SpaceCard size={status?.size_bytes ?? 0} budgetMb={status?.budget_mb ?? 0} disabled={busy} emptyLabel={app.t('Vaciar', 'Empty')}
+      text={app.t('Al pasar el 90 % del tope se olvidan primero las líneas reemplazadas y después los temas menos usados, hasta bajar al 75 %. Lo decidido o pendiente se conserva más.', 'Past 90% of the limit, replaced lines go first and then the least used topics, until it is back at 75%. What was decided or left pending is kept longer.')}
+      onempty={() => ask(
+        app.t('¿Vaciar la memoria de sesiones?', 'Empty session memory?'),
+        app.t('Se borran todos los temas y notas. Sigue activa y vuelve a procesar desde cero.', 'All topics and notes are deleted. It stays on and processes again from scratch.'),
+        app.t('Vaciar', 'Empty'), () => forget('all', ''))} />
   </div>
 {/if}
 
 {#if projects.length}
-  <div class="glass card" style="margin-top:14px">
+  <div class="glass card">
     <div class="subhead first">
       <h2>{app.t('Proyectos', 'Projects')}</h2>
       <input class="search" type="search" placeholder={app.t('Filtrar proyectos', 'Filter projects')} aria-label={app.t('Filtrar proyectos', 'Filter projects')} bind:value={projectQuery} />
@@ -305,15 +255,15 @@
   </div>
 {/if}
 
-{#if project}
-  <Modal title={app.t('Temas', 'Topics')} subtitle={project} size="large" onclose={closeProject}>
+{#if listing.project}
+  <Modal title={app.t('Temas', 'Topics')} subtitle={listing.project} size="large" onclose={() => listing.close()}>
     {#snippet tools()}
-      <input class="search" type="search" placeholder={app.t('Buscar por título o tag', 'Search by title or tag')} aria-label={app.t('Buscar por título o tag', 'Search by title or tag')} value={filter} oninput={(e) => search(e.currentTarget.value)} />
+      <input class="search" type="search" placeholder={app.t('Buscar por título o tag', 'Search by title or tag')} aria-label={app.t('Buscar por título o tag', 'Search by title or tag')} value={listing.filter} oninput={(e) => listing.search(e.currentTarget.value)} />
     {/snippet}
-    {#if listing}
-      {#if !listing.topics?.length}<p>{app.t('Ningún tema coincide.', 'No topic matches.')}</p>{/if}
+    {#if listing.data}
+      {#if !listing.data.topics?.length}<p>{app.t('Ningún tema coincide.', 'No topic matches.')}</p>{/if}
       <div class="list">
-        {#each listing.topics ?? [] as t (t.id)}
+        {#each listing.data.topics ?? [] as t (t.id)}
           <div class="listrow">
             <div class="body">
               <h3>{t.title}</h3>
@@ -326,13 +276,7 @@
         {/each}
       </div>
     {/if}
-    {#snippet actions()}
-      {#if listing}
-        <small class="range">{listing.total ? offset + 1 : 0}–{Math.min(offset + PAGE, listing.total)} {app.t('de', 'of')} {fmt.num(listing.total)}</small>
-        <button type="button" class="btn small" disabled={offset === 0} onclick={() => page(-1)}>{app.t('Anterior', 'Previous')}</button>
-        <button type="button" class="btn small" disabled={offset + PAGE >= listing.total} onclick={() => page(1)}>{app.t('Siguiente', 'Next')}</button>
-      {/if}
-    {/snippet}
+    {#snippet actions()}<Pager {listing} />{/snippet}
   </Modal>
 {/if}
 
@@ -341,16 +285,7 @@
   <SessionsTopic view={topic} {busy} onsave={correct} onforget={(note) => forget('note', String(note))} onclose={() => (topic = null)} />
 {/if}
 
-{#if confirm}
-  {@const c = confirm}
-  <Modal title={c.title} onclose={() => (confirm = null)}>
-    <p>{c.text}</p>
-    {#snippet actions()}
-      <button type="button" class="btn" onclick={() => (confirm = null)}>{app.t('Cancelar', 'Cancel')}</button>
-      <button type="button" class="btn" class:danger={c.danger} class:primary={!c.danger} onclick={c.action}>{c.label}</button>
-    {/snippet}
-  </Modal>
-{/if}
+<ConfirmDialog bind:request={confirm} />
 
 <style>
   .choice { cursor: pointer }
@@ -358,11 +293,9 @@
   .step { display: flex; align-items: center; gap: 8px; margin-top: 14px }
   .step span { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #d9f5eb; color: #0b5144; font-size: 11px }
   :global(.dark) .step span { background: #1f4a40; color: #c7ede1 }
-  .link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit }
   .strip { display: flex; align-items: center; gap: 12px }
   .strip .body { flex: 1; min-width: 0 }
   .strip .dot { width: 10px; height: 10px; border-radius: 50%; background: #2fb589; flex: none }
   .strip .dot.off { background: #d99a2b }
-  .range { margin-right: auto; color: var(--muted) }
   .subhead.first { margin-top: 0 }
 </style>

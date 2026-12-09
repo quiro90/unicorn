@@ -144,6 +144,15 @@ impl Intent {
         }
     }
 
+    /// La intención con lo de `unicorn.toml` que usa al ordenar: el único punto que copia la
+    /// configuración, así cada consulta y cada comando ya corrido ordenan con las mismas reglas.
+    pub fn configured(mut self, config: &crate::config::Config) -> Self {
+        // el motor semántico busca candidatos altos hasta llenar la etapa alta
+        self.fill = config.output.max_candidates;
+        self.search = config.search.clone();
+        self
+    }
+
     /// El patrón es un identificador completo: su definición se puede proteger del descarte por
     /// `--words`. Una regex o un nombre con otros signos no prueba identidad y no se protege.
     pub fn set_exact(&mut self, name: &str, insensitive: bool) {
@@ -778,6 +787,15 @@ mod tests {
             OMIT_FROM,
         );
         assert!(!omit.contains("a"));
+    }
+
+    #[test]
+    fn the_configured_intent_carries_the_project_settings() {
+        let mut config = crate::config::Config::default();
+        config.output.max_candidates = 7;
+        config.search.omit_unrelated_from = 5;
+        let i = Intent::new(&["x".into()], &[], &[]).configured(&config);
+        assert_eq!((i.fill, i.search.omit_unrelated_from), (7, 5));
     }
 
     #[test]

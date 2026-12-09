@@ -45,7 +45,7 @@ func (entry installation) stillInstalled() bool {
 			return false
 		}
 		data, err := os.ReadFile(entry.File)
-		return err == nil && containsHooks(data, client.hook.root, *client.hook)
+		return err == nil && containsHooks(data, *client.hook)
 	case kindShortcut: // en macOS es una carpeta .app
 		_, err := os.Stat(entry.File)
 		return err == nil
@@ -68,14 +68,7 @@ func loadRegistry(home string) (installRegistry, error) {
 }
 
 func saveRegistry(home string, reg installRegistry) error {
-	data, err := json.MarshalIndent(reg, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomic(registryPath(home), 0o644, func(out *os.File) error {
-		_, err := out.Write(append(data, '\n'))
-		return err
-	})
+	return writeJSON(registryPath(home), reg)
 }
 
 // readRegistry son las entradas del registro que siguen en el equipo.

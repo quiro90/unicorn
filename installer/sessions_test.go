@@ -176,7 +176,7 @@ func sessionsEnv(t *testing.T, calibrated string) (*ManagerService, *fakeMemory,
 		fake.calls = append(fake.calls, args)
 		return []byte(calibrated), nil
 	}
-	env.memory = runner
+	env.cli = runner
 	var system [][]string
 	env.schedule = scheduler{goos: "linux", home: env.home, userHome: env.userHome,
 		system: func(name string, args ...string) error {
@@ -432,4 +432,20 @@ func tarGzOf(t *testing.T, root string, files map[string]string) []byte {
 	tw.Close()
 	gz.Close()
 	return buf.Bytes()
+}
+
+// Los errores que llegan a la ventana salen en el idioma elegido.
+func TestSessionsErrorsUseTheChosenLanguage(t *testing.T) {
+	s, _, _ := testService(t)
+	for _, lang := range []struct {
+		code language
+		want string
+	}{{spanish, "el intervalo tiene que ser"}, {english, "the interval must be"}} {
+		if _, err := writeUnicornConfig(s.env.home, lang.code); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SessionsSetInterval(7); err == nil || !strings.Contains(err.Error(), lang.want) {
+			t.Fatalf("%s: error %v", lang.code, err)
+		}
+	}
 }

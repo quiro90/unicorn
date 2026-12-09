@@ -1,15 +1,8 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
-	"strings"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 // <home>/apis.toml guarda el modelo y la URL que la persona eligió para cada API inteligente y
@@ -37,8 +30,7 @@ type apiInfo struct {
 // la ventana ofrece solo la clave.
 func readApis(env environment) (apisReport, bool) {
 	var report apisReport
-	data, err := env.memory.run(env.home, "apis")
-	if err != nil || json.Unmarshal(data, &report) != nil {
+	if cliJSON(env, &report, "apis") != nil {
 		return apisReport{}, false
 	}
 	return report, true
@@ -88,10 +80,7 @@ func (c choice) entry() map[string]any {
 func (s *ManagerService) ResetApis(names []string) error {
 	path := apisPath(s.env.home)
 	if len(names) == 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		return nil
+		return removeIfExists(path)
 	}
 	cfg, err := readApisFile(s.env.home)
 	if err != nil {
@@ -112,22 +101,7 @@ func readApisFile(home string) (map[string]any, error) {
 func saveApis(env environment, cfg map[string]any) error {
 	path := apisPath(env.home)
 	if len(cfg) == 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		return nil
+		return removeIfExists(path)
 	}
-	data, err := toml.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	candidate := path + ".check"
-	if err := writeFile(candidate, data); err != nil {
-		return err
-	}
-	defer os.Remove(candidate)
-	if _, err := env.memory.run(env.home, "apis", "--check", candidate); err != nil {
-		return fmt.Errorf("%s", strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(err.Error()), "error:")))
-	}
-	return os.Rename(candidate, path)
+	return writeChecked(env, path, "apis", cfg)
 }

@@ -30,8 +30,8 @@ type environment struct {
 	launch func(path string) error
 	// version es lo que responde `unicorn --version` del binario dado; en los tests se reemplaza.
 	version func(bin string) string
-	// memory habla con `unicorn memory …`; en los tests se reemplaza.
-	memory memoryRunner
+	// cli corre el binario `unicorn` (cualquier subcomando); en los tests se reemplaza.
+	cli cliRunner
 	// llama es lo que se mira del equipo para `llama-server`; schedule, la tarea programada de
 	// la memoria de sesiones. Los tests los reemplazan.
 	llama    llamaSystem
@@ -52,7 +52,7 @@ func defaultEnvironment() (environment, error) {
 		getenv: os.Getenv, models: installModels, stopEngine: stopEngine, self: self,
 		shortcutDir: defaultShortcutDir(userHome, os.Getenv), desktopDir: defaultDesktopDir(userHome, os.Getenv),
 		launch: launchDetached, version: unicornVersion,
-		memory: defaultMemoryRunner(), llama: defaultLlamaSystem(os.Getenv),
+		cli: defaultCLIRunner(), llama: defaultLlamaSystem(os.Getenv),
 		schedule: scheduler{goos: runtime.GOOS, home: home, userHome: userHome, uid: os.Getuid(),
 			system: defaultSystem}}, nil
 }

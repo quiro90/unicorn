@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,14 +54,14 @@ func (s scheduler) install(minutes int) error {
 		// batería y la cortan al desenchufar. Si conviene correr lo decide la corrida (batería,
 		// RAM libre), igual que en Linux y macOS.
 		file := filepath.Join(s.home, "tmp", "unicorn-sessions-task.xml")
-		if err := writeFile(file, utf16WithBOM(windowsTask(filepath.Join(binDir(s.home), managerName()), minutes))); err != nil {
+		if err := writeFile(file, utf16WithBOM(windowsTask(filepath.Join(binDir(s.home), managerName()), minutes)), 0o644); err != nil {
 			return err
 		}
 		defer os.Remove(file)
 		return s.system("schtasks", "/Create", "/F", "/TN", taskName, "/XML", file)
 	case "darwin":
 		plist := s.launchAgentPath()
-		if err := writeFile(plist, []byte(launchAgent(unicornBin(s.home), minutes))); err != nil {
+		if err := writeFile(plist, []byte(launchAgent(unicornBin(s.home), minutes)), 0o644); err != nil {
 			return err
 		}
 		_ = s.system("launchctl", "bootout", s.launchTarget())
@@ -70,10 +69,10 @@ func (s scheduler) install(minutes int) error {
 	default:
 		dir := s.systemdDir()
 		service, timer := systemdUnits(unicornBin(s.home), minutes)
-		if err := writeFile(filepath.Join(dir, systemdUnit+".service"), []byte(service)); err != nil {
+		if err := writeFile(filepath.Join(dir, systemdUnit+".service"), []byte(service), 0o644); err != nil {
 			return err
 		}
-		if err := writeFile(filepath.Join(dir, systemdUnit+".timer"), []byte(timer)); err != nil {
+		if err := writeFile(filepath.Join(dir, systemdUnit+".timer"), []byte(timer), 0o644); err != nil {
 			return err
 		}
 		if err := s.system("systemctl", "--user", "daemon-reload"); err != nil {
@@ -234,12 +233,4 @@ func xmlEscape(s string) string {
 		}
 	}
 	return string(out)
-}
-
-func removeIfExists(path string) error {
-	err := os.Remove(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
 }

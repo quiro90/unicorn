@@ -36,7 +36,7 @@ pub(super) fn paths_page(
             .map(|n| format!("{n}\n"))
             .collect::<String>()
     };
-    if let Some(items) = by_topic(paths, patterns, topic) {
+    if let Some(items) = by_topic(paths, patterns, topic, config) {
         let head = format!(
             "-- {} (most related first):",
             page::plural(paths.len(), "path", "paths")
@@ -64,8 +64,9 @@ pub(super) fn by_topic(
     paths: &[String],
     patterns: &[String],
     topic: &[String],
+    config: &Config,
 ) -> Option<Vec<String>> {
-    let intent = separating_topic(paths, patterns, topic)?;
+    let intent = separating_topic(paths, patterns, topic)?.configured(config);
     let order = analyze::rank_paths(paths, &intent);
     Some(order.into_iter().map(|i| paths[i].clone()).collect())
 }

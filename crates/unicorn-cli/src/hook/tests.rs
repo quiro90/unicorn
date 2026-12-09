@@ -535,3 +535,30 @@ fn anything_unexpected_says_nothing() {
         .is_none()
     );
 }
+
+/// Lo que el Manager escribe en cada cliente (`unicorn hook <evento> --agent <nombre>`) lo tiene
+/// que entender este binario: un nombre o un evento desconocido deja el hook mudo, sin error
+/// visible. Los eventos son los que atienden `main` (`post-tool`) y `respond_to`.
+#[test]
+fn the_manager_writes_only_known_agents_and_events() {
+    const CLIENTS: &str = include_str!("../../../../installer/clients.go");
+    const HOOKS: &str = include_str!("../../../../installer/hooks.go");
+    const PI: &str = include_str!("../../../../installer/pi_extension.ts");
+    const EVENTS: [&str; 3] = ["pre-tool", "post-tool", "session-start"];
+    let found = |source: &str, pattern: &str| -> Vec<String> {
+        let re = regex::Regex::new(pattern).unwrap();
+        let names: Vec<String> = re.captures_iter(source).map(|c| c[1].to_owned()).collect();
+        // un cambio de formato en el Manager no puede dejar pasar el test sin comprobar nada
+        assert!(!names.is_empty(), "{pattern} no encuentra nada");
+        names
+    };
+    for agent in found(CLIENTS, r#"agent:\s*"([^"]+)""#) {
+        assert!(Agent::parse(&agent).is_some(), "--agent {agent}");
+    }
+    let events = found(HOOKS, r#"arg:\s*"([^"]+)""#)
+        .into_iter()
+        .chain(found(PI, r#"ask\(\s*"([^"]+)""#));
+    for event in events {
+        assert!(EVENTS.contains(&event.as_str()), "evento {event}");
+    }
+}

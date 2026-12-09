@@ -13,9 +13,11 @@ const testBin = "C:/Users/ana/.unicorn/bin/unicorn.exe"
 // hookPlan instala en el perfil por defecto de Claude Code y de Codex.
 func hookPlan(env environment, names ...string) Plan {
 	plan := Plan{
-		Lang:           spanish,
-		ClaudeProfiles: []string{filepath.Join(env.userHome, ".claude")},
-		CodexProfiles:  []string{filepath.Join(env.userHome, ".codex")},
+		Lang: spanish,
+		Profiles: chosenProfiles{
+			claudeCodeName: {filepath.Join(env.userHome, ".claude")},
+			codexName:      {filepath.Join(env.userHome, ".codex")},
+		},
 	}
 	for _, name := range names {
 		plan.Clients = append(plan.Clients, clientNamed(name))
@@ -122,7 +124,7 @@ func TestHooksKeepOtherHooksAndSettingsByteForByte(t *testing.T) {
 		t.Fatal("el respaldo no es el archivo original")
 	}
 
-	removed, err := removeHooks([]byte(got), hooksRoot, *clientNamed(claudeCodeName).hook)
+	removed, err := removeHooks([]byte(got), *clientNamed(claudeCodeName).hook)
 	if err != nil || string(removed) != original {
 		t.Fatalf("quitar debía dejar el original (%v):\n%s", err, removed)
 	}
@@ -149,7 +151,7 @@ func TestHooksReinstallReplacesWithoutDuplicating(t *testing.T) {
 
 func TestHooksCompactFile(t *testing.T) {
 	data := []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"command":"x"}]}]}}`)
-	merged, err := mergeHooks(data, hooksRoot, testBin, *clientNamed("Qoder CLI").hook)
+	merged, err := mergeHooks(data, testBin, *clientNamed("Qoder CLI").hook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +185,7 @@ func TestHooksJSONCIsNotTouched(t *testing.T) {
 
 func TestHooksRejectUnexpectedShapes(t *testing.T) {
 	for _, data := range []string{`{"hooks": []}`, `{"hooks": {"PreToolUse": {}}}`, `[1]`} {
-		if _, err := mergeHooks([]byte(data), hooksRoot, testBin, *clientNamed(codexName).hook); !errors.Is(err, errUnmergeable) {
+		if _, err := mergeHooks([]byte(data), testBin, *clientNamed(codexName).hook); !errors.Is(err, errUnmergeable) {
 			t.Errorf("%s: error = %v, se esperaba errUnmergeable", data, err)
 		}
 	}
@@ -220,10 +222,9 @@ func TestHooksGoToEveryChosenProfile(t *testing.T) {
 	codexHome, codexWork := t.TempDir(), filepath.Join(env.userHome, ".codex-work")
 	claudePersonal := filepath.Join(env.userHome, ".claude-personal")
 	plan := Plan{
-		Lang:           spanish,
-		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Qwen Code"), clientNamed("Devin Local")},
-		ClaudeProfiles: []string{claudePersonal},
-		CodexProfiles:  []string{codexHome, codexWork},
+		Lang:     spanish,
+		Clients:  []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Qwen Code"), clientNamed("Devin Local")},
+		Profiles: chosenProfiles{claudeCodeName: {claudePersonal}, codexName: {codexHome, codexWork}},
 	}
 	files, _, err := installHooks(plan, testBin, env, &recordingUI{})
 	if err != nil {
@@ -287,7 +288,7 @@ func TestCopilotGetsItsOwnHooksFile(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 	spec := *clientNamed("GitHub Copilot").hook
-	if !containsHooks([]byte(got), spec.root, spec) {
+	if !containsHooks([]byte(got), spec) {
 		t.Fatal("no reconoce su propio archivo")
 	}
 	if err := removeHookEntries(installation{Client: "GitHub Copilot", File: path}, spanish); err != nil || fileExists(path) {
@@ -318,9 +319,40 @@ func TestRemoveHooksPositions(t *testing.T) {
 		{"sin hooks", `{"x": 1}`, `{"x": 1}`},
 	}
 	for _, tc := range cases {
-		got, err := removeHooks([]byte(tc.in), hooksRoot, *clientNamed(codexName).hook)
+		got, err := removeHooks([]byte(tc.in), *clientNamed(codexName).hook)
 		if err != nil || string(got) != tc.want {
 			t.Errorf("%s: got %s (%v), want %s", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// TestHooksKeepCRLFAndTabs fija la salida exacta sobre un archivo con CRLF y sangría de tab: el
+// arreglo vacío se llena y uno con elementos suma el de unicorn al final, con el mismo estilo.
+func TestHooksKeepCRLFAndTabs(t *testing.T) {
+	group := func(matcher, arg string) string {
+		m := ""
+		if matcher != "" {
+			m = "\t\t\t\t\"matcher\": \"" + matcher + "\",\r\n"
+		}
+		return "\t\t\t{\r\n" + m + "\t\t\t\t\"hooks\": [\r\n\t\t\t\t\t{\r\n\t\t\t\t\t\t\"type\": \"command\",\r\n" +
+			"\t\t\t\t\t\t\"command\": \"" + testBin + " hook " + arg + " --agent qoder\"\r\n\t\t\t\t\t}\r\n\t\t\t\t]\r\n\t\t\t}"
+	}
+	session := "\t\t\"SessionStart\": [\r\n" + group("", "session-start") + "\r\n\t\t]\r\n\t}\r\n}\r\n"
+	cases := []struct{ in, want string }{
+		{
+			"{\r\n\t\"hooks\": {\r\n\t\t\"PreToolUse\": []\r\n\t}\r\n}\r\n",
+			"{\r\n\t\"hooks\": {\r\n\t\t\"PreToolUse\": [\r\n" + group("Bash", "pre-tool") + "\r\n\t\t],\r\n" + session,
+		},
+		{
+			"{\r\n\t\"model\": \"x\",\r\n\t\"hooks\": {\r\n\t\t\"PreToolUse\": [\r\n\t\t\t{\"matcher\": \"Other\", \"hooks\": []}\r\n\t\t]\r\n\t}\r\n}\r\n",
+			"{\r\n\t\"model\": \"x\",\r\n\t\"hooks\": {\r\n\t\t\"PreToolUse\": [\r\n\t\t\t{\"matcher\": \"Other\", \"hooks\": []},\r\n" +
+				group("Bash", "pre-tool") + "\r\n\t\t],\r\n" + session,
+		},
+	}
+	for _, tc := range cases {
+		got, err := mergeHooks([]byte(tc.in), testBin, *clientNamed("Qoder CLI").hook)
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("salida %q, %v\nquería %q", got, err, tc.want)
 		}
 	}
 }

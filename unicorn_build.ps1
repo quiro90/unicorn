@@ -1,68 +1,68 @@
-# Compila unicorn y Unicorn Manager. Todo lo que genera queda en out/ (no se versiona).
+Ôªø# Compila unicorn y Unicorn Manager. Todo lo que genera queda en out/ (no se versiona).
 # Ayuda: .\unicorn_build.ps1 --help. Su par para Linux y macOS es unicorn_build.sh.
-# Corre en Windows PowerShell 5.1 (el que trae Windows) y en PowerShell 7 (pwsh, tambiÈn en
-# Linux y macOS, como en CI). Se guarda con BOM: sin Èl, 5.1 lee los acentos como ANSI.
+# Corre en Windows PowerShell 5.1 (el que trae Windows) y en PowerShell 7 (pwsh, tambi√©n en
+# Linux y macOS, como en CI). Se guarda con BOM: sin √©l, 5.1 lee los acentos como ANSI.
 
 $ErrorActionPreference = 'Stop'
 
 $help = @'
 Uso: .\unicorn_build.ps1 [opciones]
 
-Sin opciones compila unicorn (n˙cleo, release) y Unicorn Manager, que lo
+Sin opciones compila unicorn (n√∫cleo, release) y Unicorn Manager, que lo
 embebe. Todo queda en out/ (ignorado por git):
-  out/unicorn[.exe]           el n˙cleo (CLI)
-  out/unicorn-manager[.exe]   el instalador y administrador gr·fico
+  out/unicorn[.exe]           el n√∫cleo (CLI)
+  out/unicorn-manager[.exe]   el instalador y administrador gr√°fico
 
 Opciones (se pueden combinar):
-  --core            Solo el n˙cleo: sin frontend ni Unicorn Manager.
+  --core            Solo el n√∫cleo: sin frontend ni Unicorn Manager.
   --test            Antes de compilar corre las verificaciones; si alguna
                     falla, no compila nada. Con --core, solo las de Rust
-                    (fmt, clippy, test); sin --core, tambiÈn las del
+                    (fmt, clippy, test); sin --core, tambi√©n las del
                     frontend (svelte-check) y las de Go (gofmt, vet, test).
-  --clean           CompilaciÛn limpia: borra out/, target/release y lo
+  --clean           Compilaci√≥n limpia: borra out/, target/release y lo
                     intermedio del instalador (payload, frontend/dist y .syso)
                     antes de empezar, y lo intermedio otra vez al terminar.
                     No toca target/debug ni node_modules.
   --purge           Al terminar borra target/ entero (cargo clean): quedan
-                    solo los binarios de out/. La prÛxima compilaciÛn
+                    solo los binarios de out/. La pr√≥xima compilaci√≥n
                     arranca de cero (~2 min). Sin --purge, el script avisa
                     si target/ pasa de 10 GB.
-  --bench           Al terminar mide la recuperaciÛn con el binario nuevo
-                    (unicorn admin eval sobre tests/fixtures, sin Ìndice y
+  --bench           Al terminar mide la recuperaci√≥n con el binario nuevo
+                    (unicorn admin eval sobre tests/fixtures, sin √≠ndice y
                     con UNICORN_STATS=0). Tarda segundos.
-  --package         Crea adem·s el paquete de distribuciÛn
-                    unicorn-<versiÛn>-<os>-<arch>.zip|tar.gz y su .sha256.
+  --package         Crea adem√°s el paquete de distribuci√≥n
+                    unicorn-<versi√≥n>-<os>-<arch>.zip|tar.gz y su .sha256.
                     No se combina con --core.
-  --version vX.Y.Z  VersiÛn que se graba en Unicorn Manager (por defecto
+  --version vX.Y.Z  Versi√≥n que se graba en Unicorn Manager (por defecto
                     la de Cargo.toml). Tiene que coincidir con ella.
   --help            Esta ayuda.
 
-DiagnÛstico (solo para probar; ninguna se combina con --package, y sin
---core Unicorn Manager embebe ese n˙cleo):
-  --debug           Todo el diagnÛstico: hoy, lo mismo que --dev-log.
+Diagn√≥stico (solo para probar; ninguna se combina con --package, y sin
+--core Unicorn Manager embebe ese n√∫cleo):
+  --debug           Todo el diagn√≥stico: hoy, lo mismo que --dev-log.
   --dev-log         Registro de eventos en ~/.unicorn/logs/dev.jsonl (rota a
                     los 5 MB y nunca borra). Guarda comandos y entradas
                     completas. unicorn --version termina en +dev-log.
   --dev-pace        Memoria de sesiones a ritmo de prueba: la ausencia cuenta
                     desde 1 min, no 10. Para verla paso a paso, con --dev-log.
-  Ver .litespec/docs/benchmarks.md (Features de compilaciÛn para medir).
+  Ver .litespec/docs/benchmarks.md (Features de compilaci√≥n para medir).
 
-Necesita en el PATH: cargo (Rust, rustup.rs); sin --core, adem·s go (1.26+)
-y npm (Node.js 24+). Si Windows dice que la ejecuciÛn de scripts est·
+Necesita en el PATH: cargo (Rust, rustup.rs); sin --core, adem√°s go (1.26+)
+y npm (Node.js 24+). Si Windows dice que la ejecuci√≥n de scripts est√°
 deshabilitada, una vez por usuario:
   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 o para una sola corrida:
   powershell -ExecutionPolicy Bypass -File .\unicorn_build.ps1
 
 Ejemplos:
-  .\unicorn_build.ps1                    n˙cleo + manager, sin tests
-  .\unicorn_build.ps1 --test             tests; si pasan, n˙cleo + manager
-  .\unicorn_build.ps1 --core --test      tests de Rust y solo el n˙cleo
+  .\unicorn_build.ps1                    n√∫cleo + manager, sin tests
+  .\unicorn_build.ps1 --test             tests; si pasan, n√∫cleo + manager
+  .\unicorn_build.ps1 --core --test      tests de Rust y solo el n√∫cleo
   .\unicorn_build.ps1 --clean            todo desde cero
   .\unicorn_build.ps1 --purge            compila y deja solo out/
-  .\unicorn_build.ps1 --core --bench     n˙cleo y mediciÛn r·pida
-  .\unicorn_build.ps1 --core --debug     n˙cleo con registro de diagnÛstico
-  .\unicorn_build.ps1 --version v0.5.10 --package   paquete de release
+  .\unicorn_build.ps1 --core --bench     n√∫cleo y medici√≥n r√°pida
+  .\unicorn_build.ps1 --core --debug     n√∫cleo con registro de diagn√≥stico
+  .\unicorn_build.ps1 --version v0.5.11 --package   paquete de release
 '@
 
 # El flujo principal; PowerShell necesita las funciones definidas antes de llamarlas, por
@@ -75,7 +75,7 @@ function Invoke-Build([string[]]$arguments) {
     $installer = Join-Path $repo 'installer'
     $frontend = Join-Path $installer 'frontend'
     $payload = Join-Path $installer 'payload'
-    # ⁄nica fuente del logo: Ìcono del ejecutable, del acceso directo y de la interfaz.
+    # √önica fuente del logo: √≠cono del ejecutable, del acceso directo y de la interfaz.
     $logo = Join-Path $repo 'assets/unicorn.logo.png'
     $out = Join-Path $repo 'out'
     # $IsWindows no existe en 5.1, que solo corre en Windows.
@@ -106,7 +106,7 @@ function Invoke-Build([string[]]$arguments) {
 # --- detalles ---
 
 function Read-Options([string[]]$arguments) {
-    # Flags al estilo GNU (--test) y tambiÈn con un guion (-test), como los pasa PowerShell.
+    # Flags al estilo GNU (--test) y tambi√©n con un guion (-test), como los pasa PowerShell.
     $o = [ordered]@{ Core = $false; Test = $false; Clean = $false; Purge = $false; Bench = $false; Package = $false; DevLog = $false; DevPace = $false; Help = $false; Version = '' }
     for ($i = 0; $i -lt $arguments.Count; $i++) {
         switch -Regex ($arguments[$i]) {
@@ -124,7 +124,7 @@ function Read-Options([string[]]$arguments) {
                 if ($i -ge $arguments.Count) { Stop-Build '--version necesita un valor (vX.Y.Z).' }
                 $o.Version = $arguments[$i]
             }
-            default { Stop-Build "OpciÛn desconocida: $_ (ver --help)." }
+            default { Stop-Build "Opci√≥n desconocida: $_ (ver --help)." }
         }
     }
     if ($o.Core -and $o.Package) { Stop-Build '--package necesita Unicorn Manager: no se combina con --core.' }
@@ -135,7 +135,7 @@ function Read-Options([string[]]$arguments) {
     $o
 }
 
-# Las features de diagnÛstico de unicorn-cli que pidieron los flags.
+# Las features de diagn√≥stico de unicorn-cli que pidieron los flags.
 function Get-Features($o) {
     if ($o.DevLog) { 'dev-log' }
     if ($o.DevPace) { 'dev-pace' }
@@ -151,29 +151,29 @@ function Step([string]$title) {
 }
 
 # Corre un programa externo y corta si falla. 5.1 no tiene $PSNativeCommandUseErrorActionPreference,
-# y con 'Stop' convertirÌa en error cualquier lÌnea que cargo o npm escriban en stderr.
+# y con 'Stop' convertir√≠a en error cualquier l√≠nea que cargo o npm escriban en stderr.
 function Invoke-Tool {
     $tool, $rest = $args
     $ErrorActionPreference = 'Continue'
     & $tool @rest
-    if ($LASTEXITCODE -ne 0) { Stop-Build "fallÛ: $tool $rest (cÛdigo $LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { Stop-Build "fall√≥: $tool $rest (c√≥digo $LASTEXITCODE)" }
 }
 
-# El tag vX.Y.Z tiene que coincidir con la versiÛn del workspace de Cargo.
+# El tag vX.Y.Z tiene que coincidir con la versi√≥n del workspace de Cargo.
 function Resolve-Version([string]$version) {
     $cargo = (Select-String -LiteralPath (Join-Path $repo 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-    # Sin --version, el Manager lleva la versiÛn del workspace: asÌ se ve cu·l est· instalado.
+    # Sin --version, el Manager lleva la versi√≥n del workspace: as√≠ se ve cu√°l est√° instalado.
     if (-not $version) { return "v$cargo" }
     if ($version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
-        Stop-Build "VersiÛn inv·lida: $version (vX.Y.Z)."
+        Stop-Build "Versi√≥n inv√°lida: $version (vX.Y.Z)."
     }
     if ($version -notmatch "^v$([regex]::Escape($cargo))(-|$)") {
-        Stop-Build "La versiÛn $version no coincide con la de Cargo.toml ($cargo)."
+        Stop-Build "La versi√≥n $version no coincide con la de Cargo.toml ($cargo)."
     }
     return $version
 }
 
-# Antes de compilar nada: quÈ falta y dÛnde se consigue.
+# Antes de compilar nada: qu√© falta y d√≥nde se consigue.
 function Assert-Tools {
     $needed = [ordered]@{ cargo = 'Rust: https://rustup.rs' }
     if (-not $opt.Core) {
@@ -193,34 +193,39 @@ function Remove-Previous {
     Remove-Intermediate
 }
 
-# Lo que el instalador necesita solo mientras compila. payload/README.md sÌ se versiona.
+# Lo que el instalador necesita solo mientras compila. payload/README.md s√≠ se versiona.
 function Remove-Intermediate {
     Get-ChildItem -LiteralPath $payload -File | Where-Object Name -ne 'README.md' | Remove-Item -Force
     Get-ChildItem -LiteralPath $installer -Filter 'rsrc_windows_*.syso' | Remove-Item -Force
     Remove-Item -LiteralPath (Join-Path $frontend 'dist') -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# cargo nunca poda target/: cada cambio de cÛdigo, feature o versiÛn de Rust deja otra copia.
+# cargo nunca poda target/: cada cambio de c√≥digo, feature o versi√≥n de Rust deja otra copia.
 function Remove-Target {
     Step 'purga de target/ (cargo clean)'
     Invoke-Tool cargo clean --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $target
 }
 
+# Es solo un aviso, despu√©s de una compilaci√≥n que ya sali√≥ bien: si no se puede medir (otro
+# cargo borra archivos de target/ mientras se recorre), no avisa y el script sigue.
 function Assert-TargetSize {
     if (-not (Test-Path -LiteralPath $target)) { return }
     $size = 0
-    foreach ($file in [System.IO.Directory]::EnumerateFiles($target, '*', 'AllDirectories')) {
-        $size += ([System.IO.FileInfo]$file).Length
-    }
+    try {
+        # La enumeraci√≥n ya trae el tama√±o de cada archivo: no se vuelve a leer del disco.
+        foreach ($file in ([System.IO.DirectoryInfo]$target).EnumerateFiles('*', 'AllDirectories')) {
+            $size += $file.Length
+        }
+    } catch { return }
     if ($size -gt 10GB) {
         Write-Host ("`nAVISO: target/ ocupa {0:N1} GB. Para liberarlo: .\unicorn_build.ps1 --purge" -f ($size / 1GB)) -ForegroundColor Yellow
     }
 }
 
-# Clippy y los tests corren dos veces: sin features y con todas las de diagnÛstico, asÌ el cÛdigo
+# Clippy y los tests corren dos veces: sin features y con todas las de diagn√≥stico, as√≠ el c√≥digo
 # que solo existe con ellas no se rompe sin que nadie lo note. No dependen de los flags.
 function Test-Rust {
-    Step 'verificaciones de Rust (fmt, clippy, test; sin y con diagnÛstico)'
+    Step 'verificaciones de Rust (fmt, clippy, test; sin y con diagn√≥stico)'
     $diagnostic = 'unicorn-cli/dev-log,unicorn-cli/dev-pace'
     Push-Location $repo
     try {
@@ -245,11 +250,11 @@ function Build-Frontend {
     Step 'payload y frontend'
     Copy-Item -LiteralPath (Join-Path $out "unicorn$exe") -Destination $payload -Force
     Copy-Item -LiteralPath (Join-Path $repo 'skills/unicorn/SKILL.md') -Destination $payload -Force
-    # El logo es el Ìcono del acceso directo de Linux; la interfaz lo importa de assets/.
+    # El logo es el √≠cono del acceso directo de Linux; la interfaz lo importa de assets/.
     Copy-Item -LiteralPath $logo -Destination (Join-Path $payload 'unicorn.png') -Force
     Push-Location $frontend
     try {
-        # npm ci solo si faltan las dependencias o cambiÛ el lock: tarda y casi nunca hace falta.
+        # npm ci solo si faltan las dependencias o cambi√≥ el lock: tarda y casi nunca hace falta.
         $installed = Join-Path $frontend 'node_modules/.package-lock.json'
         $lock = Join-Path $frontend 'package-lock.json'
         if (-not (Test-Path $installed) -or (Get-Item $lock).LastWriteTime -gt (Get-Item $installed).LastWriteTime) {
@@ -260,13 +265,13 @@ function Build-Frontend {
     } finally { Pop-Location }
 }
 
-# DespuÈs del frontend: el manager embebe frontend/dist y sin Èl no compila.
+# Despu√©s del frontend: el manager embebe frontend/dist y sin √©l no compila.
 function Test-Go {
     Step 'verificaciones de Go (gofmt, vet, test)'
     Push-Location $installer
     try {
         $unformatted = gofmt -l .
-        if ($LASTEXITCODE -ne 0) { Stop-Build 'fallÛ: gofmt -l .' }
+        if ($LASTEXITCODE -ne 0) { Stop-Build 'fall√≥: gofmt -l .' }
         if ($unformatted) { Stop-Build "gofmt: sin formato:`n$($unformatted -join "`n")" }
         Invoke-Tool go vet ./...
         Invoke-Tool go test ./...
@@ -279,7 +284,7 @@ function Build-Manager {
     if ($onWindows) { $ldflags += ' -H windowsgui' }
     Push-Location $installer
     try {
-        # El Ìcono del .exe sale del logo en cada compilaciÛn: cambiar el PNG alcanza.
+        # El √≠cono del .exe sale del logo en cada compilaci√≥n: cambiar el PNG alcanza.
         if ($onWindows) { Invoke-Tool go run ./cmd/syso $logo }
         Invoke-Tool go build -trimpath -buildvcs=false -ldflags $ldflags -o (Join-Path $out "unicorn-manager$exe") .
     } finally { Pop-Location }
@@ -308,9 +313,9 @@ function New-Package {
     [System.IO.File]::WriteAllText("$archive.sha256", "$hash  $(Split-Path -Leaf $archive)`n")
 }
 
-# MediciÛn barata con el binario reciÈn compilado: no usa Ìndice ni registra estadÌsticas.
+# Medici√≥n barata con el binario reci√©n compilado: no usa √≠ndice ni registra estad√≠sticas.
 function Measure-Core {
-    Step 'mediciÛn (admin eval, tests/fixtures/basic-queries.json)'
+    Step 'medici√≥n (admin eval, tests/fixtures/basic-queries.json)'
     $env:UNICORN_STATS = '0'
     try {
         Invoke-Tool (Join-Path $out "unicorn$exe") admin eval (Join-Path $repo 'tests/fixtures/basic-queries.json') --no-index
@@ -325,7 +330,7 @@ function Show-Summary {
     }
     if ($opt.Features) {
         $embedded = if ($opt.Core) { '' } else { ' Unicorn Manager lo embebe.' }
-        Write-Host ("`nAVISO: binario de diagnÛstico ({0}): no distribuir.{1}" -f ($opt.Features -join ', '), $embedded) -ForegroundColor Yellow
+        Write-Host ("`nAVISO: binario de diagn√≥stico ({0}): no distribuir.{1}" -f ($opt.Features -join ', '), $embedded) -ForegroundColor Yellow
     }
 }
 

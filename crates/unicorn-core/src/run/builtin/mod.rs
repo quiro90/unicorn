@@ -9,7 +9,7 @@ mod search;
 
 pub use files::{files, files_opaque, files_scope};
 pub use read::{Slice, Target, apply_slice, converted_note, read, read_slices, split_target};
-pub use search::{search, search_opaque, search_scope, single_pattern};
+pub use search::{Written, search, search_opaque, search_scope, single_pattern, written};
 
 /// Qué recorre un comando: sus raíces y las reglas de ocultos, ignore y profundidad.
 pub struct Scope {

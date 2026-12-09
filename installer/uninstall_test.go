@@ -76,10 +76,9 @@ func installedEnvironment(t *testing.T) (environment, *fakePath, string) {
 	touch(t, filepath.Join(env.userHome, ".cursor", "skills", "otra", "SKILL.md"), "otra skill")
 
 	plan := Plan{
-		Lang:           spanish,
-		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor")},
-		ClaudeProfiles: env.claudeProfiles(),
-		CodexProfiles:  env.codexProfiles(),
+		Lang:     spanish,
+		Clients:  []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor")},
+		Profiles: env.allProfiles(),
 	}
 	if _, err := install(plan, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
@@ -232,9 +231,8 @@ func TestModifyRemovesDeselectedClients(t *testing.T) {
 	personal := filepath.Join(env.userHome, ".claude-personal")
 	plan := Plan{
 		Lang: spanish, Modify: true,
-		Clients:        []Client{clientNamed("Claude Code"), clientNamed("Codex")},
-		ClaudeProfiles: []string{filepath.Join(env.userHome, ".claude")},
-		CodexProfiles:  []string{codexHome},
+		Clients:  []Client{clientNamed("Claude Code"), clientNamed("Codex")},
+		Profiles: chosenProfiles{claudeCodeName: {filepath.Join(env.userHome, ".claude")}, codexName: {codexHome}},
 	}
 	if _, err := install(plan, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
@@ -301,7 +299,7 @@ func TestUninstallPreviewListsWhatIsLost(t *testing.T) {
 	writeText(t, filepath.Join(env.home, "memory", "sessions.db"), "notas")
 	writeText(t, filepath.Join(env.home, "memory", "relations.db"), "relaciones")
 	writeText(t, filepath.Join(env.home, "llama", "cpu", "llama-server"), "servidor")
-	env.memory.run = func(_ string, args ...string) ([]byte, error) {
+	env.cli.run = func(_ string, args ...string) ([]byte, error) {
 		if args[len(args)-1] == "sessions-status" {
 			return []byte(`{"running": 42}`), nil
 		}
@@ -336,12 +334,29 @@ func TestUninstallStopsRunningMemoryAndRemovesALeftoverHome(t *testing.T) {
 	env, _ := testEnvironment(t)
 	writeText(t, filepath.Join(env.home, "models", "blink", "model.bin"), "x")
 	var killed []int
-	env.memory.run = func(_ string, args ...string) ([]byte, error) { return []byte(`{"running": 7}`), nil }
-	env.memory.kill = func(pid int) error { killed = append(killed, pid); return nil }
+	env.cli.run = func(_ string, args ...string) ([]byte, error) { return []byte(`{"running": 7}`), nil }
+	env.cli.kill = func(pid int) error { killed = append(killed, pid); return nil }
 	if err := uninstall(env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	if dirExists(env.home) || !slices.Equal(killed, []int{7, 7}) {
 		t.Fatalf("home=%v killed=%v", dirExists(env.home), killed)
+	}
+}
+
+// Lo que no se pudo quitar no se anuncia como quitado: queda el aviso del error.
+func TestUninstallDoesNotReportFailedRemovalAsDone(t *testing.T) {
+	env, _ := testEnvironment(t)
+	other := filepath.Join(env.userHome, "notas", "README.md")
+	writeText(t, other, "no es la skill")
+	if err := recordInstallation(env, "Cursor", kindSkill, other); err != nil {
+		t.Fatal(err)
+	}
+	ui := &recordingUI{}
+	if err := uninstall(env, ui); err == nil {
+		t.Fatal("tenía que avisar que quedaron cosas sin desinstalar")
+	}
+	if ui.contains("Quitado: "+other) || !ui.contains("no es la skill de unicorn") || !fileExists(other) {
+		t.Fatalf("mensajes %q", ui.messages)
 	}
 }

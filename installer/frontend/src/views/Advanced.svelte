@@ -12,15 +12,16 @@
   import type { IconName } from '../lib/icons'
   import Heading from './Heading.svelte'
   import Icon from '../components/Icon.svelte'
-  import Modal from '../components/Modal.svelte'
+  import ConfirmDialog, { type Confirmation } from '../components/ConfirmDialog.svelte'
+  import Tabs from '../components/Tabs.svelte'
+  import { attempt } from '../lib/actions'
+  import { SESSION_INTERVALS } from '../lib/sessions'
   import Toggle from '../components/Toggle.svelte'
   import LlamaArgs from './LlamaArgs.svelte'
 
   type Value = number | string[]
   const TABS = ['search', 'web', 'memory'] as const
   type Tab = (typeof TABS)[number]
-  // los mismos valores que ofrecía Memorias › Sesiones
-  const INTERVALS = [5, 15, 30, 60]
   // el rango que acepta SessionsSetBudget (sessions.go)
   const SESSION_BUDGET = { min: 300, max: 3072 }
 
@@ -28,7 +29,7 @@
   let loadError = $state('')
   let tab = $state<Tab>(app.takeTab(TABS, 'search'))
   let saving = $state(false)
-  let confirmReset = $state(false)
+  let confirm = $state<Confirmation | null>(null)
   // lo de la memoria de sesiones que no está en el catálogo, y cómo lo guarda Go cada uno (el
   // intervalo reprograma la tarea; el tope y la opción escriben [sessions])
   type SessionsValues = { interval: number; budget: number; whileAway: boolean }
@@ -242,13 +243,15 @@
   }
 
   async function reset(keys: string[]) {
-    confirmReset = false
-    try {
-      await ManagerService.ResetAdvanced(keys)
-      app.say(app.t('Valores por defecto restablecidos', 'Defaults restored'))
-      await load()
-    } catch (err) {
-      app.say(errorText(err), true)
+    if (await attempt(() => ManagerService.ResetAdvanced(keys), app.t('Valores por defecto restablecidos', 'Defaults restored'))) await load()
+  }
+
+  function askResetAll() {
+    confirm = {
+      title: app.t('¿Restablecer todo?', 'Restore everything?'),
+      text: app.t('Todas las opciones avanzadas vuelven a su valor por defecto. El resto de unicorn.toml no se toca, y tampoco el intervalo, el tope, «seguir procesando» ni llama-server de la memoria de sesiones.', 'Every advanced option goes back to its default. The rest of unicorn.toml is kept, and so are the interval, the limit, «keep processing» and llama-server of session memory.'),
+      label: app.t('Restablecer todo', 'Restore all'),
+      action: () => reset([]),
     }
   }
 </script>
@@ -273,17 +276,11 @@
     <span class="muted">{app.t('Se guardan en ~/.unicorn/unicorn.toml; el unicorn.toml de un proyecto puede pisarlos.', 'They are saved in ~/.unicorn/unicorn.toml; a project unicorn.toml can override them.')}</span></span>
 </div>
 
-<div class="tabs" role="tablist">
-  <button type="button" role="tab" aria-selected={tab === 'search'} class:active={tab === 'search'} onclick={() => (tab = 'search')}>
-    <Icon name="search" />{app.t('Búsqueda y lectura', 'Search and reading')}
-  </button>
-  <button type="button" role="tab" aria-selected={tab === 'web'} class:active={tab === 'web'} onclick={() => (tab = 'web')}>
-    <Icon name="globe" />Web
-  </button>
-  <button type="button" role="tab" aria-selected={tab === 'memory'} class:active={tab === 'memory'} onclick={() => (tab = 'memory')}>
-    <Icon name="brain" />{app.t('Memoria', 'Memory')}
-  </button>
-</div>
+<Tabs bind:value={tab} tabs={[
+  { id: 'search', icon: 'search', label: app.t('Búsqueda y lectura', 'Search and reading') },
+  { id: 'web', icon: 'globe', label: 'Web' },
+  { id: 'memory', icon: 'brain', label: app.t('Memoria', 'Memory') },
+]} />
 
 {#snippet row(s: Setting, locked = false)}
   {@const text = texts[s.key]}
@@ -363,7 +360,7 @@
 
 {#if loadError}
   <div class="notice error" role="alert"><Icon name="info" /><span>{loadError}</span></div>
-  <div class="foot right"><button type="button" class="btn danger" onclick={() => (confirmReset = true)}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button></div>
+  <div class="foot right"><button type="button" class="btn danger" onclick={askResetAll}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button></div>
 {:else if !items}
   <p class="muted">{app.t('Cargando…', 'Loading…')}</p>
 {:else if tab === 'memory'}
@@ -385,7 +382,7 @@
       {/if}
       <div class="list">
         {@render choice('interval', ['Cada cuánto procesa', 'How often it runs'], ['Cada cuántos minutos se procesan las conversaciones que quedaron quietas.', 'Every how many minutes the conversations that went quiet are processed.'],
-          INTERVALS, 'min')}
+          SESSION_INTERVALS, 'min')}
         {@render numberRow('budget', SESSION_BUDGET, ['Tope de espacio', 'Space limit'], ['Cuánto pueden ocupar las notas. Al pasar el 90 % se olvida primero lo reemplazado y lo menos usado.', 'How much the notes may take. Past 90%, what was replaced and the least used go first.'],
           'MB')}
         {@render toggleRow('whileAway', 'sessions.while_away', ['Seguir procesando cuando no uso la PC', 'Keep processing while I am away'],
@@ -406,7 +403,7 @@
   </div>
 
   <div class="foot right">
-    <button type="button" class="btn danger" onclick={() => (confirmReset = true)}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button>
+    <button type="button" class="btn danger" onclick={askResetAll}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button>
   </div>
 {:else}
   <div class="groups">
@@ -422,30 +419,16 @@
   </div>
 
   <div class="foot right">
-    <button type="button" class="btn danger" onclick={() => (confirmReset = true)}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button>
+    <button type="button" class="btn danger" onclick={askResetAll}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button>
   </div>
 {/if}
 
-{#if confirmReset}
-  <Modal title={app.t('¿Restablecer todo?', 'Restore everything?')} onclose={() => (confirmReset = false)}>
-    <p>{app.t('Todas las opciones avanzadas vuelven a su valor por defecto. El resto de unicorn.toml no se toca, y tampoco el intervalo, el tope, «seguir procesando» ni llama-server de la memoria de sesiones.', 'Every advanced option goes back to its default. The rest of unicorn.toml is kept, and so are the interval, the limit, «keep processing» and llama-server of session memory.')}</p>
-    {#snippet actions()}
-      <button type="button" class="btn" onclick={() => (confirmReset = false)}>{app.t('Cancelar', 'Cancel')}</button>
-      <button type="button" class="btn danger" onclick={() => reset([])}><Icon name="refresh" />{app.t('Restablecer todo', 'Restore all')}</button>
-    {/snippet}
-  </Modal>
-{/if}
+<ConfirmDialog bind:request={confirm} />
 
 <style>
   .notice.warn { background: #fbf0dc; border-color: #f1dcae; color: #7a5810; align-items: flex-start }
   .notice.warn .muted { display: block; margin-top: 3px; color: inherit; opacity: .8 }
   :global(.dark) .notice.warn { background: #4a3c1c; border-color: #6d5a2c; color: #f1d08b }
-  .tabs { display: flex; gap: 8px; margin-bottom: 14px }
-  .tabs button { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 11px; border: 1px solid var(--line); background: #ffffff70; font-weight: 650; font-size: 13px }
-  .tabs button :global(svg) { width: 16px; height: 16px }
-  .tabs button.active { background: #d9f5eb; border-color: #bce9db; color: #0b5144 }
-  :global(.dark) .tabs button { background: #ffffff10 }
-  :global(.dark) .tabs button.active { background: #1f4a40; color: #c7ede1 }
   .groups { display: grid; gap: 14px }
   .lead { margin: -4px 0 8px; color: var(--muted) }
   .off h2, .off .lead, .off .list { opacity: .55 }

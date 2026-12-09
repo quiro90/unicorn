@@ -1,12 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 // Opciones avanzadas: lo ajustable de unicorn.toml (cuánto devuelve Unicorn y cuánto ruido
@@ -31,12 +27,8 @@ type Setting struct {
 
 // AdvancedSettings devuelve el catálogo con los valores del unicorn.toml del usuario.
 func (s *ManagerService) AdvancedSettings() ([]Setting, error) {
-	data, err := s.env.memory.run(s.env.home, "settings")
-	if err != nil {
-		return nil, err
-	}
 	var out []Setting
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := cliJSON(s.env, &out, "settings"); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -44,13 +36,14 @@ func (s *ManagerService) AdvancedSettings() ([]Setting, error) {
 
 // SetAdvanced guarda los valores dados ("sección.clave" → valor) en unicorn.toml.
 func (s *ManagerService) SetAdvanced(values map[string]any) error {
+	lang := initialLanguage(s.env)
 	return s.changeAdvanced(func(cfg map[string]any, known map[string]Setting) error {
 		for key, value := range values {
 			setting, ok := known[key]
 			if !ok {
-				return fmt.Errorf("unknown setting %s", key)
+				return unknownSetting(key, lang)
 			}
-			v, err := tomlValue(setting, value)
+			v, err := tomlValue(setting, value, lang)
 			if err != nil {
 				return err
 			}
@@ -72,7 +65,7 @@ func (s *ManagerService) ResetAdvanced(keys []string) error {
 		}
 		for _, key := range keys {
 			if _, ok := known[key]; !ok {
-				return fmt.Errorf("unknown setting %s", key)
+				return unknownSetting(key, initialLanguage(s.env))
 			}
 			sec, name := splitKey(key)
 			table, _ := cfg[sec].(map[string]any)
@@ -88,8 +81,8 @@ func (s *ManagerService) ResetAdvanced(keys []string) error {
 	})
 }
 
-// changeAdvanced aplica change sobre unicorn.toml, lo escribe al lado, lo hace validar por
-// unicorn y recién entonces lo pone en su lugar: un valor que Rust rechaza no llega al archivo.
+// changeAdvanced aplica change sobre unicorn.toml y lo guarda solo si Rust lo valida
+// (writeChecked).
 func (s *ManagerService) changeAdvanced(change func(cfg map[string]any, known map[string]Setting) error) error {
 	catalog, err := s.AdvancedSettings()
 	if err != nil {
@@ -107,53 +100,47 @@ func (s *ManagerService) changeAdvanced(change func(cfg map[string]any, known ma
 	if err := change(cfg, known); err != nil {
 		return err
 	}
-	data, err := toml.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	candidate := path + ".check"
-	if err := writeFile(candidate, data); err != nil {
-		return err
-	}
-	defer os.Remove(candidate)
-	if _, err := s.env.memory.run(s.env.home, "settings", "--check", candidate); err != nil {
-		return fmt.Errorf("%s", strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(err.Error()), "error:")))
-	}
-	return os.Rename(candidate, path)
+	return writeChecked(s.env, path, "settings", cfg)
 }
 
 // tomlValue convierte lo que llega de la ventana (JSON: números float64, listas []any) al tipo
 // que espera Rust: un entero escrito como 5.0 no se lee como entero.
-func tomlValue(setting Setting, value any) (any, error) {
+func tomlValue(setting Setting, value any, lang language) (any, error) {
+	invalid := func(es, en string) error { return fmt.Errorf(lang.text(es, en), setting.Key) }
 	switch setting.Kind {
 	case "int":
 		n, ok := value.(float64)
 		if !ok || n != float64(int64(n)) {
-			return nil, fmt.Errorf("%s must be a whole number", setting.Key)
+			return nil, invalid("%s tiene que ser un número entero", "%s must be a whole number")
 		}
 		return int64(n), nil
 	case "float":
 		n, ok := value.(float64)
 		if !ok {
-			return nil, fmt.Errorf("%s must be a number", setting.Key)
+			return nil, invalid("%s tiene que ser un número", "%s must be a number")
 		}
 		return n, nil
 	case "globs":
 		items, ok := value.([]any)
 		if !ok {
-			return nil, fmt.Errorf("%s must be a list", setting.Key)
+			return nil, invalid("%s tiene que ser una lista", "%s must be a list")
 		}
 		globs := make([]string, 0, len(items))
 		for _, item := range items {
 			glob, ok := item.(string)
 			if !ok {
-				return nil, fmt.Errorf("%s must be a list of patterns", setting.Key)
+				return nil, invalid("%s tiene que ser una lista de patrones", "%s must be a list of patterns")
 			}
 			globs = append(globs, glob)
 		}
 		return globs, nil
 	}
-	return nil, fmt.Errorf("%s: unknown kind %s", setting.Key, setting.Kind)
+	return nil, fmt.Errorf(lang.text("%s: tipo desconocido %s", "%s: unknown kind %s"), setting.Key, setting.Kind)
+}
+
+// unknownSetting es el error de una clave fuera del catálogo de Rust.
+func unknownSetting(key string, lang language) error {
+	return fmt.Errorf(lang.text("opción desconocida %s", "unknown setting %s"), key)
 }
 
 // splitKey separa "output.max_candidates" en sección y clave.

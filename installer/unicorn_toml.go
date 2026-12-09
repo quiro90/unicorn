@@ -19,8 +19,10 @@ import (
 // el almacén seguro bajo su id por defecto.
 func unicornConfigPath(home string) string { return filepath.Join(home, "unicorn.toml") }
 
-// El CLI entrante distingue un formato inválido de un fallo al leer o ejecutar el validador.
-// Un archivo vacío representa los predeterminados del catálogo vigente.
+// resetIncompatible vacía unicorn.toml o apis.toml si el CLI recién instalado ya no los acepta
+// (`--check --compatible`) y devuelve los nombres de los que restableció. El CLI distingue un
+// formato inválido de un fallo al leer o al ejecutar el validador; esto último es un error.
+// Un archivo vacío vuelve a los predeterminados del catálogo vigente.
 func resetIncompatible(env environment, ui UI) ([]string, error) {
 	var reset []string
 	for _, file := range []struct{ command, path string }{
@@ -31,7 +33,7 @@ func resetIncompatible(env environment, ui UI) ([]string, error) {
 		} else if err != nil {
 			return reset, err
 		}
-		out, err := env.memory.run(env.home, file.command, "--check", file.path, "--compatible")
+		out, err := env.cli.run(env.home, file.command, "--check", file.path, "--compatible")
 		if err != nil {
 			return reset, err
 		}
@@ -39,7 +41,7 @@ func resetIncompatible(env environment, ui UI) ([]string, error) {
 		case "true":
 			continue
 		case "false":
-			if err := writeFile(file.path, nil); err != nil {
+			if err := writeFile(file.path, nil, 0o644); err != nil {
 				return reset, err
 			}
 			name := filepath.Base(file.path)
@@ -72,7 +74,26 @@ func updateUnicornConfig(home string, change func(cfg map[string]any)) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(path, data)
+	return writeFile(path, data, 0o644)
+}
+
+// writeChecked escribe cfg al lado de path, lo hace validar con `unicorn <command> --check` y
+// recién entonces lo pone en su lugar: un valor que Rust rechaza no llega al archivo. El error
+// que vuelve es el mensaje de Rust, sin su prefijo `error:`.
+func writeChecked(env environment, path, command string, cfg map[string]any) error {
+	data, err := toml.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	candidate := path + ".check"
+	if err := writeFile(candidate, data, 0o644); err != nil {
+		return err
+	}
+	defer os.Remove(candidate)
+	if _, err := env.cli.run(env.home, command, "--check", candidate); err != nil {
+		return errors.New(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(err.Error()), "error:")))
+	}
+	return os.Rename(candidate, path)
 }
 
 // section es la tabla name de cfg; la crea si falta.

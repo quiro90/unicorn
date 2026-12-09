@@ -15,8 +15,8 @@ type fakeMemory struct {
 	reply   map[string]string // por subcomando
 }
 
-func (f *fakeMemory) runner() memoryRunner {
-	return memoryRunner{
+func (f *fakeMemory) runner() cliRunner {
+	return cliRunner{
 		run: func(_ string, args ...string) ([]byte, error) {
 			f.calls = append(f.calls, args)
 			if reply, ok := f.reply[args[1]]; ok {
@@ -38,7 +38,7 @@ func (f *fakeMemory) runner() memoryRunner {
 func memoryService(t *testing.T, fake *fakeMemory) *ManagerService {
 	t.Helper()
 	env, _ := testEnvironment(t)
-	env.memory = fake.runner()
+	env.cli = fake.runner()
 	return newManagerService(env, func(string, any) {})
 }
 
@@ -112,7 +112,7 @@ func TestMemoryListAndForgetPassTheirArguments(t *testing.T) {
 
 func TestMemoryErrorsFromTheBinaryReachTheWindow(t *testing.T) {
 	env, _ := testEnvironment(t)
-	env.memory = memoryRunner{run: func(string, ...string) ([]byte, error) {
+	env.cli = cliRunner{run: func(string, ...string) ([]byte, error) {
 		return nil, errors.New("an exploration is running")
 	}}
 	s := newManagerService(env, func(string, any) {})
@@ -156,7 +156,7 @@ func TestSessionsEditOfSomethingGoneIsAnError(t *testing.T) {
 
 func TestSessionsEditErrorsFromTheBinaryReachTheWindow(t *testing.T) {
 	env, _ := testEnvironment(t)
-	env.memory = memoryRunner{run: func(string, ...string) ([]byte, error) {
+	env.cli = cliRunner{run: func(string, ...string) ([]byte, error) {
 		return nil, errors.New("a session memory run is in progress")
 	}}
 	s := newManagerService(env, func(string, any) {})

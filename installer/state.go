@@ -23,9 +23,6 @@ type State struct {
 	VersionOrder     int             `json:"versionOrder"`
 	Language         string          `json:"language"`
 	Clients          []ClientState   `json:"clients"`
-	ClaudeProfiles   []ProfileState  `json:"claudeProfiles"`
-	CodexProfiles    []ProfileState  `json:"codexProfiles"`
-	MiniMaxProfiles  []ProfileState  `json:"minimaxProfiles"`
 	Providers        []ProviderState `json:"providers"`
 	// ApisError es por qué no se pudo leer apis.toml (vacío si se leyó o no existe).
 	ApisError string `json:"apisError"`
@@ -43,14 +40,16 @@ type State struct {
 
 // ClientState es un agente: Hook, si recibe hook; Skill, si tiene carpeta de skills de usuario
 // documentada (si no, solo el hook o nada); Detected, si su carpeta está en el home; Note, lo
-// que hay que hacer en el agente para que lea el hook ("" si nada).
+// que hay que hacer en el agente para que lea el hook ("" si nada); Profiles, sus carpetas de
+// configuración encontradas (nil si el cliente no tiene perfiles).
 type ClientState struct {
-	Name     string `json:"name"`
-	Hook     bool   `json:"hook"`
-	Skill    bool   `json:"skill"`
-	Detected bool   `json:"detected"`
-	Selected bool   `json:"selected"`
-	Note     string `json:"note"`
+	Name     string         `json:"name"`
+	Hook     bool           `json:"hook"`
+	Skill    bool           `json:"skill"`
+	Detected bool           `json:"detected"`
+	Selected bool           `json:"selected"`
+	Note     string         `json:"note"`
+	Profiles []ProfileState `json:"profiles"`
 }
 
 type ProfileState struct {
@@ -100,17 +99,18 @@ func currentState(env environment) State {
 			out.VersionOrder = compareVersions(version, out.InstalledVersion)
 		}
 	}
+	registered, _ := readRegistry(env.home)
 	for _, client := range clients {
-		out.Clients = append(out.Clients, ClientState{
+		state := ClientState{
 			Name: client.Name, Hook: hasHook(client), Skill: client.UserSkills != "", Detected: clientDetected(env, client),
 			Selected: slices.ContainsFunc(selected, func(c Client) bool { return c.Name == client.Name }),
 			Note:     client.hookNote(lang),
-		})
+		}
+		if client.profiles != nil {
+			state.Profiles = profileStates(client.profiles(env), registered)
+		}
+		out.Clients = append(out.Clients, state)
 	}
-	registered, _ := readRegistry(env.home)
-	out.ClaudeProfiles = profileStates(env.claudeProfiles(), registered)
-	out.CodexProfiles = profileStates(env.codexProfiles(), registered)
-	out.MiniMaxProfiles = profileStates(env.minimaxProfiles(), registered)
 	apis, _ := readApis(env)
 	out.ApisError = apis.FileError
 	stored, err := storedProviders()
@@ -148,8 +148,8 @@ func clientDetected(env environment, client Client) bool {
 	switch {
 	case client.UserSkills == "":
 		return false
-	case client.profile != noProfiles:
-		return slices.ContainsFunc(env.profilesOf(client.profile), dirExists)
+	case client.profiles != nil:
+		return slices.ContainsFunc(client.profiles(env), dirExists)
 	case client.detectDir != nil:
 		return dirExists(client.detectDir(env, client))
 	}

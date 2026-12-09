@@ -40,7 +40,7 @@
   <Metric label={app.t('Servicios API', 'API services')} value={String(services)} sub={app.t('Claves configuradas', 'Configured keys')} icon="key" />
 </div>
 
-<div class="grid {total ? 'two' : 'one'}" style="margin-top:14px">
+<div class="grid {total ? 'two' : 'one'}">
   {#if total}
     <div class="glass card">
       <h2>{app.t('Uso', 'Usage')}</h2>

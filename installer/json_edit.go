@@ -43,22 +43,19 @@ func upsertElement(data []byte, keys []string, value any, mine func([]byte) bool
 	if err != nil {
 		return nil, err
 	}
-	for i, key := range keys {
-		members, closeIdx := scanMembers(data, open)
-		index := slices.IndexFunc(members, func(m member) bool { return m.key == key })
-		if index < 0 {
-			return insertMember(data, open, closeIdx, members, key, nest(keys[i+1:], []any{value}))
-		}
-		open = members[index].valueStart
-		want := byte('{')
-		if i == len(keys)-1 {
-			want = '['
-		}
-		if data[open] != want {
-			return nil, fmt.Errorf("%w: %q no tiene la forma esperada", errUnmergeable, key)
-		}
+	opens, err := descend(data, open, keys)
+	if err != nil {
+		return nil, err
 	}
-	elements, closeIdx := scanElements(data, open)
+	if found := len(opens); found < len(keys) {
+		parent := open
+		if found > 0 {
+			parent = opens[found-1]
+		}
+		return insertMember(data, parent, keys[found], nest(keys[found+1:], []any{value}))
+	}
+	array := opens[len(opens)-1]
+	elements, closeIdx := scanElements(data, array)
 	for _, element := range elements {
 		if mine(data[element.start:element.end]) {
 			indent, multiline := layoutAt(data, element.start)
@@ -69,31 +66,9 @@ func upsertElement(data []byte, keys []string, value any, mine func([]byte) bool
 			return splice(data, element.start, element.end, rendered), nil
 		}
 	}
-	if len(elements) == 0 {
-		base := lineIndent(data, open)
-		indent := base + indentUnit(data)
-		multiline := bytes.Contains(data, []byte("\n"))
-		rendered, err := renderValue(data, value, indent, multiline)
-		if err != nil {
-			return nil, err
-		}
-		if multiline {
-			eol := eolOf(data)
-			rendered = []byte(eol + indent + string(rendered) + eol + base)
-		}
-		return splice(data, open+1, closeIdx, rendered), nil
-	}
-	first, last := elements[0], elements[len(elements)-1]
-	indent, multiline := layoutAt(data, first.start)
-	rendered, err := renderValue(data, value, indent, multiline)
-	if err != nil {
-		return nil, err
-	}
-	separator := string(data[open+1 : first.start])
-	if multiline {
-		separator = eolOf(data) + indent
-	}
-	return splice(data, last.end, last.end, []byte(","+separator+string(rendered))), nil
+	return appendChild(data, array, closeIdx, elements, func(indent string, multiline bool) ([]byte, error) {
+		return renderValue(data, value, indent, multiline)
+	})
 }
 
 // removeElements quita del arreglo de la ruta keys los elementos para los que
@@ -104,21 +79,16 @@ func removeElements(data []byte, keys []string, mine func([]byte) bool) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	parent := open
-	for i, key := range keys {
-		members, _ := scanMembers(data, open)
-		index := slices.IndexFunc(members, func(m member) bool { return m.key == key })
-		want := byte('{')
-		if i == len(keys)-1 {
-			want = '['
-		}
-		if index < 0 || data[members[index].valueStart] != want {
-			return data, nil // no hay nada nuestro
-		}
-		parent, open = open, members[index].valueStart
+	opens, err := descend(data, open, keys)
+	if err != nil || len(opens) < len(keys) {
+		return data, nil // no hay nada nuestro
+	}
+	array, parent := opens[len(opens)-1], open
+	if len(opens) > 1 {
+		parent = opens[len(opens)-2]
 	}
 	for {
-		elements, _ := scanElements(data, open)
+		elements, _ := scanElements(data, array)
 		index := slices.IndexFunc(elements, func(e span) bool { return mine(data[e.start:e.end]) })
 		switch {
 		case index < 0:
@@ -154,24 +124,40 @@ func elementsAt(data []byte, keys []string) [][]byte {
 	if err != nil {
 		return nil
 	}
-	for i, key := range keys {
-		members, _ := scanMembers(data, open)
-		index := slices.IndexFunc(members, func(m member) bool { return m.key == key })
-		want := byte('{')
-		if i == len(keys)-1 {
-			want = '['
-		}
-		if index < 0 || data[members[index].valueStart] != want {
-			return nil
-		}
-		open = members[index].valueStart
+	opens, err := descend(data, open, keys)
+	if err != nil || len(opens) < len(keys) {
+		return nil
 	}
-	elements, _ := scanElements(data, open)
+	elements, _ := scanElements(data, opens[len(opens)-1])
 	out := make([][]byte, len(elements))
 	for i, element := range elements {
 		out[i] = data[element.start:element.end]
 	}
 	return out
+}
+
+// descend baja por keys desde el objeto que abre en data[open]: las claves intermedias tienen
+// que ser objetos y la última un arreglo. Devuelve dónde abre el valor de cada clave encontrada;
+// si falta una, corta ahí (menos posiciones que claves). Una clave con otra forma es un error.
+func descend(data []byte, open int, keys []string) ([]int, error) {
+	var opens []int
+	for i, key := range keys {
+		members, _ := scanMembers(data, open)
+		index := slices.IndexFunc(members, func(m member) bool { return m.key == key })
+		if index < 0 {
+			return opens, nil
+		}
+		open = members[index].valueStart
+		want := byte('{')
+		if i == len(keys)-1 {
+			want = '['
+		}
+		if data[open] != want {
+			return nil, fmt.Errorf("%w: %q no tiene la forma esperada", errUnmergeable, key)
+		}
+		opens = append(opens, open)
+	}
+	return opens, nil
 }
 
 // scanElements recorre el arreglo que abre en data[open]; data es JSON válido.
@@ -251,62 +237,47 @@ type member struct {
 	valueEnd   int
 }
 
-// setPath fija leaf en la ruta keys dentro del objeto que abre en data[open].
-func setPath(data []byte, open int, keys []string, leaf any) ([]byte, error) {
+// insertMember agrega `"key": value` al final del objeto que abre en data[open].
+func insertMember(data []byte, open int, key string, value any) ([]byte, error) {
 	members, closeIdx := scanMembers(data, open)
-	index := slices.IndexFunc(members, func(m member) bool { return m.key == keys[0] })
-	if index < 0 {
-		return insertMember(data, open, closeIdx, members, keys[0], nest(keys[1:], leaf))
+	children := make([]span, len(members))
+	for i, m := range members {
+		children[i] = span{m.keyStart, m.valueEnd}
 	}
-	found := members[index]
-	if len(keys) == 1 {
-		return replaceValue(data, found, leaf)
-	}
-	if data[found.valueStart] != '{' {
-		return nil, fmt.Errorf("%w: %q no es un objeto", errUnmergeable, keys[0])
-	}
-	return setPath(data, found.valueStart, keys[1:], leaf)
+	return appendChild(data, open, closeIdx, children, func(indent string, multiline bool) ([]byte, error) {
+		return renderMember(data, key, value, indent, multiline)
+	})
 }
 
-func replaceValue(data []byte, found member, leaf any) ([]byte, error) {
-	indent, multiline := layoutAt(data, found.keyStart)
-	value, err := renderValue(data, leaf, indent, multiline)
+// appendChild agrega al final del objeto o arreglo que abre en data[open] (y cierra en
+// closeIdx) lo que devuelve render, con el estilo de sus hijos: la sangría y los saltos del
+// primero, o los del archivo si está vacío. children son los hijos que ya tiene.
+func appendChild(data []byte, open, closeIdx int, children []span, render func(indent string, multiline bool) ([]byte, error)) ([]byte, error) {
+	if len(children) == 0 {
+		base := lineIndent(data, open)
+		indent := base + indentUnit(data)
+		multiline := bytes.Contains(data, []byte("\n")) || open == skipSpace(data, 0)
+		text, err := render(indent, multiline)
+		if err != nil {
+			return nil, err
+		}
+		if multiline {
+			eol := eolOf(data)
+			text = []byte(eol + indent + string(text) + eol + base)
+		}
+		return splice(data, open+1, closeIdx, text), nil
+	}
+	first, last := children[0], children[len(children)-1]
+	indent, multiline := layoutAt(data, first.start)
+	text, err := render(indent, multiline)
 	if err != nil {
 		return nil, err
 	}
-	return splice(data, found.valueStart, found.valueEnd, value), nil
-}
-
-func insertMember(data []byte, open, closeIdx int, members []member, key string, value any) ([]byte, error) {
-	if len(members) == 0 {
-		return insertIntoEmpty(data, open, closeIdx, key, value)
-	}
-	first, last := members[0], members[len(members)-1]
-	indent, multiline := layoutAt(data, first.keyStart)
-	text, err := renderMember(data, key, value, indent, multiline)
-	if err != nil {
-		return nil, err
-	}
-	separator := string(data[open+1 : first.keyStart]) // espacios entre `{` y la primera clave
+	separator := string(data[open+1 : first.start]) // espacios entre la apertura y el primer hijo
 	if multiline {
 		separator = eolOf(data) + indent
 	}
-	return splice(data, last.valueEnd, last.valueEnd, []byte(","+separator+string(text))), nil
-}
-
-func insertIntoEmpty(data []byte, open, closeIdx int, key string, value any) ([]byte, error) {
-	base := lineIndent(data, open)
-	multiline := bytes.Contains(data, []byte("\n")) || open == skipSpace(data, 0)
-	indent := base + indentUnit(data)
-	text, err := renderMember(data, key, value, indent, multiline)
-	if err != nil {
-		return nil, err
-	}
-	if multiline {
-		eol := eolOf(data)
-		text = []byte(eol + indent + string(text) + eol + base)
-	}
-	return splice(data, open+1, closeIdx, text), nil
+	return splice(data, last.end, last.end, []byte(","+separator+string(text))), nil
 }
 
 func renderMember(data []byte, key string, value any, indent string, multiline bool) ([]byte, error) {

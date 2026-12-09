@@ -226,6 +226,7 @@ export function SessionsRemoveModel(): $CancellablePromise<void> {
 
 /**
  * SessionsRenameTopic corrige el título de un tema. Las reglas (vacío, largo) son del núcleo.
+ * El título va pegado a su opción: uno que empieza con «-» no se confunde con otra opción.
  */
 export function SessionsRenameTopic(topic: number, title: string): $CancellablePromise<void> {
     return $Call.ByID(3634569156, topic, title);
@@ -322,13 +323,15 @@ export function Stats(): $CancellablePromise<$models.Stats> {
     return $Call.ByID(2538457265);
 }
 
+/**
+ * Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta
+ * se borra cuando el manager se cierra.
+ */
 export function Uninstall(): $CancellablePromise<void> {
     return $Call.ByID(2685153108);
 }
 
 /**
- * Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta
- * se borra cuando el manager se cierra.
  * UninstallPreview es lo que Uninstall va a quitar, para mostrarlo antes de confirmar.
  */
 export function UninstallPreview(): $CancellablePromise<$models.UninstallPreview> {

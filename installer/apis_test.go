@@ -22,7 +22,7 @@ func apisServiceWith(t *testing.T, report string) (*ManagerService, string, *[]s
 	t.Helper()
 	env, _ := testEnvironment(t)
 	var checked []string
-	env.memory = memoryRunner{run: func(_ string, args ...string) ([]byte, error) {
+	env.cli = cliRunner{run: func(_ string, args ...string) ([]byte, error) {
 		if len(args) == 1 && args[0] == "apis" {
 			return []byte(report), nil
 		}

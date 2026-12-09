@@ -4,15 +4,15 @@
   // la memoria de sesiones los usa, borrarlos la desactiva (lo guardado queda). Un llama-server
   // que no bajó Unicorn se puede usar, nunca borrar.
   import { app, fmt } from '../lib/app.svelte'
-  import { errorText } from '../lib/errors'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { Diagnostics, LlamaInventory, LlamaServer, SessionsPlan, SessionsStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
-  import { verifyModels } from '../lib/actions'
+  import { attempt, verifyModels } from '../lib/actions'
   import { accelName, originName } from '../lib/llama'
   import Heading from './Heading.svelte'
   import Note from '../components/Note.svelte'
   import Icon from '../components/Icon.svelte'
-  import Modal from '../components/Modal.svelte'
+  import ConfirmDialog, { type Confirmation } from '../components/ConfirmDialog.svelte'
+  import Tabs from '../components/Tabs.svelte'
   import OperationInline from '../components/OperationInline.svelte'
 
   const TABS = ['models', 'programs'] as const
@@ -21,7 +21,7 @@
   let plan = $state<SessionsPlan | null>(null)
   let status = $state<SessionsStatus | null>(null)
   let inventory = $state<LlamaInventory | null>(null)
-  let confirm = $state<{ title: string; text: string; label: string; danger: boolean; action: () => Promise<void> } | null>(null)
+  let confirm = $state<Confirmation | null>(null)
 
   const enabled = $derived(!!status?.enabled)
   const running = $derived(status?.running != null)
@@ -32,27 +32,17 @@
   }
 
   async function refresh() {
-    try {
+    await attempt(async () => {
       ;[diag, plan, status, inventory] = await Promise.all([
         ManagerService.Diagnostics(), ManagerService.SessionsPlan(), ManagerService.SessionsStatus(), ManagerService.LlamaList(),
       ])
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
+    })
   }
   $effect(() => { refresh() })
 
+  // lo confirmado cambia lo instalado: después se relee la página
   function ask(title: string, text: string, label: string, action: () => Promise<unknown>, danger = true) {
-    confirm = { title, text, label, danger, action: async () => { confirm = null; await action(); await refresh() } }
-  }
-
-  async function call(action: () => Promise<unknown>, done?: string) {
-    try {
-      await action()
-      if (done) app.say(done)
-    } catch (err) {
-      app.say(errorText(err), true)
-    }
+    confirm = { title, text, label, danger, action: async () => { await action(); await refresh() } }
   }
 
   async function verify() {
@@ -65,14 +55,15 @@
   function removeModel() {
     ask(app.t('¿Borrar Gemma 4 E4B?', 'Delete Gemma 4 E4B?'),
       app.t(`Se borra ${plan?.model.name} (${fmt.mb(plan?.model.size ?? 0)}).`, `${plan?.model.name} (${fmt.mb(plan?.model.size ?? 0)}) is deleted.`) + (enabled ? turnsOff : ''),
-      app.t('Borrar', 'Delete'), () => call(() => ManagerService.SessionsRemoveModel(), app.t('Modelo borrado', 'Model deleted')))
+      app.t('Borrar', 'Delete'), () => attempt(() => ManagerService.SessionsRemoveModel(), app.t('Modelo borrado', 'Model deleted')))
   }
 
   function use(s: LlamaServer) {
     ask(app.t('¿Usar este llama-server?', 'Use this llama-server?'),
       `${s.path}. ` + app.t('Conviene calibrar de nuevo: los flags dependen del servidor y de la aceleración (unos minutos).', 'Calibrating again is advised: the flags depend on the server and the acceleration (a few minutes).'),
       app.t('Usar y calibrar', 'Use and calibrate'), async () => {
-        await call(() => ManagerService.SessionsSetServer(s.path))
+        // sin el servidor nuevo guardado, calibrar mediría el anterior
+        if (!(await attempt(() => ManagerService.SessionsSetServer(s.path)))) return
         await app.run(app.t('Calibrando llama-server', 'Calibrating llama-server'), () => ManagerService.SessionsRecalibrate(), 'installed')
       }, false)
   }
@@ -81,7 +72,7 @@
     const inUse = isInUse(s)
     ask(app.t('¿Borrar este llama-server?', 'Delete this llama-server?'),
       app.t(`Se borra la carpeta de la build ${accelName(s.accel)} que bajó Unicorn.`, `The ${accelName(s.accel)} build folder Unicorn downloaded is deleted.`) + (inUse && enabled ? turnsOff : ''),
-      app.t('Borrar', 'Delete'), () => call(() => ManagerService.LlamaRemove(s.path), app.t('llama-server borrado', 'llama-server deleted')))
+      app.t('Borrar', 'Delete'), () => attempt(() => ManagerService.LlamaRemove(s.path), app.t('llama-server borrado', 'llama-server deleted')))
   }
 
   function download(accel: string, name: string, size: number) {
@@ -101,14 +92,10 @@
   {/snippet}
 </Heading>
 
-<div class="tabs" role="tablist">
-  <button type="button" role="tab" aria-selected={tab === 'models'} class:active={tab === 'models'} onclick={() => (tab = 'models')}>
-    <Icon name="database" />{app.t('Modelos', 'Models')}
-  </button>
-  <button type="button" role="tab" aria-selected={tab === 'programs'} class:active={tab === 'programs'} onclick={() => (tab = 'programs')}>
-    <Icon name="terminal" />{app.t('Programas', 'Programs')}
-  </button>
-</div>
+<Tabs bind:value={tab} tabs={[
+  { id: 'models', icon: 'database', label: app.t('Modelos', 'Models') },
+  { id: 'programs', icon: 'terminal', label: app.t('Programas', 'Programs') },
+]} />
 <OperationInline place="installed" />
 
 {#if tab === 'models'}
@@ -121,9 +108,9 @@
             <span class="tag neutral">{app.t('Requerido', 'Required')}</span>
             <span class="tag" class:warn={!m.present}>{m.present ? app.t('Descargado', 'Downloaded') : app.t('Falta o incompleto', 'Missing or incomplete')}</span>
           </span></div>
-        <h2 style="margin-top:12px">{m.name}</h2>
+        <h2>{m.name}</h2>
         <p>{app.t(...(purpose[m.name] ?? ['', '']))} · {fmt.mb(m.bytes)} · {m.license}</p>
-        <div class="list" style="margin-top:8px">
+        <div class="list details">
           <div class="listrow"><div class="body"><h3>{app.t('Carpeta', 'Folder')}</h3><p class="mono">{m.dir}</p></div></div>
           <div class="listrow"><div class="body"><h3>{app.t('Integridad', 'Integrity')}</h3><p>SHA-256 · {app.t('revisión fija de Hugging Face', 'pinned Hugging Face revision')}</p></div></div>
         </div>
@@ -137,9 +124,9 @@
             {#if enabled}<span class="tag neutral">{app.t('En uso por la memoria de sesiones', 'Used by session memory')}</span>{/if}
             <span class="tag" class:warn={!plan.model.present}>{plan.model.present ? app.t('Descargado', 'Downloaded') : app.t('No descargado', 'Not downloaded')}</span>
           </span></div>
-        <h2 style="margin-top:12px">Gemma 4 E4B</h2>
+        <h2>Gemma 4 E4B</h2>
         <p>{app.t('Notas de la memoria de sesiones', 'Session memory notes')} · {fmt.mb(plan.model.size)} · Apache-2.0</p>
-        <div class="list" style="margin-top:8px">
+        <div class="list details">
           <div class="listrow"><div class="body"><h3>{app.t('Archivo', 'File')}</h3><p class="mono">{plan.model.path}</p></div></div>
           <div class="listrow"><div class="body"><h3>{app.t('Integridad', 'Integrity')}</h3><p>SHA-256 · {app.t('se verifica al activar la memoria de sesiones', 'checked when session memory is turned on')}</p></div></div>
         </div>
@@ -178,7 +165,7 @@
   </div>
 
   {#if inventory?.builds?.some((b) => !b.installed)}
-    <div class="glass card" style="margin-top:14px">
+    <div class="glass card">
       <h2>{app.t('Descargar llama.cpp', 'Download llama.cpp')}</h2>
       <p>{app.t('Builds de los releases oficiales de llama.cpp para este equipo, con versión fija y verificación sha256.', 'Builds from the official llama.cpp releases for this machine, pinned and sha256-verified.')}</p>
       <div class="list">
@@ -197,18 +184,11 @@
   {/if}
 {/if}
 
-{#if confirm}
-  {@const c = confirm}
-  <Modal title={c.title} onclose={() => (confirm = null)}>
-    <p>{c.text}</p>
-    {#snippet actions()}
-      <button type="button" class="btn" onclick={() => (confirm = null)}>{app.t('Cancelar', 'Cancel')}</button>
-      <button type="button" class="btn" class:danger={c.danger} class:primary={!c.danger} onclick={c.action}>{c.label}</button>
-    {/snippet}
-  </Modal>
-{/if}
+<ConfirmDialog bind:request={confirm} />
 
 <style>
+  .chart-head + h2 { margin-top: 12px }
+  .details { margin-top: 8px }
   .tags { display: flex; gap: 6px }
   .body p .tag { margin-left: 6px }
 </style>

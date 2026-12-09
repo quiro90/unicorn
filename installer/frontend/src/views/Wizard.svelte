@@ -1,7 +1,7 @@
 <script lang="ts">
   // Asistente de primera instalación: Bienvenida → Agentes → Servicios API → Confirmar →
   // Instalación. Alt+← / Alt+→ cambian de paso; Enter avanza si el foco no está en un control.
-  import { app, fmt, type Lang } from '../lib/app.svelte'
+  import { app, chosenProfiles, fmt, type Lang } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { IconName } from '../lib/icons'
   import Icon from '../components/Icon.svelte'
@@ -11,6 +11,7 @@
   import ProviderRows from '../components/ProviderRows.svelte'
   import OperationLog from '../components/OperationLog.svelte'
   import NextSteps from '../components/NextSteps.svelte'
+  import OpenManagerButton from '../components/OpenManagerButton.svelte'
   import { keepNext } from '../lib/actions'
 
   // una instalación que se cortó abre en Confirmar con lo que ya quedó elegido
@@ -68,7 +69,7 @@
     const s = app.state
     const d = app.draft
     if (!s) return []
-    const profiles = [...(d.clients.has('Claude Code') ? d.claude : []), ...(d.clients.has('Codex') ? d.codex : []), ...(d.clients.has('MiniMax Code') ? d.minimax : [])]
+    const profiles = chosenProfiles(d)
     const chosen = (s.providers ?? []).filter((p) => d.providers.has(p.name)).map((p) => p.label)
     return [
       ['folder', app.t('Destino', 'Destination'), s.home],
@@ -103,14 +104,14 @@
         <span><Icon name="database" />{app.t('Modelos locales', 'Local models')}</span>
         <span><Icon name="bot" />{app.t('Integraciones de agentes', 'Agent integrations')}</span>
       </div>
-      <div class="field" style="min-width:220px">
+      <div class="field language">
         <label for="lang">{app.t('Idioma de Unicorn', 'Unicorn language')}</label>
         <select id="lang" value={app.lang} onchange={(e) => app.setLang(e.currentTarget.value as Lang)}>
           <option value="es">Español</option><option value="en">English</option>
         </select>
       </div>
       <button type="button" class="btn primary" onclick={() => go(1)}>{app.t('Comenzar instalación', 'Start installation')}<Icon name="arrow" /></button>
-      <small style="margin-top:14px"><kbd>Enter</kbd> {app.t('avanza', 'next')} · <kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> {app.t('cambia de paso', 'change step')}</small>
+      <small class="keys"><kbd>Enter</kbd> {app.t('avanza', 'next')} · <kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> {app.t('cambia de paso', 'change step')}</small>
     </section>
   {:else if step === 1}
     <section class="glass wizard-panel">
@@ -119,10 +120,10 @@
       <AgentCards />
     </section>
   {:else if step === 2}
-    <section class="wizard-panel" style="padding:0">
-      <div class="glass wizard-panel" style="margin-bottom:14px">
+    <section class="stack">
+      <div class="glass wizard-panel">
         <h2 tabindex="-1">{app.t('Conectá servicios web', 'Connect web services')}</h2>
-        <p style="margin:0">{app.t('Podés omitir este paso: Unicorn ya busca en la web sin claves. El uso gratuito y la disponibilidad dependen de cada proveedor.', 'You can skip this step: Unicorn already searches the web without keys. Free use and availability depend on each provider.')}</p>
+        <p>{app.t('Podés omitir este paso: Unicorn ya busca en la web sin claves. El uso gratuito y la disponibilidad dependen de cada proveedor.', 'You can skip this step: Unicorn already searches the web without keys. Free use and availability depend on each provider.')}</p>
       </div>
       <ProviderRows />
     </section>
@@ -155,13 +156,14 @@
         : done ? app.t('¡Tu unicornio está listo!', 'Your unicorn is ready!')
         : app.op?.error ? app.t('La instalación se interrumpió', 'Installation interrupted')
         : app.t('Preparando tu unicornio…', 'Preparing your unicorn…')}</h2>
-      <OperationLog />
-      {#if app.op?.error}<p>{app.t('Lo que ya quedó (claves, agentes, modelos verificados) se conserva: Reintentar sigue desde ahí, también si cerrás y volvés a abrir el Manager.', 'What is already done (keys, agents, verified models) is kept: Retry continues from there, also if you close and reopen the Manager.')}</p>{/if}
-      {#if app.openError}<div class="notice error" role="alert">{app.openError}</div>{/if}
-      {#if done}
-        <Note>{app.t('Abrí una terminal nueva para usar unicorn. Este Manager quedó en', 'Open a new terminal to use unicorn. This Manager is now in')} <span class="mono">{app.state?.bin}</span></Note>
-        <NextSteps steps={app.op?.next ?? []} />
-      {/if}
+      <OperationLog>
+        {#if app.op?.error}<p>{app.t('Lo que ya quedó (claves, agentes, modelos verificados) se conserva: Reintentar sigue desde ahí, también si cerrás y volvés a abrir el Manager.', 'What is already done (keys, agents, verified models) is kept: Retry continues from there, also if you close and reopen the Manager.')}</p>{/if}
+        {#if app.openError}<div class="notice error" role="alert">{app.openError}</div>{/if}
+        {#if done}
+          <Note>{app.t('Abrí una terminal nueva para usar unicorn. Este Manager quedó en', 'Open a new terminal to use unicorn. This Manager is now in')} <span class="mono">{app.state?.bin}</span></Note>
+          <NextSteps steps={app.op?.next ?? []} />
+        {/if}
+      </OperationLog>
     </section>
   {/if}
 
@@ -174,12 +176,18 @@
     {:else if step === 3}
       <button type="button" class="btn primary" onclick={install}><Icon name="download" />{app.t('Instalar', 'Install')}</button>
     {:else if installing && done}
-      <button type="button" class="btn primary" disabled={app.opening} onclick={() => app.openInstalled()}>{app.openError ? app.t('Volver a abrir el administrador', 'Retry opening the manager') : app.t('Abrir administrador', 'Open manager')}<Icon name="arrow" /></button>
+      <OpenManagerButton />
     {:else if installing && app.op?.error}
-      <div style="display:flex;gap:10px">
+      <div class="actions">
         <button type="button" class="btn" onclick={review}><Icon name="back" />{app.t('Volver al resumen', 'Back to summary')}</button>
         <button type="button" class="btn primary" onclick={retry}><Icon name="refresh" />{app.t('Reintentar', 'Retry')}</button>
       </div>
     {/if}
   </div>
 </div>
+
+<style>
+  .language { min-width: 220px }
+  .keys { margin-top: 14px }
+  .actions { display: flex; gap: 10px }
+</style>

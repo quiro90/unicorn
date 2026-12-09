@@ -74,7 +74,7 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 		launch:      func(string) error { return nil },
 		version:     func(string) string { return "unicorn 0.0.0-test" },
 		// sin binario real: `unicorn apis` no responde y la ventana ofrece solo la clave
-		memory: memoryRunner{run: func(_ string, args ...string) ([]byte, error) {
+		cli: cliRunner{run: func(_ string, args ...string) ([]byte, error) {
 			if len(args) == 4 && args[3] == "--compatible" {
 				return []byte("true"), nil
 			}
@@ -122,4 +122,35 @@ func savedKey(t *testing.T, id string) string {
 		t.Fatal(err)
 	}
 	return value
+}
+
+// hasShortcut dice si existen los dos accesos directos (en macOS son carpetas .app).
+func hasShortcut(env environment) bool {
+	for _, file := range []string{shortcutFile(env), desktopShortcutFile(env)} {
+		if _, err := os.Stat(file); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// providersOf son los proveedores de una etapa, en orden.
+func providersOf(s stage) []provider {
+	var out []provider
+	for _, p := range providers {
+		if p.stage == s {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// profilesOf son los perfiles que State informa para el cliente name.
+func profilesOf(state State, name string) []ProfileState {
+	for _, c := range state.Clients {
+		if c.Name == name {
+			return c.Profiles
+		}
+	}
+	return nil
 }

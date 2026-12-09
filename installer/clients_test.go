@@ -20,10 +20,10 @@ func TestClientTargets(t *testing.T) {
 	env, _ := testEnvironment(t)
 	home := env.userHome
 	at := func(parts ...string) string { return filepath.Join(append([]string{home}, parts...)...) }
-	chosen := profiles{
-		claude:  []string{at(".claude"), at(".claude-work")},
-		minimax: []string{at(".minimax-work")},
-		codex:   []string{at(".codex"), at(".codex-b")},
+	chosen := chosenProfiles{
+		claudeCodeName: []string{at(".claude"), at(".claude-work")},
+		minimaxName:    []string{at(".minimax-work")},
+		codexName:      []string{at(".codex"), at(".codex-b")},
 	}
 	codexNote := [2]string{"Codex: aprueba el hook una vez con /hooks.", "Codex: approve the hook once with /hooks."}
 	qoderNote := [2]string{"Qoder: reinicia el IDE para que lea los hooks.", "Qoder: restart the IDE so it loads the hooks."}
@@ -75,7 +75,7 @@ func TestClientTargets(t *testing.T) {
 	check(t, moved, chosen, withEnv)
 }
 
-func check(t *testing.T, env environment, chosen profiles, want map[string]clientTargets) {
+func check(t *testing.T, env environment, chosen chosenProfiles, want map[string]clientTargets) {
 	t.Helper()
 	if len(want) != len(clients) {
 		t.Fatalf("la tabla tiene %d clientes y el test %d", len(clients), len(want))
@@ -87,7 +87,7 @@ func check(t *testing.T, env environment, chosen profiles, want map[string]clien
 		}
 		got := clientTargets{
 			skills: env.userSkillRoots(client, chosen),
-			hooks:  hookPaths(env, client, chosen),
+			hooks:  env.userHookFiles(client, chosen),
 			note:   [2]string{hookNoteFor(client, spanish), hookNoteFor(client, english)},
 		}
 		if !slices.Equal(got.skills, expected.skills) || !slices.Equal(got.hooks, expected.hooks) || got.note != expected.note {
@@ -97,15 +97,6 @@ func check(t *testing.T, env environment, chosen profiles, want map[string]clien
 			t.Errorf("%s: hasHook = %v", client.Name, hasHook(client))
 		}
 	}
-}
-
-// hookPaths son los archivos de hooks del cliente (nil si no recibe hook).
-func hookPaths(env environment, client Client, chosen profiles) []string {
-	var out []string
-	for _, target := range env.userHookFiles(client, chosen) {
-		out = append(out, target.path)
-	}
-	return out
 }
 
 func hookNoteFor(client Client, lang language) string { return client.hookNote(lang) }
@@ -207,11 +198,11 @@ func TestMiniMaxProfileSelection(t *testing.T) {
 			t.Fatalf("override: %v", got)
 		}
 	}
-	req := ApplyRequest{Clients: []string{minimaxName}, MiniMaxProfiles: []string{program}}
+	req := ApplyRequest{Clients: []string{minimaxName}, Profiles: map[string][]string{minimaxName: {program}}}
 	if _, err := newPlan(req, env, english); err == nil {
 		t.Fatal("accepted program directory")
 	}
-	req.MiniMaxProfiles = []string{work}
+	req.Profiles[minimaxName] = []string{work}
 	if _, err := service.Install(req); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +210,7 @@ func TestMiniMaxProfileSelection(t *testing.T) {
 	if !fileExists(skill(work)) || fileExists(skill(personal)) {
 		t.Fatal("wrong skill destinations")
 	}
-	if got := selectedPaths(service.State().MiniMaxProfiles); !slices.Equal(got, []string{work}) {
+	if got := selectedPaths(profilesOf(service.State(), minimaxName)); !slices.Equal(got, []string{work}) {
 		t.Fatalf("selection: %v", got)
 	}
 	if _, err := service.Reapply(); err != nil {
@@ -233,5 +224,18 @@ func TestMiniMaxProfileSelection(t *testing.T) {
 	}
 	if fileExists(skill(work)) || !fileExists(filepath.Join(work, "config.yaml")) {
 		t.Fatal("incorrect uninstall")
+	}
+}
+
+// Un cliente con perfiles los informa en State y uno sin perfiles no: así una fila nueva con
+// detector llega sola a la ventana.
+func TestStateReportsProfilesOnlyForClientsThatHaveThem(t *testing.T) {
+	env, _ := testEnvironment(t)
+	state := currentState(env)
+	for _, client := range clients {
+		got := profilesOf(state, client.Name)
+		if (client.profiles != nil) != (got != nil) {
+			t.Errorf("%s: perfiles en State %v, detector %v", client.Name, got, client.profiles != nil)
+		}
 	}
 }

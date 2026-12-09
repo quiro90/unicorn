@@ -9,9 +9,11 @@
 export interface ApplyRequest {
     "language": string;
     "clients": string[] | null;
-    "claudeProfiles": string[] | null;
-    "codexProfiles": string[] | null;
-    "minimaxProfiles": string[] | null;
+
+    /**
+     * Profiles son los perfiles marcados por nombre de cliente (solo los que tienen perfiles).
+     */
+    "profiles": { [_ in string]?: string[] | null } | null;
     "providers": ProviderRequest[] | null;
     "remove": string[] | null;
 }
@@ -31,7 +33,8 @@ export interface CalibrationTrial {
 /**
  * ClientState es un agente: Hook, si recibe hook; Skill, si tiene carpeta de skills de usuario
  * documentada (si no, solo el hook o nada); Detected, si su carpeta está en el home; Note, lo
- * que hay que hacer en el agente para que lea el hook ("" si nada).
+ * que hay que hacer en el agente para que lea el hook ("" si nada); Profiles, sus carpetas de
+ * configuración encontradas (nil si el cliente no tiene perfiles).
  */
 export interface ClientState {
     "name": string;
@@ -40,6 +43,7 @@ export interface ClientState {
     "detected": boolean;
     "selected": boolean;
     "note": string;
+    "profiles": ProfileState[] | null;
 }
 
 /**
@@ -529,9 +533,6 @@ export interface State {
     "versionOrder": number;
     "language": string;
     "clients": ClientState[] | null;
-    "claudeProfiles": ProfileState[] | null;
-    "codexProfiles": ProfileState[] | null;
-    "minimaxProfiles": ProfileState[] | null;
     "providers": ProviderState[] | null;
 
     /**

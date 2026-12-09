@@ -12,10 +12,8 @@ import (
 type Plan struct {
 	Lang    language
 	Clients []Client
-	// Carpetas de configuración elegidas para cada cliente con perfiles.
-	ClaudeProfiles  []string
-	CodexProfiles   []string
-	MiniMaxProfiles []string
+	// Profiles son las carpetas de configuración elegidas de cada cliente con perfiles.
+	Profiles chosenProfiles
 	// Providers son las API elegidas, con su clave (que solo va al almacén seguro).
 	Providers []choice
 	// Remove son los proveedores que la persona quitó: solo sus claves se borran.
@@ -30,16 +28,9 @@ type sensitive string
 func (sensitive) String() string   { return "***" }
 func (sensitive) GoString() string { return `"***"` }
 
-// profiles son las carpetas de configuración elegidas de los clientes que tienen varias.
-type profiles struct{ claude, codex, minimax []string }
-
-func (plan Plan) profiles() profiles {
-	return profiles{plan.ClaudeProfiles, plan.CodexProfiles, plan.MiniMaxProfiles}
-}
-
 // newPlan valida lo pedido en la ventana contra lo que hay en el equipo y arma el Plan.
 func newPlan(req ApplyRequest, env environment, lang language) (Plan, error) {
-	plan := Plan{Lang: lang, Modify: installationComplete(env)}
+	plan := Plan{Lang: lang, Modify: installationComplete(env), Profiles: chosenProfiles{}}
 	// Con una instalación hecha, un almacén que no responde frena todo: no se sabría qué
 	// proveedores siguen configurados y apis.toml se reescribiría sin ellos.
 	if plan.Modify {
@@ -52,25 +43,18 @@ func newPlan(req ApplyRequest, env environment, lang language) (Plan, error) {
 		if i < 0 {
 			return Plan{}, fmt.Errorf(lang.text("cliente desconocido %q", "unknown client %q"), name)
 		}
-		plan.Clients = append(plan.Clients, clients[i])
+		client := clients[i]
+		plan.Clients = append(plan.Clients, client)
+		// los perfiles pedidos para un cliente no elegido se ignoran
+		if client.profiles != nil {
+			chosen, err := knownProfiles(req.Profiles[client.Name], client.profiles(env), lang)
+			if err != nil {
+				return Plan{}, err
+			}
+			plan.Profiles[client.Name] = chosen
+		}
 	}
-	has := func(name string) bool { return slices.Contains(req.Clients, name) }
 	var err error
-	if has(claudeCodeName) {
-		if plan.ClaudeProfiles, err = knownProfiles(req.ClaudeProfiles, env.claudeProfiles(), lang); err != nil {
-			return Plan{}, err
-		}
-	}
-	if has(codexName) {
-		if plan.CodexProfiles, err = knownProfiles(req.CodexProfiles, env.codexProfiles(), lang); err != nil {
-			return Plan{}, err
-		}
-	}
-	if has(minimaxName) {
-		if plan.MiniMaxProfiles, err = knownProfiles(req.MiniMaxProfiles, env.minimaxProfiles(), lang); err != nil {
-			return Plan{}, err
-		}
-	}
 	if plan.Providers, err = resolveProviders(req.Providers, readKey, lang); err != nil {
 		return Plan{}, err
 	}

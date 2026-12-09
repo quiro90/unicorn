@@ -24,16 +24,6 @@ func desktopShortcutFile(env environment) string {
 	return filepath.Join(env.desktopDir, shortcutFileName())
 }
 
-// hasShortcut dice si existen los dos accesos directos (en macOS son carpetas .app).
-func hasShortcut(env environment) bool {
-	for _, file := range []string{shortcutFile(env), desktopShortcutFile(env)} {
-		if _, err := os.Stat(file); err != nil {
-			return false
-		}
-	}
-	return true
-}
-
 // createShortcut crea el acceso directo a la copia del manager en el menú del sistema y en el
 // Escritorio, y anota los dos en el registro (la desinstalación los borra).
 func createShortcut(env environment, manager string, ui UI) error {

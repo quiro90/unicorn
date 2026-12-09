@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -55,6 +56,60 @@ func install(plan Plan, env environment, ui UI) ([]NextStep, error) {
 		return next, err
 	}
 	return next, finishInstall(env, ui)
+}
+
+// update reemplaza los binarios con los de este Manager (otro ejecutable que el instalado) y
+// vuelve a aplicar lo que ya estaba: agentes y perfiles salen del registro; claves y apis.toml
+// quedan como están. Los archivos de configuración que el CLI nuevo ya no acepta se restablecen.
+func update(env environment, ui UI) (Result, error) {
+	var result Result
+	if !currentState(env).Foreign {
+		return result, errors.New(ui.Lang().text("abrí el nuevo archivo del Manager", "open the new Manager file"))
+	}
+	if err := refuseDowngrade(env, ui.Lang()); err != nil {
+		return result, err
+	}
+	if err := ensureLayout(env.home); err != nil {
+		return result, err
+	}
+	if err := installPrograms(env, ui); err != nil {
+		return result, err
+	}
+	var err error
+	if result.Reset, err = resetIncompatible(env, ui); err != nil {
+		return result, err
+	}
+	plan, err := newPlan(appliedRequest(currentState(env)), env, ui.Lang())
+	if err != nil {
+		return result, err
+	}
+	if err := installBase(plan.Lang, env, ui); err != nil {
+		return result, err
+	}
+	if result.Next, err = installIntegrations(plan, env, ui); err != nil {
+		return result, err
+	}
+	return result, finishInstall(env, ui)
+}
+
+// appliedRequest es lo instalado, como si la ventana lo pidiera de nuevo: sin claves nuevas y sin
+// nada que quitar.
+func appliedRequest(state State) ApplyRequest {
+	req := ApplyRequest{Language: state.Language, Profiles: map[string][]string{}}
+	for _, c := range state.Clients {
+		if c.Selected {
+			req.Clients = append(req.Clients, c.Name)
+		}
+		if c.Profiles != nil {
+			req.Profiles[c.Name] = selectedPaths(c.Profiles)
+		}
+	}
+	for _, p := range state.Providers {
+		if p.Configured {
+			req.Providers = append(req.Providers, ProviderRequest{Name: p.Name, Model: p.Model, URL: p.URL})
+		}
+	}
+	return req
 }
 
 // applySelection aplica lo elegido en el administrador (claves, apis.toml, skills y hooks) sin

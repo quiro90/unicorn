@@ -150,10 +150,13 @@ func (s *ManagerService) SessionsPlan() (SessionsPlan, error) {
 	if b, ok := catalog.pick(s.env.llama); ok {
 		plan.Build = &PlanBuild{Tag: catalog.Tag, Name: b.Name, Accel: b.Accel, Size: b.Size}
 		// primero la build propia con la aceleración propuesta: la ventana elige la primera al día
-		slices.SortStableFunc(plan.Found, func(a, c LlamaServer) int {
-			return boolRank(filepath.Base(filepath.Dir(c.Path)) == b.Accel && c.Own) -
-				boolRank(filepath.Base(filepath.Dir(a.Path)) == b.Accel && a.Own)
-		})
+		rank := func(s LlamaServer) int {
+			if s.Own && filepath.Base(filepath.Dir(s.Path)) == b.Accel {
+				return 0
+			}
+			return 1
+		}
+		slices.SortStableFunc(plan.Found, func(a, c LlamaServer) int { return rank(a) - rank(c) })
 	}
 	file := catalog.Model.Files[0]
 	path := filepath.Join(catalog.Model.dir(s.env.home), file.Name)
@@ -169,8 +172,8 @@ func (s *ManagerService) SessionsPlan() (SessionsPlan, error) {
 // catálogo), verifica o descarga el modelo, calibra, escribe [sessions] y programa la tarea.
 // La ventana ya mostró los tamaños y pidió confirmación.
 func (s *ManagerService) SessionsEnable(server string, interval int) error {
-	if !validInterval(interval) {
-		return fmt.Errorf("interval must be one of %v", sessionIntervals)
+	if err := checkInterval(interval, initialLanguage(s.env)); err != nil {
+		return err
 	}
 	return s.run(initialLanguage(s.env), func(ui UI) error {
 		text := ui.Lang().text
@@ -248,7 +251,7 @@ func (s *ManagerService) calibrateAndSave(server, model string, ui UI) ([]string
 	text := ui.Lang().text
 	ui.Info(text("Calibrando llama-server: se prueban configuraciones de la más rápida a la más segura (unos minutos).",
 		"Calibrating llama-server: trying settings from the fastest to the safest (a few minutes)."))
-	out, err := s.env.memory.long(s.env.home, "memory", "sessions-calibrate", "--server", server, "--model", model)
+	out, err := s.env.cli.long(s.env.home, "memory", "sessions-calibrate", "--server", server, "--model", model)
 	if err != nil {
 		return nil, err
 	}
@@ -259,9 +262,9 @@ func (s *ManagerService) calibrateAndSave(server, model string, ui UI) ([]string
 	for _, t := range c.Trials {
 		if t.OK {
 			ui.Info(fmt.Sprintf(text("  %s: lee %.0f t/s, escribe %.1f t/s", "  %s: reads %.0f t/s, writes %.1f t/s"),
-				strings.Join(t.Args, " "), deref(t.Read), deref(t.Write)))
+				strings.Join(t.Args, " "), valueOr(t.Read), valueOr(t.Write)))
 		} else {
-			ui.Warn(fmt.Sprintf("  %s: %s", strings.Join(t.Args, " "), derefString(t.Error)))
+			ui.Warn(fmt.Sprintf("  %s: %s", strings.Join(t.Args, " "), valueOr(t.Error)))
 		}
 	}
 	if c.Chosen == nil {
@@ -277,20 +280,45 @@ func (s *ManagerService) calibrateAndSave(server, model string, ui UI) ([]string
 	return c.Chosen, nil
 }
 
+// valueOr es *p, o el valor cero si la calibración no lo informó (null en el JSON).
+func valueOr[T any](p *T) T {
+	var zero T
+	if p == nil {
+		return zero
+	}
+	return *p
+}
+
 // ---- ajustes ----
 
 // SessionsDisable la apaga y quita la tarea; lo guardado queda.
 func (s *ManagerService) SessionsDisable() error { return s.disableSessions() }
 
-func (s *ManagerService) disableSessions() error {
-	err := writeSessions(s.env.home, func(t map[string]any) { t["enabled"] = false })
+// disableSessions la apaga y quita la tarea. forget son claves de [sessions] que se borran
+// (server, model): así no queda apuntando a algo borrado a propósito, que se mostraría como un
+// faltante.
+func (s *ManagerService) disableSessions(forget ...string) error {
+	err := writeSessions(s.env.home, func(t map[string]any) {
+		t["enabled"] = false
+		for _, key := range forget {
+			delete(t, key)
+		}
+	})
 	return errors.Join(err, s.env.schedule.remove())
+}
+
+// SessionsRemoveModel desactiva la memoria de sesiones y borra el modelo; las notas quedan.
+func (s *ManagerService) SessionsRemoveModel() error {
+	if err := s.disableSessions("model"); err != nil {
+		return err
+	}
+	return os.RemoveAll(s.env.llama.catalog.Model.dir(s.env.home))
 }
 
 // SessionsSetInterval cambia cada cuántos minutos corre (si está activada, reprograma).
 func (s *ManagerService) SessionsSetInterval(minutes int) error {
-	if !validInterval(minutes) {
-		return fmt.Errorf("interval must be one of %v", sessionIntervals)
+	if err := checkInterval(minutes, initialLanguage(s.env)); err != nil {
+		return err
 	}
 	if !readSessionsConfig(s.env.home).enabled {
 		setup := readSessionsSetup(s.env.home)
@@ -325,7 +353,7 @@ func (s *ManagerService) SessionsSetArgs(args string) error {
 func (s *ManagerService) SessionsResetArgs() error {
 	chosen := readSessionsSetup(s.env.home).Calibration.Chosen
 	if chosen == nil {
-		return errors.New("there is no calibration yet")
+		return errors.New(initialLanguage(s.env).text("todavía no hay una calibración", "there is no calibration yet"))
 	}
 	return writeSessions(s.env.home, func(t map[string]any) { t["args"] = chosen })
 }
@@ -333,7 +361,7 @@ func (s *ManagerService) SessionsResetArgs() error {
 // SessionsSetServer cambia el `llama-server` (otra build o uno propio).
 func (s *ManagerService) SessionsSetServer(path string) error {
 	if !fileExists(path) {
-		return fmt.Errorf("%s does not exist", path)
+		return fmt.Errorf(initialLanguage(s.env).text("no existe %s", "%s does not exist"), path)
 	}
 	return writeSessions(s.env.home, func(t map[string]any) { t["server"] = path })
 }
@@ -341,7 +369,8 @@ func (s *ManagerService) SessionsSetServer(path string) error {
 // SessionsSetBudget cambia el tope de la memoria de sesiones.
 func (s *ManagerService) SessionsSetBudget(mb int) error {
 	if mb < sessionsMinMB || mb > sessionsMaxMB {
-		return fmt.Errorf("budget_mb must be between %d and %d", sessionsMinMB, sessionsMaxMB)
+		return fmt.Errorf(initialLanguage(s.env).text("el tope tiene que estar entre %d y %d MB", "the limit must be between %d and %d MB"),
+			sessionsMinMB, sessionsMaxMB)
 	}
 	return writeSessions(s.env.home, func(t map[string]any) { t["budget_mb"] = mb })
 }
@@ -352,11 +381,11 @@ func (s *ManagerService) SessionsSetWhileAway(on bool) error {
 	return writeSessions(s.env.home, func(t map[string]any) { t["while_away"] = on })
 }
 
-// ---- corridas y datos ----
+// ---- corridas ----
 
 // SessionsRunNow lanza una corrida desprendida y vuelve enseguida.
 func (s *ManagerService) SessionsRunNow() error {
-	return s.env.memory.start(s.env.home, "memory", "sessions")
+	return s.env.cli.start(s.env.home, "memory", "sessions")
 }
 
 // SessionsCancel termina la corrida en curso: lo guardado por bloque queda completo.
@@ -365,124 +394,20 @@ func (s *ManagerService) SessionsCancel() error {
 	if err != nil || status.Running == nil {
 		return err
 	}
-	return s.env.memory.kill(int(*status.Running))
-}
-
-// SessionsTopicInfo es un tema en la lista (store.rs TopicInfo).
-type SessionsTopicInfo struct {
-	ID      int64    `json:"id"`
-	Title   string   `json:"title"`
-	Tags    []string `json:"tags"`
-	Notes   int64    `json:"notes"`
-	Updated string   `json:"updated"`
-}
-
-type SessionsListing struct {
-	Total  int64               `json:"total"`
-	Topics []SessionsTopicInfo `json:"topics"`
-}
-
-// SessionsTopicView es un tema con sus notas (topics.rs TopicView).
-type SessionsTopicView struct {
-	ID    int64          `json:"id"`
-	Title string         `json:"title"`
-	Tags  []string       `json:"tags"`
-	Notes []SessionsNote `json:"notes"`
-}
-
-type SessionsNote struct {
-	ID         int64          `json:"id"`
-	At         string         `json:"at"`
-	Agent      string         `json:"agent"`
-	Session    string         `json:"session"`
-	Unverified []string       `json:"unverified"`
-	Lines      []SessionsLine `json:"lines"`
-}
-
-type SessionsLine struct {
-	ID       int64  `json:"id"`
-	Text     string `json:"text"`
-	Replaced bool   `json:"replaced"`
-}
-
-// SessionsLineEdit es el texto nuevo de una línea vigente; vacío la borra (edit.rs LineEdit).
-type SessionsLineEdit struct {
-	ID   int64  `json:"id"`
-	Text string `json:"text"`
-}
-
-func (s *ManagerService) SessionsList(project, filter string, offset, limit int) (SessionsListing, error) {
-	var listing SessionsListing
-	err := s.memoryJSON(&listing, "sessions-list", "--project", project, "--filter", filter,
-		"--offset", fmt.Sprint(offset), "--limit", fmt.Sprint(limit))
-	return listing, err
-}
-
-func (s *ManagerService) SessionsTopic(id int64) (*SessionsTopicView, error) {
-	var view *SessionsTopicView
-	err := s.memoryJSON(&view, "sessions-topic", "--id", fmt.Sprint(id))
-	return view, err
-}
-
-// SessionsForget borra una nota, un tema, un proyecto o todo (kind: note, topic, project, all).
-func (s *ManagerService) SessionsForget(kind, value string) error {
-	switch kind {
-	case "all":
-		return s.memoryJSON(nil, "sessions-forget", "--all")
-	case "note", "topic", "project":
-		return s.memoryJSON(nil, "sessions-forget", "--"+kind, value)
-	}
-	return fmt.Errorf("unknown kind %q", kind)
-}
-
-// SessionsRenameTopic corrige el título de un tema. Las reglas (vacío, largo) son del núcleo.
-// El título va pegado a su opción: uno que empieza con «-» no se confunde con otra opción.
-func (s *ManagerService) SessionsRenameTopic(topic int64, title string) error {
-	return s.sessionsEdit("--topic", fmt.Sprint(topic), "--title="+title)
-}
-
-// SessionsEditNote corrige las líneas vigentes de una nota y el núcleo recalcula sus vectores.
-func (s *ManagerService) SessionsEditNote(note int64, lines []SessionsLineEdit) error {
-	data, err := json.Marshal(lines)
-	if err != nil {
-		return err
-	}
-	return s.sessionsEdit("--note", fmt.Sprint(note), "--lines", string(data))
-}
-
-// sessionsEdit corre la corrección y avisa si el tema o la nota ya no existen (otra ventana o
-// una corrida los borró entre la vista y el guardado): sin esto la ventana diría «guardado».
-func (s *ManagerService) sessionsEdit(args ...string) error {
-	var reply struct {
-		Edited bool `json:"edited"`
-	}
-	if err := s.memoryJSON(&reply, append([]string{"sessions-edit"}, args...)...); err != nil {
-		return err
-	}
-	if !reply.Edited {
-		return errors.New(initialLanguage(s.env).text("el tema o la nota ya no existe", "the topic or note no longer exists"))
-	}
-	return nil
-}
-
-func (s *ManagerService) SessionsExclude(project string, excluded bool) error {
-	args := []string{"sessions-exclude", "--project", project}
-	if !excluded {
-		args = append(args, "--undo")
-	}
-	return s.memoryJSON(nil, args...)
+	return s.env.cli.kill(int(*status.Running))
 }
 
 // ---- archivos ----
 
-func validInterval(minutes int) bool {
-	for _, m := range sessionIntervals {
-		if m == minutes {
-			return true
-		}
+// checkInterval rechaza un intervalo que la tarea programada no ofrece.
+func checkInterval(minutes int, lang language) error {
+	if validInterval(minutes) {
+		return nil
 	}
-	return false
+	return fmt.Errorf(lang.text("el intervalo tiene que ser uno de %v minutos", "the interval must be one of %v minutes"), sessionIntervals)
 }
+
+func validInterval(minutes int) bool { return slices.Contains(sessionIntervals, minutes) }
 
 func sessionsSetupPath(home string) string {
 	return filepath.Join(home, filepath.FromSlash(sessionsSetupRel))
@@ -501,11 +426,7 @@ func readSessionsSetup(home string) sessionsSetup {
 }
 
 func writeSessionsSetup(home string, setup sessionsSetup) error {
-	data, err := json.MarshalIndent(setup, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFile(sessionsSetupPath(home), append(data, '\n'))
+	return writeJSON(sessionsSetupPath(home), setup)
 }
 
 // writeSessions cambia [sessions] de unicorn.toml, con rutas absolutas.
@@ -536,25 +457,4 @@ func runSessionsOnce(home string) {
 	cmd := exec.Command(unicornBin(home), "memory", "sessions")
 	hideWindow(cmd)
 	_ = cmd.Run()
-}
-
-func boolRank(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
-func deref(f *float64) float64 {
-	if f == nil {
-		return 0
-	}
-	return *f
-}
-
-func derefString(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
 }

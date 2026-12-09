@@ -94,17 +94,6 @@ var providers = []provider{
 // freeEngines son los motores del WSM que no necesitan nada (unicorn-core sources/web).
 var freeEngines = []string{"DuckDuckGo", "Wikipedia", "Stack Overflow", "Hacker News"}
 
-// providersOf son los proveedores de una etapa, en orden.
-func providersOf(s stage) []provider {
-	var out []provider
-	for _, p := range providers {
-		if p.stage == s {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 func providerNamed(name string) (provider, bool) {
 	i := slices.IndexFunc(providers, func(p provider) bool { return p.name == name })
 	if i < 0 {

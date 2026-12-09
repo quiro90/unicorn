@@ -17,6 +17,7 @@ from pathlib import Path
 
 import clients
 import godot
+from paths import RESULTS, WORK_ROOT
 from grade import grade
 from profiles import audit, prepare, resolve_client, sandbox_path, version, web_settings
 from scenarios import CASES, COMMON, REPO, changed_files, digest, materialize, seed_memory
@@ -419,6 +420,79 @@ def report(run):
         + '| Caso | Nativo | Unicorn |\n|---|---|---|\n' + '\n'.join(rows) + '\n', encoding='utf-8')
 
 
+OBSERVATIONS = '## Observaciones'
+
+
+def summary(run, folder):
+    """Resumen de la corrida en el repo: el mismo nombre que la carpeta RUN, tablas y observaciones.
+
+    Al reanudar se reescriben las tablas y se conserva lo que el agente anotó en las observaciones."""
+    state = load(run / 'run.json')
+    latest = {(case, variant): latest_result(run, case, variant)
+              for case in state['cases'] for variant in ('native', 'unicorn')}
+    target = folder / (run.name + '.md')
+    notes = ''
+    if target.is_file():
+        notes = target.read_text(encoding='utf-8').partition(OBSERVATIONS)[2].strip('\n')
+    folder.mkdir(parents=True, exist_ok=True)
+    target.write_text('\n'.join([
+        f"# {state['agent']} · {state['model']}", '',
+        '| Dato | Valor |', '|---|---|',
+        f"| Fecha (UTC) | {datetime.fromtimestamp(state['created_at'], timezone.utc):%Y-%m-%d %H:%M} |",
+        f"| Cliente | {state.get('client_version')} |",
+        f"| Unicorn | {state.get('unicorn_version')} |",
+        f"| Esfuerzo, timeout, llamadas | {state['effort']}, {state['timeout']} s, {state['max_calls']} |",
+        f"| Evidencia | `{run}` |", '',
+        '## Por caso', '',
+        '| Caso | Nativo | Unicorn | Llamadas N / U | Caracteres N / U | Respuesta s N / U |',
+        '|---|---|---|---|---|---|',
+        *(case_row(case, latest[case, 'native'], latest[case, 'unicorn']) for case in state['cases']),
+        '', '## Totales', '',
+        'Solo casos con las dos variantes válidas; M1 y M2 miden capacidad y quedan fuera.', '',
+        *totals(latest, state['cases']),
+        '', '## Intentos inválidos', '',
+        *(invalid_rows(latest) or ['Ninguno.']),
+        '', OBSERVATIONS, '', notes or '_(Solo problemas reales encontrados; vacío si no hubo.)_', '']),
+        encoding='utf-8')
+    return target
+
+
+def latest_result(run, case, variant):
+    attempts = sorted((run / 'attempts' / case / variant).glob('*/result.json'))
+    if not attempts:
+        return None
+    result = load(attempts[-1])
+    reviews = sorted(attempts[-1].parent.glob('review-*.json'))
+    return {**result, 'grade': load(reviews[-1]) if reviews else result['grade']}
+
+
+def case_row(case, native, unicorn):
+    def status(r):
+        return 'pendiente' if r is None else r['grade']['status']
+
+    def pair(field, fmt):
+        return ' / '.join('—' if r is None or r.get(field) is None else fmt(r[field]) for r in (native, unicorn))
+    return (f'| {case} | {status(native)} | {status(unicorn)} | {pair("tool_calls", str)} | '
+            f'{pair("tool_chars", str)} | {pair("response_s", lambda v: f"{v:.1f}")} |')
+
+
+def totals(latest, cases):
+    valid = [c for c in cases if not c.startswith('M') and all(
+        latest[c, v] and latest[c, v]['grade']['status'] != 'invalid' for v in ('native', 'unicorn'))]
+    rows = ['| Variante | Casos | Correctos | Llamadas | Caracteres | Respuesta s |', '|---|---|---|---|---|---|']
+    for variant, label in (('native', 'Nativo'), ('unicorn', 'Unicorn')):
+        results = [latest[c, variant] for c in valid]
+        rows.append(f"| {label} | {len(results)} | {sum(r['grade']['status'] == 'correct' for r in results)} | "
+                    f"{sum(r.get('tool_calls') or 0 for r in results)} | {sum(r.get('tool_chars') or 0 for r in results)} | "
+                    f"{sum(r.get('response_s') or 0 for r in results):.1f} |")
+    return rows
+
+
+def invalid_rows(latest):
+    return [f"- {case} {variant}: {r['grade'].get('reason')}"
+            for (case, variant), r in latest.items() if r and r['grade']['status'] == 'invalid']
+
+
 def setup(args):
     if args.resume:
         run = Path(args.resume).resolve()
@@ -432,8 +506,7 @@ def setup(args):
         if args.windows_sandbox is not None and args.windows_sandbox != state['windows_sandbox']:
             raise ValueError('El backend de sandbox se elige al crear la corrida; no se mezclan políticas al reanudar')
         return run, state
-    work_root = Path(args.work_root).resolve() if args.work_root else (
-        Path(os.environ.get('PUBLIC', tempfile.gettempdir())) / 'unicorn-bench')
+    work_root = Path(args.work_root or WORK_ROOT).resolve()
     if work_root.is_relative_to(REPO):
         raise ValueError('--work-root debe estar fuera del checkout')
     cases = [c['id'] for c in CASES if not args.case or c['id'] in args.case]
@@ -488,7 +561,8 @@ def main(argv=None):
     parser.add_argument('--max-calls', type=int, default=30)
     parser.add_argument('--unicorn')
     parser.add_argument('--client')
-    parser.add_argument('--work-root', help='Raíz externa sin instrucciones/skills en sus padres')
+    parser.add_argument('--work-root', help='Raíz externa sin instrucciones/skills en sus padres; por defecto ' + str(WORK_ROOT))
+    parser.add_argument('--results', type=Path, default=RESULTS, help='Carpeta del resumen de la corrida')
     parser.add_argument('--windows-sandbox', choices=['mxc', 'elevated', 'unelevated'])
     parser.add_argument('--resume')
     parser.add_argument('--preflight', action='store_true', help='Solo comprobaciones locales, sin crédito')
@@ -687,6 +761,8 @@ def main(argv=None):
     print('Informe: ' + str(run / 'report.md'))
     if args.preflight:
         print('Preflight estático. Lecturas del agente, autenticación y modelo: pendientes.')
+    else:
+        print('RESULTADOS=' + str(summary(run, args.results)))
     if failures:
         raise ValueError('; '.join(sorted(set(failures))))
     return run

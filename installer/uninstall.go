@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -84,13 +83,13 @@ func detect(env environment) ([]installation, error) {
 	all := env.allProfiles()
 	for _, client := range clients {
 		for _, root := range env.userSkillRoots(client, all) {
-			if file := filepath.Join(root, skillFolder, "SKILL.md"); fileExists(file) {
+			if file := filepath.Join(root, skillFolder, skillFileName); fileExists(file) {
 				add(client.Name, kindSkill, file)
 			}
 		}
-		for _, target := range env.userHookFiles(client, all) {
-			if data, err := os.ReadFile(target.path); err == nil && containsHooks(data, target.root, *client.hook) {
-				add(client.Name, kindHook, target.path)
+		for _, path := range env.userHookFiles(client, all) {
+			if data, err := os.ReadFile(path); err == nil && containsHooks(data, *client.hook) {
+				add(client.Name, kindHook, path)
 			}
 		}
 	}
@@ -149,8 +148,7 @@ func runningMemory(env environment) []int {
 		var status struct {
 			Running *uint32 `json:"running"`
 		}
-		data, err := env.memory.run(env.home, "memory", command)
-		if err == nil && json.Unmarshal(data, &status) == nil && status.Running != nil {
+		if cliJSON(env, &status, "memory", command) == nil && status.Running != nil {
 			out = append(out, int(*status.Running))
 		}
 	}
@@ -178,13 +176,18 @@ func uninstall(env environment, ui UI) error {
 		}
 	}
 	for _, item := range items {
+		var err error
 		switch item.Kind { // unicorn.toml, los modelos y las memorias se borran con <home>
 		case kindSkill:
-			fail(removeSkill(item.File, ui.Lang()))
+			err = removeSkill(item.File, ui.Lang())
 		case kindHook:
-			fail(removeHookEntries(item, ui.Lang()))
+			err = removeHookEntries(item, ui.Lang())
 		case kindShortcut:
-			fail(removeShortcutFile(item.File, ui.Lang()))
+			err = removeShortcutFile(item.File, ui.Lang())
+		}
+		if err != nil {
+			fail(err)
+			continue
 		}
 		ui.Info(fmt.Sprintf(text("Quitado: %s", "Removed: %s"), item.File))
 	}
@@ -198,7 +201,7 @@ func uninstall(env environment, ui UI) error {
 	fail(env.schedule.remove())
 	// una exploración o una corrida de sesiones abiertas bloquean el borrado de <home> en Windows
 	for _, pid := range runningMemory(env) {
-		if err := env.memory.kill(pid); err != nil {
+		if err := env.cli.kill(pid); err != nil {
 			ui.Warn(fmt.Sprintf(text("no se pudo terminar el proceso %d: %v", "could not stop process %d: %v"), pid, err))
 		}
 	}
@@ -218,7 +221,7 @@ func uninstall(env environment, ui UI) error {
 // removeSkill borra la carpeta unicorn/ de la skill, sin tocar las demás skills.
 func removeSkill(file string, lang language) error {
 	dir := filepath.Dir(file)
-	if filepath.Base(file) != "SKILL.md" || filepath.Base(dir) != skillFolder {
+	if filepath.Base(file) != skillFileName || filepath.Base(dir) != skillFolder {
 		return fmt.Errorf(lang.text("no se borra %s: no es la skill de unicorn", "%s is not deleted: it is not the unicorn skill"), file)
 	}
 	return os.RemoveAll(dir)

@@ -281,12 +281,5 @@ func writeManifest(m model, host, dir string) error {
 	for _, file := range m.Files {
 		manifest.Files[file.Name] = manifestFileInfo{Size: file.Size, SHA256: file.SHA256}
 	}
-	data, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomic(filepath.Join(dir, "manifest.json"), 0o644, func(file *os.File) error {
-		_, err := file.Write(append(data, '\n'))
-		return err
-	})
+	return writeJSON(filepath.Join(dir, "manifest.json"), manifest)
 }

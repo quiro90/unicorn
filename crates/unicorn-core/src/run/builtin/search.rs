@@ -16,8 +16,70 @@ use super::{Scope, basic_to_extended, engine, ignored, parse_num, split_ps_list}
 use crate::config::Run;
 use crate::content::{self, Target, archive};
 
+/// De dónde sale el patrón que escribió la IA. Es la única lectura: la usan el ranking, el
+/// armado con `--words`, este motor, su alcance y el parser de `findstr`, así un flag nuevo que
+/// mueve el patrón se agrega en un solo lugar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Written {
+    /// `-e`/`--regexp`, `-Pattern` o `/c:`: todos los posicionales son rutas.
+    Flags(Vec<String>),
+    /// El primer posicional es el patrón.
+    Positional(Vec<String>),
+    /// `-f`/`--file` o `/g:`: el patrón está en un archivo; los posicionales son rutas.
+    File,
+    /// `rg --files`, o no escribió ninguno.
+    Absent,
+}
+
+/// De dónde sale el patrón de `rg`, `grep`, `git grep`, `Select-String` o `findstr`; `Absent`
+/// en cualquier otra herramienta.
+pub fn written(tool: Tool, parsed: &[Arg]) -> Written {
+    let first = || args::positionals(parsed).first().map(|p| p.to_string());
+    match tool {
+        Tool::Rg | Tool::Grep | Tool::GitGrep => {
+            if tool == Tool::Rg && args::has(parsed, &["--files"]) {
+                return Written::Absent;
+            }
+            if args::has(parsed, &["-f", "--file"]) {
+                return Written::File;
+            }
+            let e = args::values(parsed, &["-e", "--regexp"]);
+            if !e.is_empty() {
+                return Written::Flags(e.into_iter().map(str::to_owned).collect());
+            }
+            first().map_or(Written::Absent, |p| Written::Positional(vec![p]))
+        }
+        Tool::SelectString => {
+            let p: Vec<String> = args::values_ci(parsed, &["-pattern"])
+                .into_iter()
+                .flat_map(split_ps_list)
+                .collect();
+            if !p.is_empty() {
+                return Written::Flags(p);
+            }
+            match first().map(|p| split_ps_list(&p)) {
+                Some(p) if !p.is_empty() => Written::Positional(p),
+                _ => Written::Absent,
+            }
+        }
+        Tool::Findstr => {
+            if args::has(parsed, &["/g"]) {
+                return Written::File;
+            }
+            let c = args::values(parsed, &["/c"]);
+            if !c.is_empty() {
+                return Written::Flags(c.into_iter().map(str::to_owned).collect());
+            }
+            first().map_or(Written::Absent, |p| Written::Positional(vec![p]))
+        }
+        _ => Written::Absent,
+    }
+}
+
 #[derive(Debug, Default)]
 struct Search {
+    /// El patrón está en un archivo (`-f`): el motor interno no lo lee, pero el alcance sí vale.
+    from_file: bool,
     patterns: Vec<String>,
     paths: Vec<String>,
     ignore_case: bool,
@@ -82,12 +144,31 @@ fn search_spec(tool: Tool, parsed: &[Arg], notes: &mut Vec<String>) -> Result<Se
     Ok(s)
 }
 
+/// Pone en `s` los patrones de [`written`] y devuelve los posicionales que quedan como rutas.
+fn patterns_and_paths(tool: Tool, parsed: &[Arg], s: &mut Search) -> Vec<String> {
+    let mut positional: Vec<String> = args::positionals(parsed)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    match written(tool, parsed) {
+        Written::Flags(p) => s.patterns = p,
+        Written::Positional(p) => {
+            s.patterns = p;
+            positional.remove(0);
+        }
+        Written::File => s.from_file = true,
+        Written::Absent => {}
+    }
+    positional
+}
+
 fn rg_grep_spec(tool: Tool, parsed: &[Arg], s: &mut Search, notes: &mut Vec<String>) -> Result<()> {
     for a in parsed {
         let Arg::Flag(name, value) = a else { continue };
         let v = value.as_deref();
         match (tool, name.as_str()) {
-            (_, "-e" | "--regexp") => s.patterns.extend(v.map(str::to_owned)),
+            // el patrón lo lee `written`
+            (_, "-e" | "--regexp" | "-f" | "--file") => {}
             (_, "-i" | "--ignore-case") => s.ignore_case = true,
             (Tool::Rg, "-S" | "--smart-case") => s.smart_case = true,
             (_, "-s" | "--case-sensitive" | "--no-ignore-case") if tool == Tool::Rg => {
@@ -131,12 +212,8 @@ fn rg_grep_spec(tool: Tool, parsed: &[Arg], s: &mut Search, notes: &mut Vec<Stri
             _ => notes.push(ignored(name, tool)),
         }
     }
-    let mut positional = args::positionals(parsed).into_iter().map(str::to_owned);
-    if s.patterns.is_empty() && !s.list_files {
-        s.patterns.extend(positional.next());
-    }
-    s.paths = positional.collect();
-    if s.patterns.is_empty() && !s.list_files {
+    s.paths = patterns_and_paths(tool, parsed, s);
+    if s.patterns.is_empty() && !s.list_files && !s.from_file {
         bail!("{}: missing pattern", tool.name());
     }
     Ok(())
@@ -147,7 +224,8 @@ fn select_string_spec(parsed: &[Arg], s: &mut Search, notes: &mut Vec<String>) -
         let Arg::Flag(name, value) = a else { continue };
         let v = value.as_deref();
         match name.to_lowercase().as_str() {
-            "-pattern" => s.patterns.extend(v.map(split_ps_list).unwrap_or_default()),
+            // el patrón lo lee `written`
+            "-pattern" => {}
             "-path" | "-literalpath" => s.paths.extend(v.map(split_ps_list).unwrap_or_default()),
             "-simplematch" => s.fixed = true,
             "-casesensitive" => s.ignore_case = false,
@@ -168,16 +246,8 @@ fn select_string_spec(parsed: &[Arg], s: &mut Search, notes: &mut Vec<String>) -
             _ => notes.push(ignored(name, Tool::SelectString)),
         }
     }
-    let mut positional = args::positionals(parsed).into_iter().map(str::to_owned);
-    if s.patterns.is_empty() {
-        s.patterns.extend(
-            positional
-                .next()
-                .map(|p| split_ps_list(&p))
-                .unwrap_or_default(),
-        );
-    }
-    s.paths.extend(positional.flat_map(|p| split_ps_list(&p)));
+    let rest = patterns_and_paths(Tool::SelectString, parsed, s);
+    s.paths.extend(rest.iter().flat_map(|p| split_ps_list(p)));
     if s.patterns.is_empty() {
         bail!("Select-String: missing -Pattern");
     }
@@ -434,12 +504,8 @@ fn shown(path: &Path, cwd: &Path) -> String {
 /// El único patrón de una búsqueda que lista coincidencias y si ignora mayúsculas, con las
 /// reglas del motor interno: proteger una definición exige igualar lo que igualó la herramienta.
 pub fn single_pattern(tool: Tool, parsed: &[Arg]) -> Option<(String, bool)> {
-    // `-f` lee los patrones de un archivo: el posicional ya no es el patrón
-    if args::has(parsed, &["-f", "--file"]) {
-        return None;
-    }
     let s = search_spec(tool, parsed, &mut vec![]).ok()?;
-    if s.invert || s.list_files || s.files_with || s.files_without || s.count {
+    if s.from_file || s.invert || s.list_files || s.files_with || s.files_without || s.count {
         return None;
     }
     let insensitive = s.case_insensitive();
@@ -494,6 +560,11 @@ fn search_in(
 ) -> Result<Output> {
     let mut notes = vec![];
     let s = search_spec(tool, parsed, &mut notes)?;
+    if s.from_file {
+        // sin `cwd` al leer los flags no se abre el archivo; el motor interno solo corre como
+        // respaldo o para documentos, y es mejor un error claro que buscar otra cosa
+        bail!("{}: -f is only read by the real tool", tool.name());
+    }
     let deadline = Instant::now() + run.timeout;
     let files = match candidates {
         Some(c) => candidate_files(&s, cwd, tool, c)?,
