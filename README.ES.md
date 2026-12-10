@@ -207,15 +207,14 @@ Todo queda en `out/` (no se versiona): `unicorn[.exe]` y `unicorn-manager[.exe]`
 ## Versiones y publicación
 
 - **Versionado:** tags semver `vX.Y.Z`, con un sufijo opcional de pre-release como `-rc.1`. El tag tiene que coincidir con `version` en `Cargo.toml` (`[workspace.package]`); los scripts de compilación rechazan una diferencia.
-- **Publicar:** subí la versión en `Cargo.toml`, hacé commit y después el tag y el push:
+- **Publicar:** subí la versión en `Cargo.toml`, hacé commit y después creá y subí el tag. Para iniciar la publicación manual, el workflow con `workflow_dispatch` debe estar incluido en el tag y disponible en la rama predeterminada.
 
   ```
   git tag vX.Y.Z
   git push origin vX.Y.Z
+  gh workflow run release.yml --ref vX.Y.Z
   ```
-- **CI** (`.github/workflows/release.yml`):
-  - **Cada push y PR:** `cargo fmt`, `clippy -D warnings`, `cargo test`, `go vet` y `go test`, en Windows, Linux y macOS.
-  - **Un tag `v*`:** compilaciones nativas para windows, linux y darwin, cada una en amd64 y arm64. Después publica un GitHub Release con los paquetes y `SHA256SUMS.txt`. Los tags que contienen `-` se publican como pre-release.
+- **Workflow de publicación** (`.github/workflows/release.yml`). Al ejecutarlo manualmente sobre un tag `v*`, corre las verificaciones de Rust y Go en Windows, Linux y macOS. Después genera los paquetes nativos para los tres sistemas en amd64 y arm64 y los publica en una release de GitHub junto con `SHA256SUMS.txt`. Los tags que contienen `-` se publican como pre-release.
 
 ## Estructura
 

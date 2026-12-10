@@ -159,6 +159,7 @@ def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=
         'approval_policy = "never"', 'default_permissions = "bench"',
         'cli_auth_credentials_store = "keyring"', 'web_search = "live"',
         'check_for_update_on_startup = false',
+        '[features]', 'plugins = false', 'remote_plugin = false',
         '[history]', 'persistence = "none"', '[skills.bundled]', 'enabled = false',
         '[memories]', 'generate_memories = false', 'use_memories = false',
         '[shell_environment_policy]', 'inherit = "all"', 'experimental_use_profile = false',
@@ -227,8 +228,16 @@ def prepare(base, workspace, variant, unicorn, skill, denied, effort, auth_base=
 
 def audit(base, workspace, variant, env):
     problems = []
-    for root in (Path(env['CODEX_HOME']).parent, workspace):
+    config_home = Path(env['CODEX_HOME'])
+    config = tomllib.loads((config_home / 'config.toml').read_text(encoding='utf-8'))
+    features = config.get('features', {})
+    plugins_disabled = features.get('plugins') is False and features.get('remote_plugin') is False
+    plugin_cache = config_home / 'plugins' / 'cache'
+    for root in (config_home.parent, workspace):
         for item in root.rglob('*'):
+            # El login reutilizado puede conservar plugins de una corrida anterior.
+            if plugins_disabled and item.is_relative_to(plugin_cache):
+                continue
             if item.name in ('hooks.json', 'AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md') or item.suffix == '.rules':
                 problems.append('instrucción/hook inesperado: ' + str(item))
             if item.name == 'SKILL.md':
@@ -241,6 +250,6 @@ def audit(base, workspace, variant, env):
     if variant == 'native' and shutil.which('unicorn', path=env['PATH']):
         problems.append('Unicorn visible en PATH nativo')
     # base = raíz/profiles/<corrida>/<caso>/<variante>: el home de Codex debe colgar de la raíz de trabajo.
-    if not Path(env['CODEX_HOME']).is_relative_to(base.parents[3]):
+    if not config_home.is_relative_to(base.parents[3]):
         problems.append('CODEX_HOME heredado')
     return problems

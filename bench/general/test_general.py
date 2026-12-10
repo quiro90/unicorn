@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -138,6 +139,37 @@ class GeneralTests(unittest.TestCase):
         (Path(packet['CODEX_HOME']) / 'hooks.json').write_text('inherited hook')
         self.assertTrue(audit(base, workspace, 'native', packet['environment']))
         self.assertFalse(list((root / 'attempts').glob('*/*/*/result.json')))
+
+    def test_profiles_disable_plugins_and_audit_cached_skills(self):
+        root = self.execute('--preflight', '--case', 'F1')
+        state = run.load(root / 'run.json')
+        for variant in ('native', 'unicorn'):
+            with self.subTest(variant=variant):
+                base = Path(state['profiles']) / 'F1' / variant
+                workspace = Path(state['corpus']) / 'F1' / variant
+                packet = run.load(root / 'manual' / 'F1' / (variant + '.json'))
+                home = Path(packet['CODEX_HOME'])
+                config = home / 'config.toml'
+                original = config.read_text(encoding='utf-8')
+                features = tomllib.loads(original)['features']
+                self.assertIs(features['plugins'], False)
+                self.assertIs(features['remote_plugin'], False)
+
+                cached = home / 'plugins' / 'cache' / 'fixture' / 'SKILL.md'
+                cached.parent.mkdir(parents=True)
+                cached.touch()
+                self.assertEqual(audit(base, workspace, variant, packet['environment']), [])
+
+                for feature in ('plugins', 'remote_plugin'):
+                    config.write_text(original.replace('\n' + feature + ' = false', '\n' + feature + ' = true'),
+                                      encoding='utf-8')
+                    self.assertIn('skill inesperada: ' + str(cached), audit(base, workspace, variant, packet['environment']))
+
+                config.write_text(original, encoding='utf-8')
+                external = home / 'skills' / 'fixture' / 'SKILL.md'
+                external.parent.mkdir(parents=True)
+                external.touch()
+                self.assertEqual(audit(base, workspace, variant, packet['environment']), ['skill inesperada: ' + str(external)])
 
     def test_metrics_absence_and_redaction(self):
         metric = run.summarize([{'type': 'item.completed', 'item': {'type': 'web_search', 'query': 'HTTP'}}])

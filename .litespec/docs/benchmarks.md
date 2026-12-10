@@ -11,6 +11,7 @@ Lo medido son pruebas de desarrollo, no resultados definitivos. La medición com
   - Lee un testigo dentro del corpus (con `unicorn cat` en el perfil con Unicorn) y debe fallar al leer uno de afuera.
   - En el perfil nativo, cualquier rastro de hook, skill o Unicorn invalida la variante.
   - El perfil con Unicorn carga la guía versionada como instrucciones de sistema, sin hooks.
+  - Ambos perfiles de Codex desactivan los plugins y su catálogo remoto. La auditoría admite los archivos de su caché residual solo con ambas opciones desactivadas y sigue verificando el resto del perfil y el corpus (`bench/general/profiles.py`).
   - La auditoría busca instrucciones heredadas de Codex, Claude Code y OpenCode en las carpetas padre.
   - El cliente externo escribe en su directorio de caso (el runtime entra a él al arrancar y el sandbox de Windows lo rechaza con EPERM en solo lectura). Por eso, después de cada tarea el runner comprueba que el material medido siga igual: si el cliente lo alteró, el intento queda inválido.
   - Los permisos del sandbox de Windows van con el separador del sistema y conceden la raíz de trabajo en lectura: en formato POSIX el sandbox no resuelve las rutas, y con `:root = "deny"` ningún directorio se puede abrir. El material de los otros casos y de la otra variante queda denegado en cada perfil.
