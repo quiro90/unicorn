@@ -20,6 +20,7 @@ mod plan;
 mod ready;
 pub mod recall;
 mod redact;
+mod relevance;
 mod round;
 pub mod run;
 pub mod server;

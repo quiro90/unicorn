@@ -59,7 +59,7 @@
 //! language = "es-AR"
 //! candidates = 10
 //! timeout_secs = 5
-//! page_bytes = 1048576
+//! page_bytes = 4194304
 //! content_tokens = 700   # texto de la página o de los extractos de la búsqueda sin API
 //! footer_tokens = 50     # pie: lo omitido y los enlaces relacionados
 //! top = 3                # búsqueda sin API: resultados con extracto
@@ -252,7 +252,8 @@ pub struct WebLimits {
     /// Candidatos máximos por fuente.
     pub candidates: usize,
     pub timeout: Duration,
-    /// Tamaño máximo de una página descargada.
+    /// Tamaño máximo de una página descargada. 4 MB: las especificaciones de una sola página
+    /// (RFC 9110, 1,2 MB) entran enteras y leerlas tarda lo mismo que cortadas a 1 MB.
     pub page_bytes: usize,
     /// Tokens del texto que se entrega de una página (o de los extractos de una búsqueda).
     pub content_tokens: usize,
@@ -274,7 +275,7 @@ impl Default for WebLimits {
         Self {
             candidates: 10,
             timeout: Duration::from_secs(5),
-            page_bytes: 1024 * 1024,
+            page_bytes: 4 * 1024 * 1024,
             content_tokens: 700,
             footer_tokens: 50,
             top: 3,

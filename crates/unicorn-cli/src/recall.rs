@@ -1,4 +1,4 @@
-//! `unicorn recall "tema"`: lo que se habló en sesiones anteriores del proyecto, desde la
+//! `unicorn recall "tema"`: lo que se habló en sesiones anteriores, primero del proyecto, desde la
 //! memoria de sesiones (sin LLM; solo lee la base). Con `--since` y `--until`, solo lo de ese
 //! período; sin tema, qué se trabajó en él.
 use std::path::PathBuf;
@@ -19,12 +19,9 @@ pub struct RecallArgs {
     /// Hasta qué día, entero, en UTC: AAAA-MM-DD o Nd/Nw hacia atrás.
     #[arg(long, value_name = "DAY")]
     until: Option<String>,
-    /// Proyecto donde buscar (por defecto, el de la carpeta actual).
-    #[arg(long, conflicts_with = "all")]
-    project: Option<PathBuf>,
-    /// Buscar en todos los proyectos.
+    /// Proyecto que va primero (por defecto, el de la carpeta actual); los demás van después.
     #[arg(long)]
-    all: bool,
+    project: Option<PathBuf>,
     /// Mostrar también lo que fue reemplazado.
     #[arg(long)]
     history: bool,
@@ -57,7 +54,7 @@ pub fn run(a: RecallArgs) -> Result<String> {
         text: a.query.as_deref(),
         since,
         until,
-        project: (!a.all).then_some(root.as_str()),
+        project: &root,
         history: a.history,
         session: &session,
         limits: config.recall,

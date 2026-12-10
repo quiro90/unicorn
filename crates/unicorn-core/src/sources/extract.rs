@@ -23,6 +23,10 @@ const BLOCKS: [&str; 13] = [
     "tfoot", "center",
 ];
 
+/// Contenedores cuyo `id` es otra ancla de su primer título (`<section id="section-10.2.3">`
+/// alrededor de `<h4 id="name-retry-after">`, como en los RFC).
+const SECTION_TAGS: [&str; 3] = ["section", "article", "div"];
+
 /// Con menos palabras que estas, lo que quedó no es una página: casi seguro la armaba JavaScript.
 const MIN_WORDS: usize = 30;
 
@@ -91,8 +95,12 @@ fn extract(html: &str) -> Extracted {
     let mut md = Markdown::default();
     let mut images = 0;
     if let Some(block) = main_block(&doc) {
-        blocks(block, &mut md);
-        md.flush();
+        md = markdown_of(block, false);
+        // un documento de texto plano envuelto en HTML (los RFC viejos): todo en `pre`, sin
+        // prosa; leído como código, la reducción lo omitiría entero
+        if !md.prose && has_pre(block) {
+            md = markdown_of(block, true);
+        }
         images = block.select(&MEDIA).count();
     }
     let links = doc
@@ -254,18 +262,50 @@ fn is_noise(el: ElementRef<'_>) -> bool {
     NOISE.contains(&el.value().name())
 }
 
+/// El Markdown de un bloque; con `pre_as_text`, sus `pre` como párrafos.
+fn markdown_of(block: ElementRef<'_>, pre_as_text: bool) -> Markdown {
+    let mut md = Markdown {
+        pre_as_text,
+        ..Markdown::default()
+    };
+    // `densest` puede bajar hasta el `pre` mismo cuando es todo lo que hay
+    if is_pre(block) {
+        element(block, &mut md);
+    } else {
+        blocks(block, &mut md);
+    }
+    md.flush();
+    md
+}
+
+fn is_pre(el: ElementRef<'_>) -> bool {
+    el.value().name() == "pre"
+}
+
+/// `el` es un `pre` o tiene alguno adentro.
+fn has_pre(el: ElementRef<'_>) -> bool {
+    is_pre(el) || el.select(&PRE).next().is_some()
+}
+
 /// Salida en construcción: bloques ya escritos y el texto en línea que aún no se cerró.
 #[derive(Default)]
 struct Markdown {
     out: String,
     run: String,
     anchors: Vec<(String, String)>,
+    /// `id` de contenedores abiertos que esperan su primer título ([`SECTION_TAGS`]).
+    waiting: Vec<String>,
+    /// Salió prosa (párrafos, listas, tablas, citas o texto suelto), no solo títulos y `pre`.
+    prose: bool,
+    /// Los `pre` van como párrafos: la página es texto plano envuelto en HTML.
+    pre_as_text: bool,
 }
 
 impl Markdown {
     /// Cierra el texto en línea pendiente como un párrafo.
     fn flush(&mut self) {
         let text = squeeze(&std::mem::take(&mut self.run));
+        self.prose |= !text.is_empty();
         self.push(&text);
     }
 
@@ -273,6 +313,19 @@ impl Markdown {
     fn emit(&mut self, block: &str) {
         self.flush();
         self.push(block);
+    }
+
+    /// Como [`Markdown::emit`], para un bloque de prosa.
+    fn emit_prose(&mut self, block: &str) {
+        self.emit(block);
+        self.prose |= !block.is_empty();
+    }
+
+    /// Las anclas de un título: su `id` y los de los contenedores que lo esperaban.
+    fn anchor(&mut self, title: &str, own: Option<String>) {
+        for id in own.into_iter().chain(self.waiting.drain(..)) {
+            self.anchors.push((title.to_owned(), id));
+        }
     }
 
     fn push(&mut self, block: &str) {
@@ -306,28 +359,37 @@ fn element(el: ElementRef<'_>, md: &mut Markdown) {
             let level = usize::from(name.as_bytes()[1] - b'0');
             let text = text_of(el);
             if !text.is_empty() {
-                if let Some(id) = heading_id(el) {
-                    md.anchors.push((text.clone(), id));
-                }
+                md.anchor(&text, heading_id(el));
                 md.emit(&format!("{} {text}", "#".repeat(level)));
             }
         }
-        "p" | "dt" | "dd" | "figcaption" | "summary" | "address" => md.emit(&text_of(el)),
+        "p" | "dt" | "dd" | "figcaption" | "summary" | "address" => md.emit_prose(&text_of(el)),
+        "pre" if md.pre_as_text => {
+            for paragraph in text_paragraphs(el) {
+                md.emit_prose(&paragraph);
+            }
+        }
         "pre" => md.emit(&fence(el)),
         "ul" | "ol" => {
             let mut list = String::new();
             list_items(el, 0, &mut list);
-            md.emit(list.trim_end());
+            md.emit_prose(list.trim_end());
         }
-        "table" => md.emit(&table(el)),
-        "blockquote" => md.emit(&quote(el)),
+        "table" => md.emit_prose(&table(el)),
+        "blockquote" => md.emit_prose(&quote(el)),
         // un contenedor que no es de bloque pero trae un `pre` (pestañas de código de
         // GeeksforGeeks: `<gfg-panel><code><div><pre>`): se recorre como bloque, para que el
         // código no quede aplastado en una línea
         _ if BLOCKS.contains(&name) || el.select(&PRE).next().is_some() => {
+            let waiting = md.waiting.len();
+            if let Some(id) = el.value().id().filter(|_| SECTION_TAGS.contains(&name)) {
+                md.waiting.push(id.to_owned());
+            }
             md.flush();
             blocks(el, md);
             md.flush();
+            // un contenedor sin título no le presta su `id` al título que sigue afuera
+            md.waiting.truncate(waiting);
         }
         _ => inline_element(el, &mut md.run),
     }
@@ -437,6 +499,25 @@ fn fence(el: ElementRef<'_>) -> String {
         })
         .unwrap_or_default();
     format!("```{language}\n{}\n```", code.trim_matches('\n'))
+}
+
+/// El texto de un `pre` en párrafos (cortados por líneas en blanco), con los espacios
+/// colapsados.
+fn text_paragraphs(el: ElementRef<'_>) -> Vec<String> {
+    let text: String = el.text().collect();
+    let mut paragraphs = vec![];
+    let mut current = String::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            paragraphs.push(squeeze(&std::mem::take(&mut current)));
+        } else {
+            current.push_str(line);
+            current.push('\n');
+        }
+    }
+    paragraphs.push(squeeze(&current));
+    paragraphs.retain(|p| !p.is_empty());
+    paragraphs
 }
 
 fn quote(el: ElementRef<'_>) -> String {
@@ -671,5 +752,44 @@ curl -X POST"
                 ("Usage notes".to_owned(), "Usage_notes".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn a_section_id_is_another_anchor_of_its_first_heading() {
+        let body = format!(
+            r#"<main><section id="section-1.2"><h3 id="name-x">X</h3><p>{0}</p></section><div id="aside"><p>{0}</p></div><h2>Later</h2><p>{0}</p></main>"#,
+            filler()
+        );
+        let anchors = extract(&page(&body)).anchors;
+        // el `div` sin título no le presta su `id` a «Later»
+        assert_eq!(
+            anchors,
+            [
+                ("X".to_owned(), "name-x".to_owned()),
+                ("X".to_owned(), "section-1.2".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_of_preformatted_text_reads_as_paragraphs() {
+        let text = format!(
+            "RFC 6585   Additional Status Codes\n\n   4.  429 Too Many Requests\n   {}\n\n   The response MAY include a Retry-After header.\n",
+            filler()
+        );
+        let only_pre = extract(&page(&format!("<pre>{text}</pre>"))).markdown;
+        assert!(!only_pre.contains("```"), "{only_pre}");
+        assert!(
+            only_pre.contains("\n\n4. 429 Too Many Requests palabra"),
+            "{only_pre}"
+        );
+        assert!(only_pre.contains("The response MAY include a Retry-After header."));
+        // con prosa alrededor, un `pre` sigue siendo código
+        let mixed = extract(&page(&format!(
+            "<main><p>{}</p><pre>fn main() {{}}</pre></main>",
+            filler()
+        )))
+        .markdown;
+        assert!(mixed.contains("```\nfn main() {}\n```"), "{mixed}");
     }
 }

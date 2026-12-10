@@ -32,6 +32,9 @@ type hookSpec struct {
 	userFile    string // relativo a la raíz de usuario del cliente
 	events      []hookEvent
 	file        hookFile
+	// posixShell: el cliente corre sus hooks en bash (Claude Code usa Git Bash en Windows), así
+	// que una ruta con espacios puede ir entre comillas.
+	posixShell bool
 }
 
 // hookFile es qué clase de archivo lleva el hook del cliente.
@@ -97,13 +100,19 @@ func (env environment) userHookFiles(client Client, chosen chosenProfiles) []str
 	return []string{env.userPath(client, spec.userFile)}
 }
 
-// hookCommand es la línea que corre el cliente. Sin espacios en la ruta, la del binario;
-// con espacios, `unicorn` del PATH: una ruta entre comillas no la entienden igual bash y
-// PowerShell. Si el comando falla, el cliente sigue con su comando original.
+// hookCommand es la línea que corre el cliente: la ruta del binario, porque una sesión fija su
+// PATH al arrancar y la que arrancó antes de instalar no encuentra `unicorn`. Con espacios, entre
+// comillas si el cliente corre los hooks en bash; si no, `unicorn` del PATH, porque una ruta
+// entre comillas no la entienden igual bash y PowerShell. Si el comando falla, el cliente sigue
+// con su comando original.
 func hookCommand(binPath string, spec hookSpec, event hookEvent) string {
 	program := filepath.ToSlash(binPath)
 	if strings.ContainsAny(program, " \t") {
-		program = "unicorn"
+		if spec.posixShell {
+			program = `"` + program + `"`
+		} else {
+			program = "unicorn"
+		}
 	}
 	return fmt.Sprintf("%s hook %s --agent %s", program, event.arg, spec.agent)
 }

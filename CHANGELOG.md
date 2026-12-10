@@ -1,0 +1,117 @@
+# Changelog
+
+English | [Español](CHANGELOG.ES.md)
+
+## [0.5.11] - 2026-12-09
+
+### Changed
+
+- In Statistics, you can filter projects by name. The full-width picker accommodates long paths.
+
+## [0.5.10] - 2026-12-09
+
+### Added
+
+- In Memories, you can edit a topic title and correct individual note lines. The Manager lets you undo the change before saving.
+
+## [0.5.9] - 2026-12-08
+
+### Changed
+
+- The CLI and Manager show new savings metrics for agent queries.
+
+## [0.5.8] - 2026-12-08
+
+### Added
+
+- Added support for Zed, DAEX and Pi. Date filters in `unicorn recall` let you narrow a search across saved conversations.
+
+## [0.5.6] - 2026-12-08
+
+### Changed
+
+- The index retries files it could not read. The Manager can resume interrupted installations and keeps API keys when you adjust a provider.
+
+## [0.5.5] - 2026-12-07
+
+### Added
+
+- Short-term memory per agent and project prioritizes files the agent has yet to see. Session memory processes recent conversations first and reserves time for older ones.
+
+## [0.5.3] - 2026-12-07
+
+### Changed
+
+- Updated the layout of Unicorn Manager.
+
+## [0.5.2] - 2026-12-06
+
+### Added
+
+- Unicorn reads Office and OpenDocument files as Markdown. You can also browse ZIP, 7z and tar.gz archives as folders.
+
+## [0.5.1] - 2026-12-05
+
+### Added
+
+- Optional session memory uses Gemma 4 E4B in the background to save notes from agent conversations.
+
+## [0.4.3] - 2026-12-04
+
+### Added
+
+- File memory connects paths through usage and, when Git history is available, through shared changes.
+
+## [0.4.2] - 2026-12-04
+
+### Added
+
+- Unicorn Manager introduces a graphical interface for configuring the engine and agents.
+
+## [0.4.1] - 2026-12-04
+
+### Changed
+
+- Blink refines result rankings by meaning. A local service keeps the models loaded between queries.
+
+## [0.3.1] - 2026-12-03
+
+### Added
+
+- The web search engine combines sources and supports optional providers that answer with citations.
+
+## [0.2.2] - 2026-12-02
+
+### Added
+
+- `unicorn admin stats` displays local statistics. Repeated searches are tracked per project.
+
+## [0.2.1] - 2026-12-02
+
+### Changed
+
+- Agents can use familiar commands such as `rg` and `cat` and receive output in stages.
+
+## [0.1.3] - 2026-12-01
+
+### Changed
+
+- Query output became more compact, with updates to definition and reference searches.
+
+## [0.1.2] - 2026-11-30
+
+### Added
+
+- Agents can list files with `unicorn files` and request a read by location.
+
+## [0.1.1] - 2026-11-30
+
+### Added
+
+- Added experimental support for external sources.
+
+## [0.1.0] - 2026-11-29
+
+### Added
+
+- First version of the search and context retrieval engine for agents.

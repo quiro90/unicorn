@@ -188,6 +188,12 @@ pub fn section(doc: &Doc, anchor: &str) -> Option<Doc> {
     Some(Doc { blocks })
 }
 
+/// Solo el índice: ningún bloque y todas las secciones con su ancla en `other_sections`
+/// (`web URL#ancla` con un ancla que la página no tiene).
+pub fn index(doc: &Doc) -> Picked {
+    render(&doc.blocks, vec![], false)
+}
+
 /// Una sección entera, en orden, hasta `max_tokens` (`web URL#ancla` sin pregunta).
 pub fn whole(doc: &Doc, max_tokens: usize) -> Picked {
     let mut chosen = vec![];

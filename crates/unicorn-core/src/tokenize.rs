@@ -172,6 +172,21 @@ pub fn split_identifier(ident: &str) -> Vec<String> {
     parts.into_iter().map(|p| p.to_lowercase()).collect()
 }
 
+/// Palabras de un pedido que no nombran el tema: de pregunta («cómo quedó el prompt» busca
+/// «prompt») y de comparación («a vs b»). Van aparte de las stopwords porque en el código sí
+/// pueden importar (`when`, `do`). Plegadas, como las deja [`fold`].
+#[rustfmt::skip]
+const FILLERS: &[&str] = &[
+    "como", "quedo", "quedaron", "quedamos", "cual", "cuales", "donde", "cuando", "hicimos",
+    "dijimos", "sobre", "what", "how", "which", "where", "when", "did", "we", "was", "were",
+    "about", "does", "do", "vs", "versus",
+];
+
+/// Palabra (plegada) que pregunta o compara pero no dice de qué se trata.
+pub fn is_filler(t: &str) -> bool {
+    FILLERS.contains(&t)
+}
+
 /// Token que sirve para buscar: 2 caracteres o un kanji, sin palabras vacías ni gramática.
 pub(crate) fn is_searchable(t: &str) -> bool {
     let mut chars = t.chars();

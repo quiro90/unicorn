@@ -33,7 +33,7 @@ use agent::{Agent, Answer, ShellRun, shell_run};
 use serde_json::Value;
 use unicorn_core::dev_log;
 use unicorn_core::devlog::{self, Stopwatch};
-use unicorn_core::run::{guide, rewrite};
+use unicorn_core::run::{guide, invocation, rewrite};
 
 /// Lo que el hook le dice al agente: el tipo de respuesta (para el registro) y el JSON en su
 /// formato, o por qué no responde (`Err`). Sin respuesta no se imprime nada y el agente sigue
@@ -286,29 +286,23 @@ fn pre_tool(agent: Agent, event: &Value, unicorn: &str) -> Result<Answer, Pass> 
         .get("command")
         .and_then(Value::as_str)
         .ok_or(Pass::NoCommand)?;
-    let rewritten = rewrite(command, shell, unicorn).ok_or(Pass::NotRewritten)?;
+    let rewritten =
+        rewrite(command, shell, &invocation(unicorn, shell)).ok_or(Pass::NotRewritten)?;
     let mut updated = input.clone();
     updated.insert("command".into(), Value::String(rewritten));
     Ok(Answer::Rewrite(updated))
 }
 
-/// `unicorn` si está en el PATH (lo agrega el instalador); si no, la ruta de este binario.
+/// `unicorn` si está en el PATH (lo agrega el instalador); si no, la ruta de este binario. Una
+/// sesión del agente fija su PATH al arrancar: si arrancó antes de la instalación, no lo tiene.
+/// Las comillas según la shell las pone [`invocation`].
 fn unicorn_command() -> String {
     let exe = std::env::current_exe().ok();
     let on_path = std::env::var_os("PATH").is_some_and(|path| {
         std::env::split_paths(&path).any(|dir| is_unicorn(&dir.join("unicorn")))
     });
     match exe {
-        Some(exe) if !on_path => {
-            let exe = exe.to_string_lossy().replace('\\', "/");
-            if exe.contains(' ') {
-                // sin saber la shell: la forma que entienden bash y PowerShell es sin espacios,
-                // así que se deja `unicorn` (el instalador lo pone en el PATH)
-                "unicorn".into()
-            } else {
-                exe
-            }
-        }
+        Some(exe) if !on_path => exe.to_string_lossy().replace('\\', "/"),
         _ => "unicorn".into(),
     }
 }

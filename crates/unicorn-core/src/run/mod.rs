@@ -42,7 +42,7 @@ use crate::model::{Mode, Query};
 use crate::tokenize::{fold, fold_tokens};
 
 pub(crate) use builtin::split_target;
-pub use wrap::{Shell, rewrite};
+pub use wrap::{Shell, invocation, rewrite};
 
 /// Cómo se usa Unicorn: lo mismo en la skill y en el hook de inicio de sesión. La skill del
 /// repositorio (`skills/unicorn/SKILL.md`): la que instala el instalador.

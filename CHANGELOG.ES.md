@@ -1,0 +1,117 @@
+# Historial de cambios
+
+[English](CHANGELOG.md) | Español
+
+## [0.5.11] - 2026-12-09
+
+### Cambiado
+
+- En Estadísticas podés filtrar proyectos por nombre. El selector ocupa todo el ancho y admite rutas largas.
+
+## [0.5.10] - 2026-12-09
+
+### Agregado
+
+- Desde Memorias podés editar el título de un tema y corregir las líneas de una nota. El Manager permite deshacer el cambio antes de guardarlo.
+
+## [0.5.9] - 2026-12-08
+
+### Cambiado
+
+- La CLI y el Manager muestran nuevas métricas de ahorro para las consultas del agente.
+
+## [0.5.8] - 2026-12-08
+
+### Agregado
+
+- Se incorporaron Zed, DAEX y Pi. Los filtros de fecha de `unicorn recall` permiten acotar una búsqueda en las conversaciones guardadas.
+
+## [0.5.6] - 2026-12-08
+
+### Cambiado
+
+- El índice reintenta los archivos que no pudo leer. El Manager puede retomar instalaciones interrumpidas y conserva las claves al ajustar un proveedor.
+
+## [0.5.5] - 2026-12-07
+
+### Agregado
+
+- La memoria corta por agente y proyecto da prioridad a los archivos que el agente todavía no vio. La memoria de sesiones procesa primero las conversaciones recientes y reserva tiempo para las antiguas.
+
+## [0.5.3] - 2026-12-07
+
+### Cambiado
+
+- Se ajustó el diseño de Unicorn Manager.
+
+## [0.5.2] - 2026-12-06
+
+### Agregado
+
+- Unicorn lee documentos de Office y OpenDocument como Markdown. También permite recorrer archivos ZIP, 7z y tar.gz como carpetas.
+
+## [0.5.1] - 2026-12-05
+
+### Agregado
+
+- La memoria de sesiones opcional usa Gemma 4 E4B en segundo plano para guardar notas de las conversaciones del agente.
+
+## [0.4.3] - 2026-12-04
+
+### Agregado
+
+- La memoria de archivos relaciona rutas por su uso y, cuando hay historial de Git, por los cambios que comparten.
+
+## [0.4.2] - 2026-12-04
+
+### Agregado
+
+- Unicorn Manager incorpora una interfaz gráfica para configurar el motor y los agentes.
+
+## [0.4.1] - 2026-12-04
+
+### Cambiado
+
+- Blink afina el orden de los resultados por significado. Un servicio local mantiene cargados los modelos entre consultas.
+
+## [0.3.1] - 2026-12-03
+
+### Agregado
+
+- El motor de búsqueda web combina fuentes y admite proveedores opcionales que responden con citas.
+
+## [0.2.2] - 2026-12-02
+
+### Agregado
+
+- `unicorn admin stats` muestra estadísticas locales. El seguimiento de búsquedas repetidas se organiza por proyecto.
+
+## [0.2.1] - 2026-12-02
+
+### Cambiado
+
+- El agente puede usar comandos conocidos como `rg` y `cat` y recibir la salida por etapas.
+
+## [0.1.3] - 2026-12-01
+
+### Cambiado
+
+- Se acortó la salida de las consultas y se ajustó la búsqueda de definiciones y referencias.
+
+## [0.1.2] - 2026-11-30
+
+### Agregado
+
+- El agente puede listar archivos con `unicorn files` y pedir una lectura por ubicación.
+
+## [0.1.1] - 2026-11-30
+
+### Agregado
+
+- Se incorporó el soporte experimental para fuentes externas.
+
+## [0.1.0] - 2026-11-29
+
+### Agregado
+
+- Primera versión del motor de búsqueda y recuperación de contexto para agentes.

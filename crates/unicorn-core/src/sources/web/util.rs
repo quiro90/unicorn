@@ -10,6 +10,23 @@ pub(super) fn unknown_format() -> anyhow::Error {
     anyhow::anyhow!("unknown format")
 }
 
+/// La fuente respondió con un desafío anti-bot. Unicorn no intenta pasarlo: la fuente se
+/// apaga un rato (salud) y la búsqueda sigue con las demás.
+#[derive(Debug)]
+pub(super) struct Blocked;
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("blocked (bot check)")
+    }
+}
+
+impl std::error::Error for Blocked {}
+
+pub(super) fn is_blocked(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Blocked>().is_some()
+}
+
 /// Codifica un componente de URL (todo salvo los caracteres no reservados).
 pub(super) fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

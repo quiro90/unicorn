@@ -16,6 +16,23 @@ fn run(event: &str, agent: &str, input: Value) -> Option<Value> {
 }
 
 #[test]
+fn without_unicorn_on_the_path_the_rewrite_quotes_the_binary_for_its_shell() {
+    let exe = "C:/Users/Ana B/.unicorn/bin/unicorn.exe";
+    let args = ["pre-tool".to_owned(), "--agent".into(), "claude".into()];
+    let command = |tool: &str| {
+        let event = json!({"tool_name": tool, "tool_input": {"command": "rg -n foo src"}});
+        let out: Value =
+            serde_json::from_str(&respond(&args, &event.to_string(), exe).unwrap()).unwrap();
+        out["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(command("Bash"), format!("\"{exe}\" rg -n foo src"));
+    assert_eq!(command("PowerShell"), format!("& \"{exe}\" rg -n foo src"));
+}
+
+#[test]
 fn reading_a_document_or_archive_goes_to_unicorn() {
     let read = |path: &str| {
         let event = json!({"tool_name": "Read", "tool_input": {"file_path": path}});

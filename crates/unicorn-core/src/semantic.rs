@@ -123,7 +123,13 @@ pub struct VectorCache {
 }
 
 impl VectorCache {
+    /// Abre (o crea) la caché. La carpeta se crea si falta: sin ella SQLite no abre, y quien
+    /// pide vectores seguiría sin ellos en silencio (notas de la memoria sin Blink).
     pub fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("cannot create {}", dir.display()))?;
+        }
         let conn = Connection::open(path)
             .with_context(|| format!("cannot open the cache {}", path.display()))?;
         conn.busy_timeout(Duration::from_secs(5))?;
@@ -335,6 +341,14 @@ mod tests {
 
     fn cache() -> VectorCache {
         VectorCache::open(Path::new(":memory:")).unwrap()
+    }
+
+    #[test]
+    fn the_cache_creates_its_missing_folder() {
+        let tmp = crate::test_util::TempPath::new("semantic-cache-folder");
+        let path = tmp.join("tmp").join("vectors.db");
+        assert!(VectorCache::open(&path).is_ok());
+        assert!(path.is_file());
     }
 
     fn texts(items: &[&str]) -> Vec<String> {

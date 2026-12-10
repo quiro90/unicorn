@@ -206,7 +206,7 @@ fn cases() -> Vec<(
         ),
         (
             "stackoverflow",
-            vec![("/2.3/search/advanced", "stackoverflow.json")],
+            vec![("/2.3/similar", "stackoverflow.json")],
             vec![
                 [
                     "Cannot borrow `x` as mutable & immutable",
@@ -309,8 +309,46 @@ fn requests_carry_the_query_the_limit_and_nothing_else() {
 }
 
 #[test]
+fn wikipedia_also_searches_in_english_and_keeps_each_language_links() {
+    let server = Server::start(&[
+        ("/es/w/api.php", "wikipedia.json"),
+        ("/en/w/api.php", "wikipedia_en.json"),
+    ]);
+    let wiki = source("wikipedia", &server).with_base(format!("{}/{{lang}}", server.base));
+    let found = search(&wiki, "rust").unwrap();
+    let asked: Vec<String> = server
+        .requests()
+        .iter()
+        .map(|r| r[..4].to_owned())
+        .collect();
+    assert_eq!(asked, ["/es/", "/en/"]);
+    // primero el idioma del sistema; los de inglés cuelgan de su propia base
+    assert!(
+        found[0].1.starts_with(&format!("{}/es/wiki/", server.base)),
+        "{found:?}"
+    );
+    let english = found.iter().find(|f| f.0 == "Borrow checker").unwrap();
+    assert!(
+        english.1.starts_with(&format!("{}/en/wiki/", server.base)),
+        "{english:?}"
+    );
+}
+
+#[test]
+fn a_failed_request_does_not_drop_what_the_other_brought() {
+    // la Wikipedia en inglés no responde (404 sin `missing_ok`): quedan los resultados locales
+    let server = Server::start(&[("/es/w/api.php", "wikipedia.json")]);
+    let wiki = source("wikipedia", &server).with_base(format!("{}/{{lang}}", server.base));
+    assert_eq!(search(&wiki, "rust").unwrap().len(), 2);
+    // si fallan todas, la fuente falla
+    let none = Server::start(&[]);
+    let wiki = source("wikipedia", &none).with_base(format!("{}/{{lang}}", none.base));
+    assert!(search(&wiki, "rust").is_err());
+}
+
+#[test]
 fn the_limit_caps_the_candidates() {
-    let server = Server::start(&[("/2.3/search/advanced", "stackoverflow.json")]);
+    let server = Server::start(&[("/2.3/similar", "stackoverflow.json")]);
     let store = store();
     let client = Client::with_loopback(Arc::clone(&store), true);
     let config = parse("[web]\ncandidates = 1\n", None);
@@ -323,8 +361,31 @@ fn the_limit_caps_the_candidates() {
 #[test]
 fn ddg_with_unrecognizable_html_reports_unknown_format() {
     let server = Server::start(&[("/html/", "ddg_unknown.html")]);
-    let err = search(&source("ddg", &server), "rust").unwrap_err();
+    let store = store();
+    let ddg = ddg_with(&server, Arc::clone(&store));
+    let err = search(&ddg, "rust").unwrap_err();
     assert_eq!(err.to_string(), "unknown format");
+    // un cambio de diseño no es de la salud de la fuente
+    assert!(!store.health("ddg", &ddg.hash()).unwrap().disabled);
+}
+
+#[test]
+fn a_ddg_bot_check_is_reported_and_turns_ddg_off_for_a_while() {
+    let server = Server::start(&[("/html/", "ddg_challenge.html")]);
+    let store = store();
+    let ddg = ddg_with(&server, Arc::clone(&store));
+    let err = search(&ddg, "rust").unwrap_err();
+    assert_eq!(err.to_string(), "blocked (bot check)");
+    let health = store.health("ddg", &ddg.hash()).unwrap();
+    assert!(health.disabled);
+    assert_eq!(health.reason, "asked for a bot check");
+}
+
+fn ddg_with(server: &Server, store: Arc<Store>) -> WebSource {
+    let client = Client::with_loopback(Arc::clone(&store), true);
+    WebSource::preset("ddg", &client, store, &config())
+        .unwrap()
+        .with_base(&server.base)
 }
 
 #[test]
@@ -336,7 +397,7 @@ fn json_that_is_not_the_expected_shape_reports_unknown_format() {
 
 #[test]
 fn a_second_identical_search_does_not_reach_the_server() {
-    let server = Server::start(&[("/2.3/search/advanced", "stackoverflow.json")]);
+    let server = Server::start(&[("/2.3/similar", "stackoverflow.json")]);
     let so = source("stackoverflow", &server);
     search(&so, "borrow").unwrap();
     let after_first = server.requests().len();
@@ -411,7 +472,7 @@ fn a_connection_failure_counts_as_a_timeout_and_a_success_clears_it() {
     );
 
     // un éxito corta la racha
-    let server = Server::start(&[("/2.3/search/advanced", "stackoverflow.json")]);
+    let server = Server::start(&[("/2.3/similar", "stackoverflow.json")]);
     let so = so.with_base(&server.base);
     store.record_timeout("stackoverflow", &so.hash()).unwrap();
     store.record_timeout("stackoverflow", &so.hash()).unwrap();

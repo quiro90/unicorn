@@ -1,19 +1,18 @@
 //! La parte en caliente de la memoria de sesiones, sin LLM: `unicorn recall "tema"` busca en
-//! los temas guardados con Blink y léxico, y la guía de inicio puede sumar una línea con los
-//! temas que tienen algo pendiente. Solo leen `sessions.db`, con una espera corta: si la base
-//! falta o está ocupada, no hay salida de memoria. Lo que se muestra es una pista, no una
-//! verdad: la etiqueta lo dice.
+//! los temas guardados (el puntaje de cada línea está en [`super::relevance`]), y la guía de
+//! inicio puede sumar una línea con los temas que tienen algo pendiente. Solo leen
+//! `sessions.db`, con una espera corta: si la base falta o está ocupada, no hay salida de
+//! memoria. Lo que se muestra es una pista, no una verdad: la etiqueta lo dice.
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::Connection;
 
+use super::relevance::Terms;
 use super::run::{DB, EVENTS, Shown};
 use super::store::{Store, from_blob, tags_from};
 use super::topics::{self, OPEN_MARKERS};
 use crate::calendar;
-use crate::semantic::dot;
-use crate::tokenize::{fold, is_stopword, tokenize};
 use crate::tokens::estimate_tokens;
 
 /// Espera máxima por la base en caliente.
@@ -27,26 +26,10 @@ const MIN_TOPIC_TOKENS: usize = 80;
 /// Tags del tema en el encabezado.
 const HEADER_TAGS: usize = 6;
 /// Líneas que muestra de cada tema como mucho: las más pertinentes, así un tema largo no se
-/// come el tope y entran otros temas.
+/// come el tope y entran otros temas. Un tema que no pasa de esto se muestra entero.
 const LINES_PER_TOPIC: usize = 5;
-/// Puntaje mínimo de una línea (con Blink: 0,7 × similitud + 0,3 × palabras; sin Blink:
-/// palabras). Un tema vale lo que su mejor línea.
-const MIN_SCORE: f32 = 0.35;
-const MIN_LEXICAL: f32 = 0.5;
-/// Peso de la similitud frente a las palabras de la consulta presentes en la línea.
-const SEMANTIC_WEIGHT: f32 = 0.7;
-/// Peso de las palabras de la consulta que están en el título o los tags y no en la línea.
-const TOPIC_WORDS: f32 = 0.5;
-/// Letras iniciales que bastan para que dos palabras coincidan: «extracción» encuentra
-/// «extraer» y «extraction», y «decidimos» encuentra «decidió».
-const PREFIX: usize = 5;
-/// Palabras de pregunta que no dicen el tema: «cómo quedó el prompt» busca «prompt». Van aquí
-/// y no en las stopwords generales porque en el código y en la web sí pueden importar.
-const QUESTION_WORDS: &[&str] = &[
-    "como", "quedo", "quedaron", "quedamos", "cual", "cuales", "donde", "cuando", "hicimos",
-    "dijimos", "sobre", "what", "how", "which", "where", "when", "did", "we", "was", "were",
-    "about", "does", "do",
-];
+/// Tope de la línea con los temas del alcance cuando nada responde.
+const HERE_TOKENS: usize = 80;
 /// Temas que nombra la línea de inicio como mucho.
 const START_TOPICS: usize = 3;
 
@@ -58,8 +41,9 @@ pub struct Query<'a> {
     /// dentro de esos días se busca el contenido, sin precisión de hora.
     pub since: Option<i64>,
     pub until: Option<i64>,
-    /// Raíz del proyecto; `None` = todos.
-    pub project: Option<&'a str>,
+    /// Raíz del proyecto actual: se busca en todos, pero sus temas van primero y los de otro
+    /// proyecto dicen de cuál son (así la IA no gasta un turno buscando en otro lado).
+    pub project: &'a str,
     /// Con las líneas reemplazadas.
     pub history: bool,
     /// Sesión del agente que pregunta, si se sabe (para no contar dos veces).
@@ -80,7 +64,7 @@ pub fn recall(dir: &Path, query: &Query, vector: QueryVector, now: u64) -> Strin
     };
     let found = search(store.conn(), query, vector).unwrap_or_default();
     if found.is_empty() {
-        return nothing_found(query);
+        return nothing_found(store.conn(), query);
     }
     let rendered: Vec<String> = found.iter().map(render).collect();
     // una pregunta amplia («qué recordás de unicorn») encuentra muchos temas: con un techo
@@ -99,26 +83,67 @@ pub fn recall(dir: &Path, query: &Query, vector: QueryVector, now: u64) -> Strin
         shown.push(topic.id);
     }
     let rest: Vec<&Found> = found.iter().filter(|t| !shown.contains(&t.id)).collect();
-    out.push_str(&index(&rest, budget.saturating_sub(estimate_tokens(&out))));
+    // con el tope consumido el índice igual nombra algunos: sin títulos no se puede pedir uno
+    let left = budget
+        .saturating_sub(estimate_tokens(&out))
+        .max(HERE_TOKENS);
+    out.push_str(&index(&rest, left));
     log_shown(dir, &shown, query.session, now);
     out
 }
 
-/// Sin resultados: con período, lo dice, así la IA sabe que puede ampliarlo.
-fn nothing_found(query: &Query) -> String {
-    if query.since.is_none() && query.until.is_none() {
-        return "no session memory for this\n".into();
-    }
+/// Sin resultados: con período, lo dice, así la IA sabe que puede ampliarlo; con una consulta,
+/// suma los temas que sí hay, así puede pedir uno por su título en vez de adivinar palabras.
+fn nothing_found(c: &Connection, query: &Query) -> String {
     let what = if query.text.is_some() {
         "no session memory for this"
     } else {
         "no session notes"
     };
-    let day = |d: Option<i64>| d.map_or("…".into(), calendar::date);
+    let mut out = if query.since.is_none() && query.until.is_none() {
+        format!("{what}\n")
+    } else {
+        let day = |d: Option<i64>| d.map_or("…".into(), calendar::date);
+        format!(
+            "{what} between {} and {}\n",
+            day(query.since),
+            day(query.until)
+        )
+    };
+    if query.text.is_some() {
+        out.push_str(&topics_here(c, query));
+    }
+    out
+}
+
+/// Los títulos de los temas del proyecto actual (con líneas en el período), del más reciente al
+/// más viejo, mientras entren en [`HERE_TOKENS`]; vacío si no hay ninguno.
+fn topics_here(c: &Connection, query: &Query) -> String {
+    let titles: Vec<String> = by_date(c, query)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.project.is_none())
+        .map(|t| t.title)
+        .collect();
+    if titles.is_empty() {
+        return String::new();
+    }
+    let mut listed: Vec<&str> = vec![];
+    for title in &titles {
+        if estimate_tokens(&listed.join(" · ")) + estimate_tokens(title) > HERE_TOKENS {
+            break;
+        }
+        listed.push(title);
+    }
+    let rest = titles.len() - listed.len();
+    let more = if rest > 0 {
+        format!(" · … {rest} more")
+    } else {
+        String::new()
+    };
     format!(
-        "{what} between {} and {}\n",
-        day(query.since),
-        day(query.until)
+        "-- topics here: {}{more} (unicorn recall \"<title>\")\n",
+        listed.join(" · ")
     )
 }
 
@@ -137,7 +162,12 @@ fn index(rest: &[&Found], tokens: usize) -> String {
     for t in rest {
         let last = t.last.get(..10).unwrap_or(&t.last);
         let s = if t.notes == 1 { "" } else { "s" };
-        let line = format!("  {} · {last} · {} note{s}\n", t.title, t.notes);
+        let line = format!(
+            "  {} · {last} · {} note{s}{}\n",
+            t.title,
+            t.notes,
+            project_mark(t)
+        );
         if estimate_tokens(&out) + estimate_tokens(&line) > tokens {
             break;
         }
@@ -183,18 +213,39 @@ pub fn start_line(dir: &Path, project: &str) -> Option<String> {
     })
 }
 
+/// Un tema guardado, sin sus líneas.
+struct TopicRow {
+    id: i64,
+    title: String,
+    tags: Vec<String>,
+    /// Raíz de su proyecto si no es el actual.
+    project: Option<String>,
+}
+
 /// Un tema encontrado, con las líneas que se muestran.
 struct Found {
     id: i64,
     title: String,
     tags: Vec<String>,
+    /// Raíz de su proyecto si no es el actual.
+    project: Option<String>,
     /// Fecha de la nota más nueva del tema.
     last: String,
     notes: usize,
-    /// Las más pertinentes, de la más nueva a la más vieja.
+    /// Las que se muestran, de la más nueva a la más vieja.
     lines: Vec<Line>,
     /// Líneas del tema que no entraron.
     hidden: usize,
+    pick: Pick,
+}
+
+/// Cómo se eligieron las líneas de un tema.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    /// Las que responden a la consulta.
+    Relevance,
+    /// Las más nuevas: la consulta nombra el tema, o no hay consulta.
+    Newest,
 }
 
 struct Line {
@@ -205,15 +256,25 @@ struct Line {
     replaced: bool,
     unverified: bool,
     vector: Option<Vec<f32>>,
-    score: f32,
+    /// Cuánto responde a la consulta; `None` si no responde.
+    score: Option<f32>,
 }
 
-/// Los temas que responden: por tema o, sin consulta, por fecha.
-fn search(c: &Connection, query: &Query, vector: QueryVector) -> rusqlite::Result<Vec<Found>> {
-    match query.text {
-        Some(text) => by_relevance(c, query, text, vector),
-        None => by_date(c, query),
+impl Line {
+    fn rank(&self) -> f32 {
+        self.score.unwrap_or(0.0)
     }
+}
+
+/// Los temas que responden: por tema o, sin consulta, por fecha. Los del proyecto actual van
+/// primero; el orden de cada modo se conserva dentro de cada grupo (`sort_by_key` es estable).
+fn search(c: &Connection, query: &Query, vector: QueryVector) -> rusqlite::Result<Vec<Found>> {
+    let mut found = match query.text {
+        Some(text) => by_relevance(c, query, text, vector)?,
+        None => by_date(c, query)?,
+    };
+    found.sort_by_key(|t| t.project.is_some());
+    Ok(found)
 }
 
 /// Los temas que coinciden, del mejor al peor: cada uno vale lo que su línea más pertinente.
@@ -223,24 +284,27 @@ fn by_relevance(
     text: &str,
     vector: QueryVector,
 ) -> rusqlite::Result<Vec<Found>> {
-    let words: Vec<String> = tokenize(text)
-        .into_iter()
-        .map(|t| fold(&t))
-        .filter(|t| !is_stopword(t) && !QUESTION_WORDS.contains(&t.as_str()))
-        .collect();
+    let terms = Terms::new(text);
     let qv = vector(text);
     let mut found = Vec::new();
-    for (id, title, tags) in topic_rows(c, query.project)? {
-        let mut lines = lines(c, id, query)?;
-        let topic_words = fold(&format!("{title} {}", tags.join(" ")));
-        let best = score(&mut lines, &words, qv.as_deref(), &topic_words);
-        let min = if qv.is_some() && lines.iter().any(|l| l.vector.is_some()) {
-            MIN_SCORE
+    for row in topic_rows(c, query.project)? {
+        let mut lines = lines(c, row.id, query)?;
+        let scorer = terms.for_topic(&row.title, &row.tags, qv.as_deref());
+        let pick = if scorer.is_the_title() {
+            Pick::Newest
         } else {
-            MIN_LEXICAL
+            Pick::Relevance
         };
-        if best >= min {
-            found.push((best, topic(id, title, tags, lines, min)));
+        for line in &mut lines {
+            let vector = line.vector.as_deref();
+            line.score = match pick {
+                Pick::Newest => Some(scorer.score(&line.text, vector)),
+                Pick::Relevance => scorer.line(&line.text, vector),
+            };
+        }
+        let best = lines.iter().filter_map(|l| l.score).reduce(f32::max);
+        if let Some(best) = best {
+            found.push((best, topic(row, lines, pick)));
         }
     }
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -251,55 +315,31 @@ fn by_relevance(
 /// viejo, cada uno con sus líneas más nuevas.
 fn by_date(c: &Connection, query: &Query) -> rusqlite::Result<Vec<Found>> {
     let mut found = Vec::new();
-    for (id, title, tags) in topic_rows(c, query.project)? {
-        let mut lines = lines(c, id, query)?;
+    for row in topic_rows(c, query.project)? {
+        let mut lines = lines(c, row.id, query)?;
         if lines.is_empty() {
             continue;
         }
-        // todas valen igual: `topic` deja las más nuevas
-        lines.iter_mut().for_each(|l| l.score = 1.0);
-        found.push(topic(id, title, tags, lines, 1.0));
+        lines.iter_mut().for_each(|l| l.score = Some(1.0));
+        found.push(topic(row, lines, Pick::Newest));
     }
     found.sort_by(|a, b| b.last.cmp(&a.last));
     Ok(found)
 }
 
-/// Puntúa las líneas contra la consulta y devuelve la mejor.
-fn score(lines: &mut [Line], words: &[String], qv: Option<&[f32]>, topic_words: &str) -> f32 {
-    let mut best = 0.0f32;
-    for line in lines {
-        // lo que solo está en el título o los tags vale la mitad: si no, todas las líneas
-        // de un tema con muchos tags empatan
-        let lexical =
-            lexical(words, &fold(&line.text)).max(TOPIC_WORDS * lexical(words, topic_words));
-        line.score = match (qv, line.vector.as_deref()) {
-            (Some(a), Some(b)) => SEMANTIC_WEIGHT * dot(a, b) + (1.0 - SEMANTIC_WEIGHT) * lexical,
-            _ => lexical,
-        };
-        best = best.max(line.score);
-    }
-    best
-}
-
-/// Los temas del proyecto (o de todos): id, título y tags.
-fn topic_rows(
-    c: &Connection,
-    project: Option<&str>,
-) -> rusqlite::Result<Vec<(i64, String, Vec<String>)>> {
-    let (sql, filter) = match project {
-        Some(root) => (
-            "SELECT t.id, t.title, t.tags FROM topics t JOIN projects p ON t.project = p.id
-             WHERE p.root = ?1",
-            root,
-        ),
-        None => (
-            "SELECT t.id, t.title, t.tags FROM topics t WHERE ?1 = ?1",
-            "",
-        ),
-    };
-    let mut stmt = c.prepare(sql)?;
-    stmt.query_map([filter], |r| {
-        Ok((r.get(0)?, r.get(1)?, tags_from(&r.get::<_, String>(2)?)))
+/// Los temas de todos los proyectos; los de `current` sin raíz.
+fn topic_rows(c: &Connection, current: &str) -> rusqlite::Result<Vec<TopicRow>> {
+    let mut stmt = c.prepare(
+        "SELECT t.id, t.title, t.tags, p.root FROM topics t JOIN projects p ON t.project = p.id",
+    )?;
+    stmt.query_map([], |r| {
+        let root: String = r.get(3)?;
+        Ok(TopicRow {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            tags: tags_from(&r.get::<_, String>(2)?),
+            project: (root != current).then_some(root),
+        })
     })?
     .collect()
 }
@@ -330,57 +370,43 @@ fn lines(c: &Connection, topic: i64, query: &Query) -> rusqlite::Result<Vec<Line
             replaced: r.get(2)?,
             at: r.get(3)?,
             note: r.get(5)?,
-            score: 0.0,
+            score: None,
         })
     })?;
     rows.collect()
 }
 
-/// Arma el tema con sus líneas más pertinentes (las que llegan a `min`), en orden de fecha.
-/// Cuenta las notas que tienen alguna línea a la vista.
-fn topic(id: i64, title: String, tags: Vec<String>, mut lines: Vec<Line>, min: f32) -> Found {
+/// Arma el tema con las líneas que se muestran, en orden de fecha. Un tema chico va entero: lo
+/// que no responde igual da contexto, y esconder dos líneas invita a salir a buscarlas. Uno
+/// grande muestra [`LINES_PER_TOPIC`] líneas: las mejor puntuadas o las más nuevas, según
+/// `pick`. Cuenta las notas del tema.
+fn topic(row: TopicRow, mut lines: Vec<Line>, pick: Pick) -> Found {
     let mut notes: Vec<i64> = lines.iter().map(|l| l.note).collect();
     notes.sort_unstable();
     notes.dedup();
     // vienen de la nota más nueva a la más vieja
     let last = lines.first().map(|l| l.at.clone()).unwrap_or_default();
     let total = lines.len();
-    lines.retain(|l| l.score >= min);
-    // las más pertinentes; `sort_by` es estable, así que a igual puntaje queda la más nueva
-    lines.sort_by(|a, b| b.score.total_cmp(&a.score));
-    lines.truncate(LINES_PER_TOPIC);
+    if total > LINES_PER_TOPIC {
+        if pick == Pick::Relevance {
+            lines.retain(|l| l.score.is_some());
+            // `sort_by` es estable: a igual puntaje queda la más nueva
+            lines.sort_by(|a, b| b.rank().total_cmp(&a.rank()));
+        }
+        lines.truncate(LINES_PER_TOPIC);
+    }
     lines.sort_by(|a, b| b.at.cmp(&a.at));
     Found {
-        id,
-        title,
-        tags,
+        id: row.id,
+        title: row.title,
+        tags: row.tags,
+        project: row.project,
         last,
         notes: notes.len(),
         hidden: total - lines.len(),
         lines,
+        pick,
     }
-}
-
-/// Parte de las palabras de la consulta que aparecen en `text` (ya plegado), por palabra
-/// entera o por sus primeras [`PREFIX`] letras.
-fn lexical(words: &[String], text: &str) -> f32 {
-    if words.is_empty() {
-        return 0.0;
-    }
-    let tokens = tokenize(text);
-    let hits = words
-        .iter()
-        .filter(|w| tokens.iter().any(|t| same_word(w, t)))
-        .count();
-    hits as f32 / words.len() as f32
-}
-
-fn same_word(a: &str, b: &str) -> bool {
-    if a == b {
-        return true;
-    }
-    let head = |s: &str| s.chars().take(PREFIX).collect::<String>();
-    a.chars().count() >= PREFIX && b.chars().count() >= PREFIX && head(a) == head(b)
 }
 
 /// Un tema: título, fecha de la nota más nueva y sus líneas más pertinentes con la fecha de
@@ -388,10 +414,11 @@ fn same_word(a: &str, b: &str) -> bool {
 fn render(topic: &Found) -> String {
     let last = topic.last.get(..10).unwrap_or(&topic.last);
     let mut out = format!(
-        "topic: {} · {last} · {} note{}{}\n",
+        "topic: {} · {last} · {} note{}{}{}\n",
         topic.title,
         topic.notes,
         if topic.notes == 1 { "" } else { "s" },
+        project_mark(topic),
         if topic.tags.is_empty() {
             String::new()
         } else {
@@ -418,12 +445,25 @@ fn render(topic: &Found) -> String {
     }
     if topic.hidden > 0 {
         let s = if topic.hidden == 1 { "" } else { "s" };
+        // las elegidas por la consulta dejan afuera las más nuevas: el título las trae
+        let newest = match topic.pick {
+            Pick::Relevance => format!(" (unicorn recall \"{}\" shows its newest)", topic.title),
+            Pick::Newest => String::new(),
+        };
         out.push_str(&format!(
-            "  … {} more line{s} in this topic\n",
+            "  … {} more line{s} in this topic{newest}\n",
             topic.hidden
         ));
     }
     out
+}
+
+/// ` · project: RAÍZ` si el tema es de otro proyecto; vacío si es del actual.
+fn project_mark(topic: &Found) -> String {
+    topic
+        .project
+        .as_deref()
+        .map_or(String::new(), |root| format!(" · project: {root}"))
 }
 
 /// Recorta un texto a `max` tokens por líneas enteras.
@@ -535,7 +575,7 @@ mod tests {
             text: Some(text),
             since: None,
             until: None,
-            project: Some("/r"),
+            project: "/r",
             history,
             session: "agent",
             limits: crate::config::Recall::default(),
@@ -623,14 +663,70 @@ mod tests {
         );
     }
 
+    /// [`fixture`] más un tema de otro proyecto que responde a lo mismo que «Base de datos».
+    fn fixture_with_other_project(name: &str) -> TempPath {
+        let tmp = fixture(name);
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let other = store::project_id(c, "/otro", true)?.unwrap();
+            let lines = &["La base de facturas es `SQL Server`."];
+            save(
+                c,
+                other,
+                note("Facturas", lines, [1.0, 0.0], "2026-12-06T10:00:00Z"),
+                JOIN,
+            )
+        })
+        .unwrap();
+        tmp
+    }
+
+    #[test]
+    fn other_projects_come_after_the_current_one_and_say_which() {
+        let tmp = fixture_with_other_project("sess-recall-projects");
+        let near = |_: &str| Some(vec![1.0, 0.0]);
+        let out = recall(&tmp, &ask("¿qué base usamos?", false), &near, 1);
+        let current = out.find("topic: Base de datos · 2026-12-05 · 1 note\n");
+        let other = out.find("topic: Facturas · 2026-12-06 · 1 note · project: /otro\n");
+        assert!(
+            matches!((current, other), (Some(a), Some(b)) if a < b),
+            "{out}"
+        );
+        // sin respuesta, «topics here» nombra solo los del proyecto actual
+        let none = |_: &str| None;
+        let nothing = recall(&tmp, &ask("kubernetes", false), &none, 1);
+        assert!(
+            nothing.contains("topics here: Interfaz · Base de datos ("),
+            "{nothing}"
+        );
+    }
+
+    #[test]
+    fn the_index_names_topics_even_when_the_ceiling_is_used_up() {
+        let tmp = fixture_with_other_project("sess-recall-index");
+        let near = |_: &str| Some(vec![1.0, 0.0]);
+        let mut query = ask("¿qué base usamos?", false);
+        query.limits = crate::config::Recall {
+            topics: 1,
+            tokens: MIN_TOPIC_TOKENS,
+        };
+        let out = recall(&tmp, &query, &near, 1);
+        assert!(
+            out.contains("  Facturas · 2026-12-06 · 1 note · project: /otro\n"),
+            "{out}"
+        );
+    }
+
     #[test]
     fn without_blink_words_decide_and_nothing_found_says_so() {
         let tmp = fixture("sess-recall-lexical");
         let none = |_: &str| None;
         assert!(recall(&tmp, &ask("tema oscuro", false), &none, 1).contains("Interfaz"));
+        // sin respuesta, los temas que hay: la IA puede pedir uno por su título
         assert_eq!(
             recall(&tmp, &ask("kubernetes", false), &none, 1),
-            "no session memory for this\n"
+            "no session memory for this\n\
+             -- topics here: Interfaz · Base de datos (unicorn recall \"<title>\")\n"
         );
         let empty = TempPath::new("sess-recall-empty");
         assert_eq!(
@@ -703,8 +799,96 @@ mod tests {
         let out = recall(&tmp, &ask("sqlite", false), &none, 1);
         assert!(out.contains("Se eligió `SQLite` para la base."), "{out}");
         assert!(!out.contains("detalle número 3"), "{out}");
-        assert!(out.contains("more lines in this topic"), "{out}");
+        assert!(
+            out.contains("more lines in this topic (unicorn recall \"General\" shows its newest)"),
+            "{out}"
+        );
         assert!(out.contains("topic: Tests"), "{out}");
+    }
+
+    #[test]
+    fn naming_the_topic_brings_it_whole_even_without_similar_lines() {
+        let tmp = fixture("sess-recall-title");
+        // la consulta no se parece a ninguna línea: decide el título
+        let far = |_: &str| Some(vec![-1.0, 0.0]);
+        let out = recall(&tmp, &ask("Interfaz", false), &far, 1);
+        assert!(out.starts_with("topic: Interfaz"), "{out}");
+        assert!(out.contains("Queda pendiente el tema oscuro."), "{out}");
+        assert!(!out.contains("Base de datos"), "{out}");
+    }
+
+    #[test]
+    fn a_topic_named_by_its_title_does_not_outrank_a_line_that_answers() {
+        let tmp = TempPath::new("sess-recall-title-rank");
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            let bump = ["Se subió el número en los metadatos."];
+            save(c, p, note("Versión", &bump, [0.0, 1.0], "2026-12-06"), JOIN)?;
+            let answer = ["La versión final es 0.5.9."];
+            save(
+                c,
+                p,
+                note("Pruebas", &answer, [1.0, 0.0], "2026-12-05"),
+                JOIN,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        let near = |_: &str| Some(vec![1.0, 0.0]);
+        let out = recall(&tmp, &ask("versión 0.5.9", false), &near, 1);
+        let topics: Vec<&str> = out.lines().filter(|l| l.starts_with("topic: ")).collect();
+        assert!(topics[0].starts_with("topic: Pruebas"), "{out}");
+        assert!(
+            topics.iter().any(|t| t.starts_with("topic: Versión")),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_small_topic_shows_all_its_lines() {
+        let tmp = TempPath::new("sess-recall-small");
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            let lines = [
+                "Decisión: lotes de 40 porque con 80 se agotaba la memoria.",
+                "Exportación: CSV para el importador contable.",
+                "Otras decisiones: interfaz azul; reuniones los martes.",
+            ];
+            save(c, p, note("Faro", &lines, [1.0, 0.0], "2026-12-08"), JOIN)?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        let none = |_: &str| None;
+        // «lote» encuentra «lotes» y el tema sale entero, sin «more lines»
+        let out = recall(&tmp, &ask("lote", false), &none, 1);
+        assert_eq!(
+            out.lines().filter(|l| l.contains("hint")).count(),
+            3,
+            "{out}"
+        );
+        assert!(!out.contains("more line"), "{out}");
+    }
+
+    #[test]
+    fn with_a_period_nothing_found_lists_only_its_topics() {
+        let tmp = fixture("sess-recall-here");
+        let none = |_: &str| None;
+        // el 4 solo tiene una línea reemplazada: no hay temas que nombrar
+        let q = between(Some("kubernetes"), None, Some("2026-12-04"));
+        assert_eq!(
+            recall(&tmp, &q, &none, 1),
+            "no session memory for this between … and 2026-12-04\n"
+        );
+        let q = between(Some("kubernetes"), Some("2026-12-05"), None);
+        let out = recall(&tmp, &q, &none, 1);
+        assert!(
+            out.contains("-- topics here: Interfaz · Base de datos"),
+            "{out}"
+        );
     }
 
     /// El fixture tiene «Base de datos» el 4 (reemplazada) y el 5 a las 10:00, e «Interfaz» el

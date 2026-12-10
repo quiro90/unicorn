@@ -26,7 +26,7 @@ En la superficie de herramientas (`run/analyze.rs::engine`):
 - **Sin índice de vectores:** una búsqueda debe tardar segundos. Con Blink no se midió cuánto tarda indexar un repo (pendiente "recall semántico" en [index.md](index.md)).
 - **Límite que esto deja:** la vía semántica solo reordena lo que el léxico ya encontró; si el archivo decisivo no está entre los primeros candidatos léxicos, el agente tiene que reformular con palabras del código ([benchmarks.md](benchmarks.md)).
 - **Carga del multilingüe:** ~0,7 s, porque el tokenizador se carga sin los ~30.000 tokens agregados no especiales (CJK y kana, `neural::without_added_words`); en texto latino las similitudes son idénticas.
-- **Caché:** `semantic.db` junto al índice o, sin índice, en `~/.unicorn/tmp/` (`index::temp_state_dir`), con clave xxh3 del texto + modelo + dimensión. Es del cliente: el daemon solo calcula vectores.
+- **Caché:** `semantic.db` junto al índice o, sin índice, en `~/.unicorn/tmp/` (`index::temp_state_dir`), con clave xxh3 del texto + modelo + dimensión. La carpeta se crea si falta (`VectorCache::open`). Es del cliente: el daemon solo calcula vectores.
 - **Tope:** 15 s. Si se alcanza en la primera ventana, la búsqueda cae a léxico y avisa `SEMANTIC: timeout`.
 
 ## Daemon de embeddings

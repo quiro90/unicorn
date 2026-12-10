@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::*;
-use crate::distill::{self, Doc, Picked, pick_with, question_terms};
+use crate::distill::{self, Doc, Kind, Picked, pick_with, question_terms};
 use crate::model::{Query, normalize_url};
 use crate::neural::NeuralOptions;
 use crate::run::exec;
@@ -121,7 +121,6 @@ fn push_stop(out: &mut String, tally: &strikes::Tally) {
 /// Extractos de un documento dentro de `tokens` (en `Picked::text`); con JSON y claves
 /// nombradas, solo esas.
 fn summarize(doc: &Document, q: &str, tokens: usize) -> Picked {
-    let terms = question_terms(q);
     if doc.json {
         let raw: Vec<String> = q
             .split([' ', ','])
@@ -137,17 +136,39 @@ fn summarize(doc: &Document, q: &str, tokens: usize) -> Picked {
             };
         }
     }
-    let mut page = Doc::from_markdown(&doc.content, &doc.anchors);
-    // `web URL#ancla`: solo esa sección (entera, o lo que responde a la pregunta)
-    if let Some(section) = fragment(&doc.url).and_then(|a| distill::section(&page, a)) {
-        if terms.is_empty() {
-            return distill::whole(&section, tokens);
+    let page = Doc::from_markdown(&doc.content, &doc.anchors);
+    pick(&page, q, tokens)
+}
+
+/// Como [`summarize`], y con `URL#ancla` solo esa sección (entera, o lo que responde a la
+/// pregunta). Si la página no tiene el ancla, devuelve además el aviso, y sin pregunta el
+/// índice: no el comienzo de la página como si fuera la sección.
+fn summarize_page(doc: &Document, q: &str, tokens: usize) -> (Picked, Option<String>) {
+    let Some(wanted) = fragment(&doc.url).filter(|_| !doc.json) else {
+        return (summarize(doc, q, tokens), None);
+    };
+    let page = Doc::from_markdown(&doc.content, &doc.anchors);
+    let asked = !question_terms(q).is_empty();
+    let section =
+        known_anchor(&page, &doc.anchors, wanted).and_then(|a| distill::section(&page, a));
+    match section {
+        Some(section) if asked => (pick(&section, q, tokens), None),
+        Some(section) => (distill::whole(&section, tokens), None),
+        None => {
+            let picked = if asked {
+                pick(&page, q, tokens)
+            } else {
+                distill::index(&page)
+            };
+            (picked, Some(format!("#{wanted} is not on this page")))
         }
-        page = section;
     }
-    // Blink multilingüe: la similitud con la pregunta (también en otro idioma) y los vectores
-    // de los bloques (temas, repetidos e importancia general)
-    pick_with(&page, &terms, tokens, |texts| {
+}
+
+/// Lo que de `page` responde a `q`. Blink multilingüe: la similitud con la pregunta (también
+/// en otro idioma) y los vectores de los bloques (temas, repetidos e importancia general).
+fn pick(page: &Doc, q: &str, tokens: usize) -> Picked {
+    pick_with(page, &question_terms(q), tokens, |texts| {
         crate::neural::embed(crate::neural::Model::Text, q, texts)
     })
 }
@@ -172,6 +193,24 @@ fn json_excerpt(fields: &str, tokens: usize) -> Option<String> {
     // un lugar para la marca de corte
     let room = chars_for(tokens.saturating_sub(1));
     (room > 0).then(|| crate::tokens::clip(first, room))
+}
+
+/// El ancla con que la página conoce la sección pedida: la misma o, si `wanted` es el `id` del
+/// contenedor de una sección (`#section-10.2.3` en los RFC), la de su título.
+fn known_anchor<'a>(
+    page: &'a Doc,
+    anchors: &[(String, String)],
+    wanted: &'a str,
+) -> Option<&'a str> {
+    let headings = || page.blocks.iter().filter(|b| b.kind == Kind::Heading);
+    if headings().any(|b| b.anchor.as_deref() == Some(wanted)) {
+        return Some(wanted);
+    }
+    let (title, _) = anchors.iter().find(|(_, id)| id == wanted)?;
+    headings()
+        .find(|b| b.heading() == Some(title.as_str()))?
+        .anchor
+        .as_deref()
 }
 
 /// El ancla de una URL (`…#install` → `install`).
@@ -272,7 +311,8 @@ fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
         doc.url = format!("{}#{anchor}", doc.url);
     }
     let limits = &config.web.limits;
-    let mut picked = summarize(&doc, q, page_budget(&doc, config));
+    let (mut picked, warning) = summarize_page(&doc, q, page_budget(&doc, config));
+    doc.warnings.extend(warning);
     let text = std::mem::take(&mut picked.text);
     let status = if q.trim().is_empty() || picked.answered {
         Status::Ok
@@ -295,9 +335,10 @@ fn page_budget(doc: &Document, config: &Config) -> usize {
 /// Una página guardada en disco, resumida como `web URL "pregunta"` pero sin red ni strikes:
 /// para medir la extracción con páginas fijas (`unicorn admin page`).
 pub fn saved_page(url: &str, html: String, q: &str, config: &Config) -> String {
-    let doc = crate::sources::html_document(url, html);
+    let mut doc = crate::sources::html_document(url, html);
     let limits = &config.web.limits;
-    let mut picked = summarize(&doc, q, page_budget(&doc, config));
+    let (mut picked, warning) = summarize_page(&doc, q, page_budget(&doc, config));
+    doc.warnings.extend(warning);
     let text = std::mem::take(&mut picked.text);
     let tally = strikes::Tally {
         status: Status::Ok,
@@ -332,8 +373,8 @@ fn page(
         None => format!("{url} (web)"),
     };
     let mut out = header(&summary);
-    if text.is_empty() {
-        out.push_str("(no readable text: the page is built with JavaScript or is empty)\n");
+    if text.is_empty() && picked.other_sections.is_empty() {
+        out.push_str("(no readable text: the page is empty or built with JavaScript)\n");
     }
     for t in text {
         out.push_str(t);
@@ -343,7 +384,9 @@ fn page(
         out.push_str(&format!("NOTE: {w}\n"));
     }
     let mut foot = vec![];
-    if !picked.other_sections.is_empty() && !q.trim().is_empty() {
+    // sin pregunta las secciones se ven solas, salvo que no haya salido texto: entonces el
+    // índice es lo único que orienta
+    if !picked.other_sections.is_empty() && (!q.trim().is_empty() || text.is_empty()) {
         foot.push(format!(
             "-- other sections: {}",
             picked.other_sections.join(" · ")
@@ -539,7 +582,8 @@ fn compose(
         } else {
             tokens / (top + 1)
         };
-        let mut picked = summarize(doc, q, share.max(1));
+        // un resultado con `#ancla` se lee como `web URL#ancla`; el aviso es de la página
+        let (mut picked, _) = summarize_page(doc, q, share.max(1));
         let text = std::mem::take(&mut picked.text);
         let text: Vec<String> = text
             .into_iter()
@@ -1042,6 +1086,46 @@ mod tests {
         let hits: Vec<Hit> = (0..12).map(|n| hit(n, "speculative decoding")).collect();
         let docs = hits.iter().map(|h| page_doc(&h.url)).collect();
         (hits, docs)
+    }
+
+    /// Página con las anclas de los RFC: el `id` del título y el de su `section`.
+    const SECTIONS: &str = r#"<html><head><title>HTTP Semantics</title></head><body><main>
+<section id="section-1"><h2 id="name-introduction">Introduction</h2>
+<p>The Hypertext Transfer Protocol is a stateless application-level protocol for distributed hypertext information systems and this paragraph only introduces it.</p></section>
+<section id="section-2"><h2 id="name-retry-after">Retry-After</h2>
+<p>The Retry-After field value can be either an HTTP-date or a number of seconds to delay after receiving the response.</p></section>
+</main></body></html>"#;
+
+    #[test]
+    fn the_id_of_a_section_container_reads_that_section() {
+        let config = Config::default();
+        let url = "https://rfc.test/rfc.html#section-2";
+        let out = saved_page(url, SECTIONS.into(), "", &config);
+        assert!(out.contains("a number of seconds"), "{out}");
+        assert!(!out.contains("stateless"), "{out}");
+    }
+
+    #[test]
+    fn a_missing_anchor_says_so_and_lists_the_sections() {
+        let config = Config::default();
+        let url = "https://rfc.test/rfc.html#section-9";
+        let out = saved_page(url, SECTIONS.into(), "", &config);
+        assert!(
+            out.contains("NOTE: #section-9 is not on this page"),
+            "{out}"
+        );
+        assert!(out.contains("-- other sections:"), "{out}");
+        assert!(out.contains("Retry-After (#name-retry-after)"), "{out}");
+        // no se hace pasar el comienzo de la página por la sección pedida
+        assert!(!out.contains("stateless"), "{out}");
+        assert!(!out.contains("no readable text"), "{out}");
+        // con pregunta, responde sobre la página entera y avisa igual
+        let asked = saved_page(url, SECTIONS.into(), "Retry-After seconds", &config);
+        assert!(asked.contains("a number of seconds"), "{asked}");
+        assert!(
+            asked.contains("NOTE: #section-9 is not on this page"),
+            "{asked}"
+        );
     }
 
     #[test]

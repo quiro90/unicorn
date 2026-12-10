@@ -11,7 +11,7 @@ El hook dirige a `unicorn web` las búsquedas y lecturas web nativas de los clie
   - **Con respuesta de API:** `-- answer (proveedor):`, el texto (hasta `answer_tokens`, 900; si la API respondió mucho más de lo pedido, hasta el techo masivo de `[output]`, cortado en una oración: `answers::cut`) y sus citas numeradas; después `-- more from the web (N of M results read, motores):` con `answer_top` (1) resultado con extracto (`answer_content_tokens`, 300) y `answer_suggestions` (4) en una línea, sin repetir las URLs citadas.
   - **Sin API, o si todas fallan:** `-- high relevance (N of M results read, motores):` con `top` (3) resultados con extracto (`content_tokens`, 700 entre todos) y `-- low relevance:` con `suggestions` (5) en una línea; sin lectura, `-- M results (motores):`; vacío, `-- no results (motores)`.
   - Pie (`footer_tokens`, 50): `-- other sections: …`, `-- omitted: …` y `-- related:` (hasta 3 enlaces del mismo sitio que nombran la pregunta). Strikes como en local; al tope, `STOP:` al final.
-- **Página** (`web URL ["pregunta"]`): la [reducción](reduccion.md), dentro de `content_tokens` o, si el texto de la página es masivo, del techo de `[output]` (`online.rs::page_budget`; 1750 por defecto). Es un techo: la reducción entrega lo que responde. La cantidad de resultados de la búsqueda no cambia. `web URL#ancla` lee solo esa sección (entera sin pregunta; con pregunta, lo que responde dentro de ella).
+- **Página** (`web URL ["pregunta"]`): la [reducción](reduccion.md), dentro de `content_tokens` o, si el texto de la página es masivo, del techo de `[output]` (`online.rs::page_budget`; 1750 por defecto). Es un techo: la reducción entrega lo que responde. La cantidad de resultados de la búsqueda no cambia. `web URL#ancla` lee solo esa sección (entera sin pregunta; con pregunta, lo que responde dentro de ella). El ancla puede ser el `id` del título o el del contenedor de la sección (`#section-10.2.3` en los RFC). Si la página no la tiene, lo dice (`NOTE: #x is not on this page`) y da el índice de secciones, o con pregunta responde sobre toda la página (`online.rs::summarize_page`).
 - **Búsqueda:** un párrafo que ya salió en un resultado no se repite en los siguientes (`compose`).
 - **JSON** (`sources/web/json.rs`): una línea `clave: valor` por campo, sin URLs de API ni ids internos; si la pregunta nombra claves, solo esas. Un valor que no entra en el presupuesto llega recortado con `…`; si no queda nada que entregar, la respuesta cuenta como débil (`json_excerpt`).
 
@@ -21,15 +21,15 @@ En [reduccion.md](reduccion.md): limpieza, puntaje, selección, contexto y presu
 
 ## WSM: el motor de búsqueda propio (`run/web/online.rs::gather`)
 
-1. Busca en los motores registrados: los **gratuitos** en paralelo y los **de pago** de a uno (`sources/web/mod.rs::PaidChain`: el primero que trae resultados corta; si falla o viene vacío, el siguiente). Orden: Brave Search → Tavily → Exa → Perplexity Search; primero los que tienen cupo gratis mensual y al final Perplexity, que solo funciona con saldo.
+1. Busca en los motores registrados: los **gratuitos** en paralelo y los **de pago** de a uno (`sources/web/mod.rs::PaidChain`: el primero que trae resultados corta; si falla o viene vacío, el siguiente). Orden: Brave Search → Tavily → Exa → Perplexity Search; primero los que tienen cupo gratis mensual y al final Perplexity, que solo funciona con saldo. Si un motor hace varias peticiones (Wikipedia en dos idiomas), una que falla no tira lo que trajeron las otras, y las URLs repetidas se descartan (`WebSource::hits`).
 2. Une por URL y ordena por relevancia (`by_relevance`): el orden de los motores, las palabras de la pregunta que aparecen y la similitud con **Blink multilingüe** (ver [semantica.md](semantica.md)). Un resultado sin ninguna palabra en común y con similitud baja (`UNRELATED_SIMILARITY`, 0,2) se descarta como ajeno; una coincidencia exacta nunca.
 3. Lee en paralelo las mejores páginas (las del top más 2 de repuesto, por si alguna no tiene texto) y arma los extractos.
 
 | Motor | Clave | Notas |
 |---|---|---|
-| DuckDuckGo (`ddg`) | no | best effort (HTML) |
-| Wikipedia | no | API de búsqueda; 200/min con contacto en el UA |
-| Stack Overflow | no | API de Stack Exchange (300/día); la lectura de una pregunta va por la API (`reader.rs::stack_exchange`: pregunta y 3 respuestas), porque la página da 403 |
+| DuckDuckGo (`ddg`) | no | best effort (HTML); si responde con su desafío anti-bot, `ddg ✗ blocked (bot check)` y se apaga 1 h. Unicorn no intenta pasarlo |
+| Wikipedia | no | API de búsqueda; 200/min con contacto en el UA. Busca en el idioma del sistema y, si no es el inglés, también en inglés (`wikipedia.rs`); cada resultado enlaza a la Wikipedia de su idioma |
+| Stack Overflow | no | API de Stack Exchange (300/día), `similar`: preguntas parecidas a la consulta sin exigir todas sus palabras (`search/advanced` las exige y una oración, o el lenguaje que va como etiqueta, no encuentra nada). La lectura de una pregunta va por la API (`reader.rs::stack_exchange`: pregunta y 3 respuestas), porque la página da 403 |
 | Hacker News | no | Algolia |
 | Brave Search (`brave`) | sí | de pago; `X-Subscription-Token` |
 | Tavily (`tavily`) | sí | cupo gratis mensual; `POST /search` con `Bearer`, `search_depth: basic` fijo (1 crédito; sin fijarlo puede pasar a `advanced`, 2) (`web/tavily.rs`) |
@@ -86,12 +86,12 @@ url = "https://mi-proxy.dev/brave"
 | `mod.rs` | trait `Source`; `Document {url, title, content, anchors, warnings, images, links, json}` (`url` conserva el `#ancla` pedido) |
 | `registry.rs`, `merge.rs`, `rank.rs` | registro, consulta en paralelo con timeout, RRF entre fuentes con dedup por URL, BM25F título (2) + descripción (1) |
 | `net.rs`, `robots.rs`, `guard.rs` | `ureq` + rustls: UA, transcodificación a UTF-8 (BOM, `charset` del header o `<meta>`, `encoding_rs`), limitador por fuente, backoff 429/`Retry-After`, tope de bytes, `robots.txt` (24 h) y bloqueo de direcciones internas; `post_json` para las API (caché por URL + hash del cuerpo, sin redirects) |
-| `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL y salud de cada fuente (una desactivada vuelve sola tras 1 h) |
+| `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL y salud de cada fuente: la desactivan una key rechazada, un desafío anti-bot o varios timeouts seguidos, y vuelve sola tras 1 h |
 | `keys.rs` | claves del almacén seguro; `Auth` (cabecera, prefijo e id), compartida por motores y API |
 | `apis.rs` | `apis.toml`: modelo y URL elegidos, validados por sección |
 | `local.rs` | `LocalSource`: la búsqueda local como una fuente más del registro |
 | `answers.rs` | la cadena de API inteligentes |
-| `extract.rs` | HTML → Markdown liviano con las anclas (`id`) de los títulos; código con su lenguaje aunque esté en contenedores desconocidos (pestañas); cuenta imágenes y junta los enlaces. Una página armada con JavaScript usa su JSON embebido (`ld+json`, `__NEXT_DATA__`) y, por último, `og:description` |
+| `extract.rs` | HTML → Markdown liviano con las anclas (`id`) de los títulos y de la `section`, `article` o `div` que los encierra; una página sin prosa, solo títulos y `pre` (los RFC viejos), lee sus `pre` como párrafos; código con su lenguaje aunque esté en contenedores desconocidos (pestañas); cuenta imágenes y junta los enlaces. Una página armada con JavaScript usa su JSON embebido (`ld+json`, `__NEXT_DATA__`) y, por último, `og:description` |
 | `web/` | un `Spec` por motor, `PaidChain`, `reader.rs` (lectura de una URL) y `json.rs` (JSON a `clave: valor` y filtro por claves) |
 
 Con `dev-log` ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir)), `SourceClient::fetch` registra cada pedido (`net fetch`: fuente, método, URL, ms, caché, bytes, error) y `request` cada reintento por 429/503 (`net retry`). Los encabezados no se registran: llevan la clave.
@@ -110,7 +110,7 @@ Con `dev-log` ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir
 
 ## Límites por defecto (`[web]` de `unicorn.toml`)
 
-10 candidatos por motor (`candidates`), 5 s por motor (`timeout_secs`), 1 MB por página (`page_bytes`). Los topes de la salida están en el Flujo. El idioma es el del SO o el de `language`.
+10 candidatos por motor (`candidates`), 5 s por motor (`timeout_secs`), 4 MB por página (`page_bytes`; RFC 9110, de 1,2 MB, entra entera y leerla tarda lo mismo que cortada a 1 MB). Los topes de la salida están en el Flujo. El idioma es el del SO o el de `language`.
 
 ## Sin verificar
 

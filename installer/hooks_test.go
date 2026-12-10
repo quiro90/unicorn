@@ -260,6 +260,11 @@ func TestHookCommandWithSpacesUsesThePath(t *testing.T) {
 	if got := hookCommand(plain, spec, sessionStart); got != "/Users/ana/.unicorn/bin/unicorn.exe hook session-start --agent codex" {
 		t.Errorf("sin espacios: %s", got)
 	}
+	// Claude Code corre los hooks en bash: la ruta va entre comillas y no depende del PATH
+	claude := *clientNamed(claudeCodeName).hook
+	if got := hookCommand(spaced, claude, sessionStart); got != `"/Users/Juan Quiroga/.unicorn/bin/unicorn.exe" hook session-start --agent claude` {
+		t.Errorf("Claude con espacios: %s", got)
+	}
 }
 
 // TestCopilotGetsItsOwnHooksFile: Copilot CLI lee cada `hooks/*.json`; unicorn escribe el suyo

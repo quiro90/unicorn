@@ -63,14 +63,33 @@ pub fn keyed() -> impl Iterator<Item = &'static str> {
 
 /// Datos de una consulta que necesitan los adaptadores.
 pub(super) struct Ctx<'a> {
-    /// URL base ya resuelta (sin `/` final).
-    pub base: &'a str,
+    /// URL base resuelta para `language` (sin `/` final).
+    pub base: String,
+    /// Idioma primario de la consulta (`es`, `en`).
+    pub language: &'a str,
+    /// URL base con `{lang}` sin resolver, para pedir en otro idioma.
+    template: &'a str,
     pub query: &'a str,
     /// Candidatos máximos.
     pub limit: usize,
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    fn new(template: &'a str, language: &'a str, query: &'a str, limit: usize) -> Self {
+        Self {
+            base: template.replace("{lang}", language),
+            language,
+            template,
+            query,
+            limit,
+        }
+    }
+
+    /// La misma consulta en otro idioma: la base resuelta con `language`.
+    pub fn in_language(&self, language: &'a str) -> Self {
+        Self::new(self.template, language, self.query, self.limit)
+    }
+
     /// `base` + `path` + parámetros codificados.
     pub fn url(&self, path: &str, params: &[(&str, &str)]) -> String {
         let query: Vec<String> = params
@@ -134,6 +153,9 @@ pub(super) struct Request {
     pub url: String,
     pub body: Option<String>,
     pub parse: Parser,
+    /// Idioma en que se lee la respuesta, si no es el de la consulta (los enlaces de la
+    /// respuesta cuelgan de la base de ese idioma).
+    pub language: Option<&'static str>,
 }
 
 impl Request {
@@ -142,20 +164,29 @@ impl Request {
             url,
             body: None,
             parse,
+            language: None,
         }
     }
 
     pub fn post(url: String, body: String, parse: Parser) -> Self {
         Self {
-            url,
             body: Some(body),
-            parse,
+            ..Self::new(url, parse)
+        }
+    }
+
+    pub fn in_language(self, language: &'static str) -> Self {
+        Self {
+            language: Some(language),
+            ..self
         }
     }
 }
 
 /// Motivo con el que queda desactivada una fuente cuya key rechaza el servidor.
 const INVALID_KEY_REASON: &str = "invalid key";
+/// Motivo con el que queda desactivada una fuente que pidió un desafío anti-bot.
+const BOT_CHECK_REASON: &str = "asked for a bot check";
 
 /// Definición de una fuente web.
 pub(super) struct Spec {
@@ -183,7 +214,10 @@ pub(super) struct Spec {
 /// Una fuente web lista para buscar.
 pub struct WebSource {
     spec: &'static Spec,
+    /// URL base; puede llevar `{lang}`.
     base: String,
+    /// Idioma primario del sistema o de `[web] language`.
+    language: String,
     limit: usize,
     timeout: Duration,
     client: SourceClient,
@@ -211,7 +245,8 @@ impl WebSource {
         policy.robots = !spec.api;
         Ok(Self {
             spec,
-            base: spec.base.replace("{lang}", &language(&config.language)),
+            base: spec.base.to_owned(),
+            language: language(&config.language),
             limit: config.limits.candidates,
             timeout: config.limits.timeout + TIMEOUT_GRACE,
             client: client.source(name, policy),
@@ -228,7 +263,7 @@ impl WebSource {
         self
     }
 
-    /// Cambia la URL base (servidor local de los tests).
+    /// Cambia la URL base (servidor local de los tests); puede llevar `{lang}`.
     pub fn with_base(mut self, base: impl Into<String>) -> Self {
         self.base = base.into().trim_end_matches('/').to_owned();
         self
@@ -236,32 +271,56 @@ impl WebSource {
 
     /// Identifica la definición: si cambia la base, la salud guardada deja de valer.
     pub fn hash(&self) -> String {
-        super::definition_hash(&format!("{}|{}", self.spec.name, self.base))
+        let base = self.base.replace("{lang}", &self.language);
+        super::definition_hash(&format!("{}|{base}", self.spec.name))
     }
 
+    /// Los resultados de todas las peticiones de la consulta, sin URLs repetidas. Una petición
+    /// que falla no tira lo que trajeron las otras: la fuente falla solo si fallaron todas.
     fn hits(&self, ctx: &Ctx) -> Result<Vec<Hit>> {
-        let mut hits = vec![];
+        let mut hits: Vec<Hit> = vec![];
+        let (mut answered, mut failure) = (false, None);
         for request in (self.spec.requests)(ctx) {
-            let page = match &request.body {
-                Some(body) => self.client.post_json(&request.url, body),
-                None => self.client.get(&request.url),
-            };
-            let page = match page {
-                Err(e) if self.spec.missing_ok && is_not_found(&e) => continue,
-                page => page?,
-            };
-            let reply = (request.parse)(&page.text(), ctx)?;
-            if let Some(wait) = reply.backoff {
-                self.client.defer(wait);
+            let other = request.language.map(|l| ctx.in_language(l));
+            match self.fetch(&request, other.as_ref().unwrap_or(ctx)) {
+                Ok(found) => {
+                    answered = true;
+                    for hit in found {
+                        if !hits.iter().any(|h| h.url == hit.url) {
+                            hits.push(hit);
+                        }
+                    }
+                }
+                Err(e) => failure = Some(e),
             }
-            hits.extend(reply.hits);
         }
-        Ok(hits)
+        match failure {
+            Some(e) if !answered => Err(e),
+            _ => Ok(hits),
+        }
+    }
+
+    /// Una petición y sus resultados. Un 404 es «sin resultados» si la fuente lo dice así.
+    fn fetch(&self, request: &Request, ctx: &Ctx) -> Result<Vec<Hit>> {
+        let page = match &request.body {
+            Some(body) => self.client.post_json(&request.url, body),
+            None => self.client.get(&request.url),
+        };
+        let page = match page {
+            Err(e) if self.spec.missing_ok && is_not_found(&e) => return Ok(vec![]),
+            page => page?,
+        };
+        let reply = (request.parse)(&page.text(), ctx)?;
+        if let Some(wait) = reply.backoff {
+            self.client.defer(wait);
+        }
+        Ok(reply.hits)
     }
 
     /// Anota en la salud el resultado de una búsqueda: un éxito corta la racha de timeouts
-    /// y una falla de conexión la suma, y una key rechazada desactiva la fuente. Los demás
-    /// fallos (formato, límite, robots) no son de la salud de la fuente.
+    /// y una falla de conexión la suma; una key rechazada o un desafío anti-bot desactivan la
+    /// fuente (vuelve sola, ver `Store::health`). Los demás fallos (formato, límite, robots)
+    /// no son de la salud de la fuente.
     fn record(&self, result: &Result<Vec<Hit>>) {
         let (name, hash) = (self.spec.name, self.hash());
         let _ = match result {
@@ -269,6 +328,7 @@ impl WebSource {
             Err(e) if self.spec.auth.is_some() && is_rejected_key(e) => {
                 self.store.disable(name, &hash, INVALID_KEY_REASON)
             }
+            Err(e) if util::is_blocked(e) => self.store.disable(name, &hash, BOT_CHECK_REASON),
             Err(e) if is_connection_failure(e) => self.store.record_timeout(name, &hash),
             Err(_) => Ok(()),
         };
@@ -293,11 +353,7 @@ impl Source for WebSource {
     }
 
     fn search(&self, q: &Query) -> Result<Vec<Candidate>> {
-        let ctx = Ctx {
-            base: &self.base,
-            query: q.text.trim(),
-            limit: self.limit,
-        };
+        let ctx = Ctx::new(&self.base, &self.language, q.text.trim(), self.limit);
         let result = self.hits(&ctx);
         self.record(&result);
         Ok(result?

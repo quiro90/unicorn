@@ -1,11 +1,11 @@
-//! DuckDuckGo: versión HTML del buscador. Best effort: tolera cambios de HTML y bloqueos
-//! devolviendo `formato desconocido`.
+//! DuckDuckGo: versión HTML del buscador. Best effort: un desafío anti-bot es [`Blocked`] (la
+//! fuente se apaga un rato) y cualquier otro HTML que no se entiende, `formato desconocido`.
 use std::time::Duration;
 
 use anyhow::Result;
 use scraper::{CaseSensitivity, ElementRef, Html, Selector};
 
-use super::util::{decode, unknown_format};
+use super::util::{Blocked, decode, unknown_format};
 use super::{Ctx, Hit, Reply, Request, Spec};
 
 pub(super) static SPEC: Spec = Spec {
@@ -46,14 +46,16 @@ fn parse(body: &str, ctx: &Ctx) -> Result<Reply> {
     let page = Html::parse_document(body);
     let results: Vec<_> = page.select(&selector("div.result")).collect();
     if results.is_empty() {
-        // sin resultados legítimos la página lo dice; cualquier otra cosa (captcha, cambio
-        // de diseño) no se entiende
-        let none = page.select(&selector("div.no-results")).next().is_some();
-        return if none {
-            Ok(Reply::hits(vec![]))
-        } else {
-            Err(unknown_format())
-        };
+        // sin resultados legítimos la página lo dice; un desafío se reconoce por su modal o su
+        // formulario; cualquier otra cosa (cambio de diseño) no se entiende
+        if page.select(&selector("div.no-results")).next().is_some() {
+            return Ok(Reply::hits(vec![]));
+        }
+        let challenge = selector("[class^='anomaly-modal'], form[action*='anomaly']");
+        if page.select(&challenge).next().is_some() {
+            return Err(Blocked.into());
+        }
+        return Err(unknown_format());
     }
     let (link, snippet) = (selector("a.result__a"), selector("a.result__snippet"));
     let hits: Vec<Hit> = results

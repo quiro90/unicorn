@@ -58,7 +58,7 @@ var clients = []Client{
 	{Name: claudeCodeName, UserSkills: ".claude/skills", profiles: environment.claudeProfiles, profileSkills: "skills",
 		hook: &hookSpec{agent: "claude", profileFile: "settings.json",
 			events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit"), opaqueReads,
-				postTool("PostToolUse", "Bash|PowerShell"), sessionStart}}},
+				postTool("PostToolUse", "Bash|PowerShell"), sessionStart}, posixShell: true}},
 	// Copilot CLI: solo el hook post-ejecución (reemplaza la salida con `modifiedResult`)
 	{Name: "GitHub Copilot", UserSkills: ".copilot/skills", ConfigEnv: "COPILOT_HOME", ConfigDir: ".copilot",
 		hook: &hookSpec{agent: "copilot", userFile: ".copilot/hooks/unicorn.json", file: ownJSON,

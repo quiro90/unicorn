@@ -1,4 +1,7 @@
-//! Stack Overflow: `search/advanced` de la API de Stack Exchange (respuesta gzip).
+//! Stack Overflow: `similar` de la API de Stack Exchange (respuesta gzip). Busca preguntas
+//! parecidas a un título sin exigir todas sus palabras: `search/advanced` sí las exige y una
+//! pregunta escrita como oración (o con el lenguaje, que suele ir como etiqueta) no encuentra
+//! nada.
 use std::time::Duration;
 
 use anyhow::Result;
@@ -21,9 +24,9 @@ pub(super) static SPEC: Spec = Spec {
 
 fn requests(ctx: &Ctx) -> Vec<Request> {
     let url = ctx.url(
-        "/2.3/search/advanced",
+        "/2.3/similar",
         &[
-            ("q", ctx.query),
+            ("title", ctx.query),
             ("site", "stackoverflow"),
             ("order", "desc"),
             ("sort", "relevance"),

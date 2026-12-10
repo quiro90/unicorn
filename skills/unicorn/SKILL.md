@@ -12,12 +12,12 @@ One command per call: no cd, pipes or redirections.
 Read tool only to edit; to explore: unicorn cat FILE --words "...".
 
 Web (not WebSearch/WebFetch):
-  unicorn web "question"        answer with sources
+  unicorn web "question"  answer with sources
   unicorn web URL ["question"]  only what answers
-  unicorn web URL#anchor        that section
+  unicorn web URL#anchor  that section
   unicorn curl URL · Invoke-WebRequest URL
 
-Past sessions: unicorn recall "topic" [--since 3d|YYYY-MM-DD] [--until 1d] (UTC; a hint: verify)
+Past sessions: unicorn recall "title/1-3 words" [--since 3d] [--until 1d] (UTC; code wins; this project first)
 
 Output: high relevance, low relevance, omitted.
 --words "..."   key words (synonyms added); files with none are omitted.

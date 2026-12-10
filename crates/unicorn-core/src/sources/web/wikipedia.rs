@@ -1,4 +1,6 @@
-//! Wikipedia: Action API `list=search`; el idioma elige el subdominio.
+//! Wikipedia: Action API `list=search`; el idioma elige el subdominio. Con un idioma que no es
+//! el inglés se busca también en inglés: las consultas técnicas suelen estar en inglés aunque
+//! el sistema no, y la Wikipedia local no las encuentra.
 use std::time::Duration;
 
 use anyhow::Result;
@@ -20,7 +22,18 @@ pub(super) static SPEC: Spec = Spec {
     requests,
 };
 
+/// Idioma que se suma al del sistema.
+const ENGLISH: &str = "en";
+
 fn requests(ctx: &Ctx) -> Vec<Request> {
+    let mut requests = vec![search(ctx)];
+    if ctx.language != ENGLISH {
+        requests.push(search(&ctx.in_language(ENGLISH)).in_language(ENGLISH));
+    }
+    requests
+}
+
+fn search(ctx: &Ctx) -> Request {
     let url = ctx.url(
         "/w/api.php",
         &[
@@ -32,7 +45,7 @@ fn requests(ctx: &Ctx) -> Vec<Request> {
             ("utf8", "1"),
         ],
     );
-    vec![Request::new(url, parse)]
+    Request::new(url, parse)
 }
 
 fn parse(body: &str, ctx: &Ctx) -> Result<Reply> {

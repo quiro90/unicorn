@@ -15,6 +15,20 @@ pub enum Shell {
     Unknown,
 }
 
+/// Cómo se invoca `program` (`unicorn` o la ruta del binario) en `shell`. Una ruta con
+/// espacios va entre comillas, y en PowerShell con `&` (sin él, la cadena entre comillas no se
+/// ejecuta). Sin saber la shell no hay forma común: queda `unicorn`, que depende del PATH.
+pub fn invocation(program: &str, shell: Shell) -> String {
+    if !program.contains([' ', '\t']) {
+        return program.to_owned();
+    }
+    match shell {
+        Shell::Posix => format!("\"{program}\""),
+        Shell::PowerShell => format!("& \"{program}\""),
+        Shell::Unknown => "unicorn".to_owned(),
+    }
+}
+
 /// Nombres que significan lo mismo en cualquier shell: no son alias de otra cosa.
 const ANY: &[&str] = &[
     "rg",
@@ -259,10 +273,27 @@ fn operators(line: &str) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shell, rewrite, wraps};
+    use super::{Shell, invocation, rewrite, wraps};
 
     fn posix(line: &str) -> Option<String> {
         rewrite(line, Shell::Posix, "unicorn")
+    }
+
+    #[test]
+    fn a_path_with_spaces_is_quoted_for_its_shell() {
+        let spaced = "C:/Users/Ana B/.unicorn/bin/unicorn.exe";
+        assert_eq!(
+            invocation(spaced, Shell::Posix),
+            "\"C:/Users/Ana B/.unicorn/bin/unicorn.exe\""
+        );
+        assert_eq!(
+            invocation(spaced, Shell::PowerShell),
+            "& \"C:/Users/Ana B/.unicorn/bin/unicorn.exe\""
+        );
+        assert_eq!(invocation(spaced, Shell::Unknown), "unicorn");
+        let plain = "/home/ana/.unicorn/bin/unicorn";
+        assert_eq!(invocation(plain, Shell::Unknown), plain);
+        assert_eq!(invocation("unicorn", Shell::PowerShell), "unicorn");
     }
 
     #[test]
