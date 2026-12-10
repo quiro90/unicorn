@@ -580,8 +580,10 @@ fn a_reduction_heavier_than_the_original_is_dropped_with_its_copy() {
         })
         .collect();
     let mut config = Config::default();
-    config.output.total_tokens = 80;
-    config.output.after_trigger = 1.0;
+    // un tope holgado: la cabecera más las mismas líneas pesan más que la original sea cual sea
+    // el largo de la carpeta temporal (corta en Linux, larga en Windows y macOS)
+    config.output.total_tokens = 500;
+    config.output.after_trigger = 0.1;
     let ran = Ran {
         command: "grep -rn decode .",
         cwd: p.cwd(),
