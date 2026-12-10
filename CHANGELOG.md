@@ -2,6 +2,17 @@
 
 English | [Español](CHANGELOG.ES.md)
 
+## [0.5.12] - 2026-12-10
+
+### Changed
+
+- `unicorn recall` finds topics by their title and by short queries. It searches every project: the current one first, others marked with `project:`. The `--all` flag is gone.
+- `unicorn web` returns more results without API keys. It reads section anchors and preformatted pages, and tells you when an anchor is not on the page.
+
+### Fixed
+
+- The Claude Code hook works in sessions opened before installing Unicorn.
+
 ## [0.5.11] - 2026-12-09
 
 ### Changed
