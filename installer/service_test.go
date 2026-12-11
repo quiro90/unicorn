@@ -192,13 +192,13 @@ func TestShortcutChoiceIsKeptOnReapply(t *testing.T) {
 	if _, err := service.Install(ApplyRequest{Language: "es", Shortcuts: Shortcuts{Menu: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if !fileExists(menu) || fileExists(desktop) {
-		t.Fatalf("se esperaba solo el acceso del menú (menú %v, Escritorio %v)", fileExists(menu), fileExists(desktop))
+	if !status(menu).Exists || status(desktop).Exists {
+		t.Fatalf("se esperaba solo el acceso del menú (menú %v, Escritorio %v)", status(menu).Exists, status(desktop).Exists)
 	}
 	if _, err := service.Reapply(); err != nil {
 		t.Fatal(err)
 	}
-	if !fileExists(menu) || fileExists(desktop) {
+	if !status(menu).Exists || status(desktop).Exists {
 		t.Fatal("reaplicar no respetó la elección")
 	}
 	if got := service.State().Shortcuts; got != (Shortcuts{Menu: true}) {
@@ -207,7 +207,7 @@ func TestShortcutChoiceIsKeptOnReapply(t *testing.T) {
 	if _, err := service.Install(ApplyRequest{Language: "es", Shortcuts: Shortcuts{Desktop: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if fileExists(menu) || !fileExists(desktop) {
+	if status(menu).Exists || !status(desktop).Exists {
 		t.Fatal("desmarcar el menú debía quitar su acceso")
 	}
 }
