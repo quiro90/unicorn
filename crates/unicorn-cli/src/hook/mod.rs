@@ -21,8 +21,9 @@
 //! - `session-start`: la guía de uso (la skill sin frontmatter) como contexto de la sesión.
 //!
 //! Nunca bloquea por un error propio: ante cualquier problema no imprime nada y sale con 0, así
-//! el agente sigue con lo que iba a hacer. Tampoco decide permisos: la reescritura sale sin
-//! decisión (las reglas del agente siguen valiendo), salvo en Codex, que la exige.
+//! el agente sigue con lo que iba a hacer (en Antigravity, `pre-tool` responde `allow`, porque
+//! exige una decisión). Tampoco decide permisos: la reescritura sale sin
+//! decisión salvo en Codex y Antigravity, que la exigen.
 mod agent;
 #[cfg(test)]
 mod tests;
@@ -175,10 +176,25 @@ fn respond_to(args: &[String], event: Option<&Value>, unicorn: &str) -> Decision
     let answer = match hook {
         "session-start" if !agent.starts_session(event) => return Err(Pass::NotFirstTurn),
         "session-start" => session_start(event),
-        "pre-tool" => pre_tool(agent, event.ok_or(Pass::NoEvent)?, unicorn)?,
+        "pre-tool" => match event
+            .ok_or(Pass::NoEvent)
+            .and_then(|e| pre_tool(agent, e, unicorn))
+        {
+            Ok(answer) => answer,
+            Err(reason) => return pre_tool_pass(agent, reason),
+        },
         _ => return Err(Pass::UnknownHook),
     };
     render(agent, answer)
+}
+
+/// `pre-tool` sin cambios: casi todos los agentes siguen sin salida, pero Antigravity exige una
+/// decisión y una salida vacía puede rechazar la herramienta.
+fn pre_tool_pass(agent: Agent, reason: Pass) -> Decision {
+    agent
+        .pre_tool_pass()
+        .map(|out| ("pass-allow", out))
+        .ok_or(reason)
 }
 
 /// `post-tool`: responde y, si reemplazó la salida (reordenada o achicada), lo suma a las
@@ -277,12 +293,13 @@ fn session_memory_line(event: Option<&Value>) -> Option<String> {
 /// Una herramienta nativa que Unicorn reemplaza se niega con su comando; una lectura en la
 /// terminal se reescribe con `unicorn` delante.
 fn pre_tool(agent: Agent, event: &Value, unicorn: &str) -> Result<Answer, Pass> {
+    let (name_key, input_key) = agent.tool_paths();
     let tool = event
-        .get("tool_name")
+        .pointer(name_key)
         .and_then(Value::as_str)
         .ok_or(Pass::NoToolName)?;
     let input = event
-        .get("tool_input")
+        .pointer(input_key)
         .and_then(Value::as_object)
         .ok_or(Pass::NoToolInput)?;
     if let Some(reason) = tools::denial(agent, tool, input)? {
@@ -292,14 +309,15 @@ fn pre_tool(agent: Agent, event: &Value, unicorn: &str) -> Result<Answer, Pass> 
     if agent.runs_elsewhere(input) {
         return Err(Pass::RunsElsewhere);
     }
+    let command_key = agent.command_key();
     let command = input
-        .get("command")
+        .get(command_key)
         .and_then(Value::as_str)
         .ok_or(Pass::NoCommand)?;
     let rewritten =
         rewrite(command, shell, &invocation(unicorn, shell)).ok_or(Pass::NotRewritten)?;
     let mut updated = input.clone();
-    updated.insert("command".into(), Value::String(rewritten));
+    updated.insert(command_key.into(), Value::String(rewritten));
     Ok(Answer::Rewrite(updated))
 }
 

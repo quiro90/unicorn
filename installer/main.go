@@ -30,6 +30,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if len(os.Args) == 2 && os.Args[1] == cleanupFlag {
+		cleanupUntilEmpty(binDir(env.home), cleanupInterval, cleanupLimit, replacedCheck(env.self))
+		return
+	}
+	// silenciosa: borra los ejecutables apartados en una actualización que ya se liberaron
+	removeOldExecutables(binDir(env.home))
 	if len(os.Args) == 2 && os.Args[1] == sessionsFlag {
 		runSessionsOnce(env.home)
 		return

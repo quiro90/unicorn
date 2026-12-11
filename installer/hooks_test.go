@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,135 @@ import (
 )
 
 const testBin = "C:/Users/ana/.unicorn/bin/unicorn.exe"
+
+func TestMiniMaxAndAntigravityLifecycle(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		service, _, _ := testService(t)
+		home := service.env.userHome
+		profile := filepath.Join(home, ".minimax-work")
+		touch(t, filepath.Join(profile, "config.yaml"), "")
+		mini := filepath.Join(profile, "hooks.json")
+		anti := filepath.Join(home, ".gemini", "config", "hooks.json")
+		originals := map[string]string{
+			mini: `{"enabled":true,"hooks":{"PreToolUse":[{"hooks":[{"command":"echo unicorn hook test"}]}]}}`,
+			anti: `{"mine":{"Stop":[{"command":"echo stop"}]}}`,
+		}
+		if shared {
+			for path, content := range originals {
+				touch(t, path, content)
+			}
+		}
+		req := ApplyRequest{Clients: []string{minimaxName, "Antigravity"}, Profiles: map[string][]string{minimaxName: {profile}}}
+		if _, err := service.Install(req); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Reapply(); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct{ path, root, agent, matcher string }{
+			{mini, "hooks", "minimax", "bash"}, {anti, "unicorn", "antigravity", "run_command"},
+		} {
+			data := []byte(readText(t, tc.path))
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if tc.path == mini && string(doc["enabled"]) != "true" {
+				t.Fatal("MiniMax hooks disabled")
+			}
+			pre := elementsAt(data, []string{tc.root, "PreToolUse"})
+			start := elementsAt(data, []string{tc.root, "SessionStart"})
+			if len(pre) == 0 || len(start) != 1 || strings.Count(string(data), "--agent "+tc.agent) != 2 {
+				t.Fatalf("unexpected events: %s", data)
+			}
+			var group struct {
+				Matcher string
+				Hooks   []struct{ Command string }
+			}
+			if json.Unmarshal(pre[len(pre)-1], &group) != nil || group.Matcher != tc.matcher || len(group.Hooks) != 1 || !strings.HasSuffix(group.Hooks[0].Command, " hook pre-tool --agent "+tc.agent) {
+				t.Fatalf("pre: %s", data)
+			}
+			handler := start[0]
+			if tc.path == mini {
+				handler = elementsAt(handler, []string{"hooks"})[0]
+			}
+			var direct struct{ Command string }
+			if json.Unmarshal(handler, &direct) != nil || !strings.HasSuffix(direct.Command, " hook session-start --agent "+tc.agent) {
+				t.Fatalf("start: %s", data)
+			}
+		}
+		checkRemoved := func() {
+			t.Helper()
+			for path, original := range originals {
+				if shared {
+					if got := readText(t, path); got != original {
+						t.Fatalf("lost user settings: %s", got)
+					}
+				} else if fileExists(path) {
+					t.Fatalf("leftover: %s", path)
+				}
+			}
+		}
+		if _, err := service.Apply(ApplyRequest{Clients: []string{"Cursor"}}); err != nil {
+			t.Fatal(err)
+		}
+		checkRemoved()
+		if _, err := service.Apply(req); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Uninstall(UninstallKeep{}); err != nil {
+			t.Fatal(err)
+		}
+		checkRemoved()
+	}
+}
+
+func TestMiniMaxDisabledHooksStayDisabled(t *testing.T) {
+	spec := *clientNamed(minimaxName).hook
+	for _, data := range []string{`{"enabled":false,"hooks":{}}`, `{"hooks":{"SessionStart":[{"hooks":[{"command":"other"}]}]}}`} {
+		if _, err := mergeHooks([]byte(data), testBin, spec); !errors.Is(err, errUnmergeable) {
+			t.Fatalf("expected manual step: %v", err)
+		}
+	}
+}
+
+func TestStripEmptyContainerIgnoresFormatting(t *testing.T) {
+	mini := *clientNamed(minimaxName).hook
+	anti := *clientNamed("Antigravity").hook
+	for _, tc := range []struct {
+		spec  hookSpec
+		data  string
+		empty bool
+	}{
+		{mini, "{\n  \"enabled\": true,\n  \"hooks\": {\n  }\n}\n", true},
+		{anti, "{ \"unicorn\" : { } }", true},
+		// lo de la persona se conserva, aunque los hooks de unicorn ya no estén
+		{mini, `{"enabled": true, "hooks": {}, "timeout": 5}`, false},
+		{anti, `{"unicorn": {}, "mine": {"Stop": []}}`, false},
+	} {
+		got := stripEmptyContainer([]byte(tc.data), tc.spec)
+		if emptyHookDocument(got) != tc.empty {
+			t.Fatalf("%s: quedó %s", tc.spec.agent, got)
+		}
+	}
+}
+
+func TestMixedHookGroupKeepsOtherHandlers(t *testing.T) {
+	for _, name := range []string{minimaxName, "Antigravity"} {
+		spec := *clientNamed(name).hook
+		event := spec.events[0]
+		keys := spec.eventKeys(event)
+		group := json.RawMessage(`{"hooks":[{"command":"other"},{"command":"unicorn hook pre-tool --agent ` + spec.agent + `"}]}`)
+		data, err := upsertElement(nil, keys, group, func([]byte) bool { return false })
+		if err != nil || !containsHooks(data, spec) {
+			t.Fatalf("not detected: %s %v", data, err)
+		}
+		got, err := removeHooks(data, spec)
+		if err != nil || containsHooks(got, spec) || !strings.Contains(string(got), `"other"`) {
+			t.Fatalf("mixed group: %s %v", got, err)
+		}
+	}
+}
 
 // hookPlan instala en el perfil por defecto de Claude Code y de Codex.
 func hookPlan(env environment, names ...string) Plan {

@@ -2,11 +2,12 @@
 
 English | [Español](CHANGELOG.ES.md)
 
-## [0.5.13] - 2026-12-10
+## [0.5.14] - 2026-12-11
 
 ### Added
 
-- Active smart APIs and search APIs can be reordered within their groups in Unicorn Manager. A failing provider pauses for 20 minutes by default. The duration is configurable.
+- Hermes Agent and OpenClaw get the skill and the hook in each chosen profile. Hermes asks you to approve the hook the first time you open `hermes chat`; OpenClaw needs a gateway restart, and its session guide needs a permission you grant.
+- MiniMax Code (in each profile) and Antigravity get the skill and the hook. They are removed when unselected or on uninstall, without touching other programs' hooks.
 - The installed Manager offers newer Unicorn releases with an arrow in the title bar. One click downloads and verifies the package; a second click opens the new Manager to update.
 - Uninstall can keep metrics, API keys, memory, models or configuration. Reinstalling reuses whatever still applies.
 - The setup wizard asks whether to create the menu and desktop shortcuts.
@@ -16,6 +17,19 @@ English | [Español](CHANGELOG.ES.md)
 - Manager operations show their progress in their own page instead of a blocking dialog. While one runs, only the actions that cannot run at the same time are disabled.
 - Turning off an agent or profile removes its skill and hooks completely. Unicorn no longer leaves `.bak-unicorn` backups.
 - The agent guide (`SKILL.md`) is shorter and more direct.
+- The Stats page refreshes every 15 seconds while it is open.
+
+### Fixed
+
+- With only named profiles (`~/.claude-work`, `~/.codex-work`, `~/.openclaw-work`), the Manager no longer selects and creates a main profile folder that does not exist.
+- The warning about `unicorn` missing from the PATH no longer appears for Claude Code when the install path has spaces: its hooks use the full path.
+- Updating no longer fails when `unicorn` or the installed Manager is in use. The old executable is moved aside without closing anything and is deleted silently once it is released.
+
+## [0.5.13] - 2026-12-10
+
+### Added
+
+- Active smart APIs and search APIs can be reordered within their groups in Unicorn Manager. A failing provider pauses for 20 minutes by default. The duration is configurable.
 
 ## [0.5.12] - 2026-12-10
 

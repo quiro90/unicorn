@@ -64,6 +64,80 @@ fn bash(command: &str) -> Value {
 }
 
 #[test]
+fn minimax_and_antigravity_rewrite_only_terminal_reads() {
+    let mini = |cmd: &str| {
+        run(
+            "pre-tool",
+            "minimax",
+            json!({
+                "tool_name":"bash","tool_input":{"command":cmd,"timeout":5000}
+            }),
+        )
+    };
+    let anti = |cmd: &str| {
+        run(
+            "pre-tool",
+            "antigravity",
+            json!({
+                "toolCall":{"name":"run_command","args":{"CommandLine":cmd,"WaitMsBeforeAsync":200}}
+            }),
+        )
+    };
+    assert_eq!(
+        mini("rg hello").unwrap(),
+        json!({"hookSpecificOutput":{
+            "hookEventName":"PreToolUse","updatedInput":{"command":"unicorn rg hello","timeout":5000}
+        }})
+    );
+    assert_eq!(
+        anti("rg hello").unwrap(),
+        json!({"decision":"allow","overwrite":{"CommandLine":"unicorn rg hello"}})
+    );
+    // sin cambios, MiniMax no recibe nada y Antigravity una decisión neutra: la exige
+    let allow = Some(json!({"decision": "allow"}));
+    let broken = [
+        "pre-tool".to_owned(),
+        "--agent".into(),
+        "antigravity".into(),
+    ];
+    let out = respond(&broken, "no es json", "unicorn").map(|s| serde_json::from_str(&s).unwrap());
+    assert_eq!(out, allow, "un evento ilegible tampoco debe bloquear");
+    for cmd in [
+        "unicorn rg hello",
+        "echo hello > file",
+        "rg hello && cargo build",
+    ] {
+        assert!(mini(cmd).is_none());
+        assert_eq!(anti(cmd), allow);
+    }
+    for (agent, expected) in [("minimax", None), ("antigravity", allow.clone())] {
+        assert_eq!(run("pre-tool", agent, bash("rg hello")), expected);
+        assert_eq!(
+            run(
+                "pre-tool",
+                agent,
+                json!({"toolCall":{"name":"read_file","args":{"CommandLine":"rg hello"}}})
+            ),
+            expected
+        );
+        let start = run("session-start", agent, json!({})).unwrap();
+        let path = if agent == "minimax" {
+            "/hookSpecificOutput/additionalContext"
+        } else {
+            "/injectSteps/0/systemMessage/systemMessage"
+        };
+        assert!(
+            start
+                .pointer(path)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .starts_with(guide())
+        );
+    }
+}
+
+#[test]
 fn a_read_gets_unicorn_in_front_and_keeps_the_rest_of_the_input() {
     let out = run("pre-tool", "claude", bash("rg -n decode src/")).unwrap();
     let specific = &out["hookSpecificOutput"];

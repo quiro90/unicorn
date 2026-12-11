@@ -19,6 +19,10 @@ pub(super) enum Agent {
     ClaudeLike,
     /// `hookSpecificOutput.tool_input`, evento `BeforeTool`.
     Gemini,
+    /// MiniMax Code usa el formato de Claude con la herramienta `bash`.
+    MiniMax,
+    /// Antigravity fusiona `overwrite` con los argumentos de `run_command`.
+    Antigravity,
     /// GitHub Copilot CLI: solo `post-tool` (campos en camelCase, `modifiedResult`).
     Copilot,
     /// Pi: el formato de Claude Code con sus herramientas (`bash`, `powershell`, `grep`, `find`,
@@ -83,6 +87,8 @@ impl Agent {
             "qwen" => Agent::Qwen,
             "qoder" | "devin" => Agent::ClaudeLike,
             "gemini" => Agent::Gemini,
+            "minimax" => Agent::MiniMax,
+            "antigravity" => Agent::Antigravity,
             "copilot" => Agent::Copilot,
             "pi" => Agent::Pi,
             "hermes" => Agent::Hermes,
@@ -91,9 +97,29 @@ impl Agent {
         })
     }
 
+    /// Rutas del nombre y los argumentos de la herramienta en el evento.
+    pub(super) fn tool_paths(self) -> (&'static str, &'static str) {
+        match self {
+            Agent::Antigravity => ("/toolCall/name", "/toolCall/args"),
+            _ => ("/tool_name", "/tool_input"),
+        }
+    }
+
+    pub(super) fn command_key(self) -> &'static str {
+        match self {
+            Agent::Antigravity => "CommandLine",
+            _ => "command",
+        }
+    }
+
     /// La shell de `tool` si es una herramienta de terminal; `None` si no lo es.
     pub(super) fn shell(self, tool: &str) -> Option<Shell> {
-        if !SHELL_TOOLS.contains(&tool) {
+        let supported = match self {
+            Agent::Antigravity => tool == "run_command",
+            Agent::MiniMax => tool == "bash",
+            _ => SHELL_TOOLS.contains(&tool),
+        };
+        if !supported {
             return None;
         }
         Some(match tool {
@@ -126,10 +152,24 @@ impl Agent {
                 == Some(true)
     }
 
+    /// Respuesta de `pre-tool` cuando Unicorn no cambia nada; `None` si alcanza con no imprimir.
+    /// `allow` no aprueba: deja decidir a los demás hooks y a la política del agente.
+    pub(super) fn pre_tool_pass(self) -> Option<Value> {
+        (self == Agent::Antigravity).then(|| json!({"decision": "allow"}))
+    }
+
     /// `answer` en el JSON que espera este agente; `None` si no la admite.
     pub(super) fn render(self, answer: Answer) -> Option<Value> {
         use Agent::*;
         Some(match (self, answer) {
+            (Antigravity, Answer::Context(context)) => json!({
+                "injectSteps": [{"systemMessage": {"systemMessage": context}}]
+            }),
+            // Antigravity fusiona el cambio y anuncia cada clave devuelta.
+            (Antigravity, Answer::Rewrite(mut input)) => {
+                let key = self.command_key();
+                json!({"decision": "allow", "overwrite": {(key): input.remove(key)?}})
+            }
             (Hermes, Answer::Context(context)) => json!({"context": context}),
             (Hermes, Answer::Deny(reason)) => json!({"decision": "block", "reason": reason}),
             (Hermes, Answer::Rewrite(input)) => json!({"decision": "modify", "tool_input": input}),
@@ -137,13 +177,15 @@ impl Agent {
                 "hookEventName": "SessionStart",
                 "additionalContext": context,
             }}),
-            (Gemini, Answer::Deny(reason)) => json!({"decision": "deny", "reason": reason}),
+            (Gemini | Antigravity, Answer::Deny(reason)) => {
+                json!({"decision": "deny", "reason": reason})
+            }
             (_, Answer::Deny(reason)) => json!({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
                 "permissionDecisionReason": reason,
             }}),
-            (Claude | Qwen | ClaudeLike | Pi | OpenClaw, Answer::Rewrite(input)) => {
+            (Claude | Qwen | ClaudeLike | Pi | OpenClaw | MiniMax, Answer::Rewrite(input)) => {
                 json!({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "updatedInput": input,
@@ -178,7 +220,10 @@ impl Agent {
             }
             // Hermes y OpenClaw no dejan reemplazar la salida desde un hook (paso 00 de
             // agentes-hermes-openclaw)
-            (Codex | Qwen | ClaudeLike | Gemini | Hermes | OpenClaw, Answer::Replace { .. }) => {
+            (
+                Codex | Qwen | ClaudeLike | Gemini | Hermes | OpenClaw | MiniMax | Antigravity,
+                Answer::Replace { .. },
+            ) => {
                 return None;
             }
         })

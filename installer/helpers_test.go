@@ -65,14 +65,15 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 			skillFileName: {Data: []byte(testSkill)},
 			logoFileName:  {Data: []byte("logo falso")},
 		},
-		path:        paths,
-		getenv:      func(string) string { return "" },
-		models:      func(string, UI) error { return nil },
-		stopEngine:  func(string) {},
-		shortcutDir: t.TempDir(),
-		desktopDir:  t.TempDir(),
-		launch:      func(string) error { return nil },
-		version:     func(string) string { return "unicorn 0.0.0-test" },
+		path:         paths,
+		getenv:       func(string) string { return "" },
+		models:       func(string, UI) error { return nil },
+		stopEngine:   func(string) {},
+		shortcutDir:  t.TempDir(),
+		desktopDir:   t.TempDir(),
+		launch:       func(string) error { return nil },
+		startCleanup: func(string) error { return nil },
+		version:      func(string) string { return "unicorn 0.0.0-test" },
 		// sin binario real: `unicorn apis` no responde y la ventana ofrece solo la clave
 		cli: cliRunner{run: func(_ string, args ...string) ([]byte, error) {
 			if len(args) == 4 && args[3] == "--compatible" {

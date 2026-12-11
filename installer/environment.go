@@ -28,6 +28,9 @@ type environment struct {
 	desktopDir  string
 	// launch abre otro ejecutable desprendido (el Manager instalado, después de actualizar).
 	launch func(path string) error
+	// startCleanup lanza el Manager dado en segundo plano para borrar los ejecutables apartados
+	// que siguen en uso; en los tests se reemplaza.
+	startCleanup func(manager string) error
 	// version es lo que responde `unicorn --version` del binario dado; en los tests se reemplaza.
 	version func(bin string) string
 	// cli corre el binario `unicorn` (cualquier subcomando); en los tests se reemplaza.
@@ -53,7 +56,7 @@ func defaultEnvironment() (environment, error) {
 	return environment{home: home, userHome: userHome, payload: payloadRoot(), path: newPathManager(userHome),
 		getenv: os.Getenv, models: installModels, stopEngine: stopEngine, self: self,
 		shortcutDir: defaultShortcutDir(userHome, os.Getenv), desktopDir: defaultDesktopDir(userHome, os.Getenv),
-		launch: launchDetached, version: unicornVersion,
+		launch: launchDetached, startCleanup: startCleanup, version: unicornVersion,
 		cli: defaultCLIRunner(), llama: defaultLlamaSystem(os.Getenv), agentCLI: runAgentCLI,
 		schedule: scheduler{goos: runtime.GOOS, home: home, userHome: userHome, uid: os.Getuid(),
 			system: defaultSystem}}, nil

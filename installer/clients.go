@@ -48,8 +48,8 @@ const (
 
 // clients son los agentes que conoce el manager, en el orden de la ventana. Las carpetas de
 // usuario, las variables de directorio y los formatos de hooks salen de la documentación
-// oficial de cada cliente (2026-11-28; Zed, DAEX, Pi y Devin Local, 2026-12-08; Hermes Agent y
-// OpenClaw, 2026-12-11).
+// oficial de cada cliente (2026-11-28; Zed, DAEX, Pi y Devin Local, 2026-12-08; Hermes Agent,
+// OpenClaw, MiniMax Code y Antigravity, 2026-12-11).
 // Codex, Zed, DAEX y Pi comparten ~/.agents/skills.
 var clients = []Client{
 	{Name: codexName, UserSkills: ".agents/skills", profiles: environment.codexProfiles,
@@ -74,7 +74,9 @@ var clients = []Client{
 	{Name: "Gemini CLI", UserSkills: ".gemini/skills", ConfigEnv: "GEMINI_CLI_HOME", ConfigDir: ".gemini", EnvSubdir: ".gemini",
 		hook: &hookSpec{agent: "gemini", userFile: ".gemini/settings.json",
 			events: []hookEvent{preTool("BeforeTool", "run_shell_command|grep_search|search_file_content|glob|list_directory|google_web_search|web_fetch"), sessionStart}}},
-	{Name: "Antigravity", UserSkills: ".gemini/config/skills"},
+	{Name: "Antigravity", UserSkills: ".gemini/config/skills",
+		hook: &hookSpec{agent: "antigravity", userFile: ".gemini/config/hooks.json", namedGroup: "unicorn",
+			events: []hookEvent{preTool("PreToolUse", "run_command"), sessionStart}}},
 	{Name: "Qwen Code", UserSkills: ".qwen/skills", ConfigEnv: "QWEN_HOME", ConfigDir: ".qwen",
 		hook: &hookSpec{agent: "qwen", userFile: ".qwen/settings.json",
 			events: []hookEvent{preTool("PreToolUse", "run_shell_command|grep_search|glob|list_directory|web_search|web_fetch"), sessionStart}}},
@@ -91,7 +93,9 @@ var clients = []Client{
 		ConfigEnv: "PI_CODING_AGENT_DIR", ConfigDir: ".pi/agent",
 		hook: &hookSpec{agent: "pi", userFile: ".pi/agent/extensions/unicorn.ts", file: ownScript, script: piScript},
 		note: [2]string{"Pi: reinicia Pi o usa /reload para cargar la extensión.", "Pi: restart Pi or run /reload to load the extension."}},
-	{Name: minimaxName, UserSkills: ".minimax/skills", profiles: environment.minimaxProfiles, profileSkills: "skills"},
+	{Name: minimaxName, UserSkills: ".minimax/skills", profiles: environment.minimaxProfiles, profileSkills: "skills",
+		hook: &hookSpec{agent: "minimax", profileFile: "hooks.json", requiresEnabled: true,
+			events: []hookEvent{preTool("PreToolUse", "bash"), sessionStart}}},
 	// Hermes: hooks de shell en el config.yaml de cada perfil (yaml.go). Su consentimiento lo da
 	// la persona: el Manager no toca la lista de hooks aprobados. Sin post-tool: un hook de shell
 	// no puede reemplazar la salida. La guía va por `pre_llm_call` (el hook la da en el primer turno).

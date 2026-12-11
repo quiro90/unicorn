@@ -45,6 +45,8 @@ Al desinstalar se pueden conservar cuatro grupos, que quedan tal cual y una rein
 
 ## En cada cliente
 
+- MiniMax Code usa `<perfil>/hooks.json` y Antigravity usa `~/.gemini/config/hooks.json`. Desmarcar y desinstalar retiran los comandos de Unicorn y el grupo vacío de Antigravity. Si en MiniMax solo quedan `enabled: true` y `hooks: {}`, se elimina el archivo.
+
 - Skill: `<carpeta de skills>/unicorn/SKILL.md` (una vez por carpeta, aunque la compartan varios clientes).
 - Hooks: un grupo de unicorn por evento dentro del JSON del cliente, sin respaldo (si al quitarlos queda solo un `hooks` vacío, el archivo se borra); Copilot CLI, en cambio, tiene su propio `hooks/unicorn.json`, y Pi, la extensión `<agent-dir>/extensions/unicorn.ts` (`~/.pi/agent` o `PI_CODING_AGENT_DIR`), que el Manager escribe entera y borra al desmarcar Pi o desinstalar. Hermes Agent: entradas de unicorn bajo `hooks:` en `<perfil>/config.yaml` (lo demás del archivo queda; el archivo nunca se borra). OpenClaw: la carpeta `<perfil>/extensions/unicorn/` (`index.ts` y `openclaw.plugin.json`), escrita entera; al desmarcar el perfil o desinstalar se borran esos dos archivos y la carpeta si quedó vacía, más `plugins.entries.unicorn` en su `openclaw.json`, que cambia su propia CLI (`plugins enable`/`disable`). Rutas por cliente en [instalador.md](instalador.md).
 - Historiales: solo lectura, nunca se escriben. La memoria de archivos lee Claude Code y Codex; la de sesiones, además, Qoder, Qwen Code, Copilot CLI, MiniMax Code (también su `runtime-state.sqlite`), Gemini CLI, Cursor, Antigravity y la base `opencode.db` de OpenCode (SQLite en modo solo lectura). Rutas en [memoria.md](memoria.md#agentes-historydiscover-sessionsagentsrs-sessionsopencoders).

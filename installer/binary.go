@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -31,13 +30,8 @@ func installBinary(home string, payload fs.FS, lang language) (string, error) {
 	defer source.Close()
 
 	target := unicornBin(home)
-	err = writeAtomic(target, 0o755, func(file *os.File) error {
-		_, err := io.Copy(file, source)
-		return err
-	})
-	if err != nil {
-		return "", fmt.Errorf(lang.text("no se pudo escribir %s: %w (si unicorn está en uso, cierra los clientes que usan unicorn y reintenta)",
-			"could not write %s: %w (if unicorn is in use, close the clients that use it and retry)"), target, err)
+	if err := replaceExecutable(target, source); err != nil {
+		return "", fmt.Errorf(lang.text("no se pudo escribir %s: %w", "could not write %s: %w"), target, err)
 	}
 	return target, nil
 }
@@ -83,13 +77,8 @@ func copySelf(home, self string, lang language) (string, error) {
 		return "", err
 	}
 	defer source.Close()
-	err = writeAtomic(target, 0o755, func(file *os.File) error {
-		_, err := io.Copy(file, source)
-		return err
-	})
-	if err != nil {
-		return "", fmt.Errorf(lang.text("no se pudo copiar el manager a %s (si el Unicorn Manager instalado está abierto, cerralo y probá de nuevo): %w",
-			"could not copy the manager to %s (if the installed Unicorn Manager is open, close it and try again): %w"), target, err)
+	if err := replaceExecutable(target, source); err != nil {
+		return "", fmt.Errorf(lang.text("no se pudo copiar el manager a %s: %w", "could not copy the manager to %s: %w"), target, err)
 	}
 	return target, nil
 }

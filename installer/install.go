@@ -145,8 +145,8 @@ func refuseDowngrade(env environment, lang language) error {
 	return nil
 }
 
-// installPrograms copia unicorn y el Manager a <home>/bin, con el daemon detenido (en Windows un
-// binario en uso no se puede pisar).
+// installPrograms copia unicorn y el Manager a <home>/bin. Detiene el daemon para que no siga
+// sirviendo la versión anterior; los demás procesos en uso siguen con el ejecutable apartado.
 func installPrograms(env environment, ui UI) error {
 	text := ui.Lang().text
 	env.stopEngine(env.home)
@@ -155,8 +155,21 @@ func installPrograms(env environment, ui UI) error {
 		return err
 	}
 	ui.Info(fmt.Sprintf(text("Binario instalado en %s", "Binary installed at %s"), binPath))
-	_, err = copySelf(env.home, env.self, ui.Lang())
-	return err
+	manager, err := copySelf(env.home, env.self, ui.Lang())
+	if err != nil {
+		return err
+	}
+	cleanupLater(env, manager)
+	return nil
+}
+
+// cleanupLater deja corriendo la limpieza si algún ejecutable apartado sigue en uso. Es
+// silenciosa: si no se puede lanzar, el próximo arranque del Manager reintenta.
+func cleanupLater(env environment, manager string) {
+	if removeOldExecutables(binDir(env.home)) == 0 || !fileExists(manager) {
+		return
+	}
+	_ = env.startCleanup(manager)
 }
 
 // installBase escribe el idioma en unicorn.toml, el PATH y los accesos directos elegidos.
