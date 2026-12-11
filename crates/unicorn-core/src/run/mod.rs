@@ -795,17 +795,25 @@ mod tests {
     #[test]
     fn every_command_in_the_skill_is_whitelisted() {
         let text = guide();
-        assert!(!text.starts_with("---") && text.starts_with("Put `unicorn` in front"));
+        assert!(!text.starts_with("---") && text.starts_with("Tools: "));
         // breve: la inyecta el hook al iniciar cada sesión y puede convivir con la skill
         let tokens = crate::tokens::tokens_for(text.chars().count());
         assert!(tokens < 450, "la guía ocupa {tokens} tokens");
-        let re = regex::Regex::new(r"(?:unicorn |· )(?:unicorn )?([A-Za-z][A-Za-z-]*(?: grep)?)")
-            .unwrap();
-        let named: Vec<&str> = re
-            .captures_iter(text)
-            .map(|c| c.get(1).unwrap().as_str())
-            .collect();
+        // la línea `Tools:` lista las herramientas locales; el resto, las que nombra en ejemplos
+        let listed = text
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("Tools: "))
+            .unwrap()
+            .trim_end_matches('.')
+            .split(", ");
+        let re = regex::Regex::new(r"unicorn ([A-Za-z][A-Za-z-]*)").unwrap();
+        let mentioned = re.captures_iter(text).map(|c| c.get(1).unwrap().as_str());
+        let named: Vec<&str> = listed.chain(mentioned).collect();
         assert!(named.len() >= 14, "{named:?}");
+        for web in ["web", "curl", "Invoke-WebRequest"] {
+            assert!(named.contains(&web), "la skill no nombra `{web}`");
+        }
         // `recall` es un comando propio de Unicorn, no una herramienta envuelta
         for name in named.into_iter().filter(|n| *n != "recall") {
             assert!(Tool::recognize(name).is_some(), "la skill nombra `{name}`");

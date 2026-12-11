@@ -456,7 +456,7 @@ fn session_start_brings_the_guide() {
     let context = out["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    assert!(context.starts_with("Put `unicorn` in front"));
+    assert!(context.starts_with("Tools: "));
     assert_eq!(out["hookSpecificOutput"]["hookEventName"], "SessionStart");
 }
 

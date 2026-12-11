@@ -7,6 +7,15 @@ English | [Español](CHANGELOG.ES.md)
 ### Added
 
 - Active smart APIs and search APIs can be reordered within their groups in Unicorn Manager. A failing provider pauses for 20 minutes by default. The duration is configurable.
+- The installed Manager offers newer Unicorn releases with an arrow in the title bar. One click downloads and verifies the package; a second click opens the new Manager to update.
+- Uninstall can keep metrics, API keys, memory, models or configuration. Reinstalling reuses whatever still applies.
+- The setup wizard asks whether to create the menu and desktop shortcuts.
+
+### Changed
+
+- Manager operations show their progress in their own page instead of a blocking dialog. While one runs, only the actions that cannot run at the same time are disabled.
+- Turning off an agent or profile removes its skill and hooks completely. Unicorn no longer leaves `.bak-unicorn` backups.
+- The agent guide (`SKILL.md`) is shorter and more direct.
 
 ## [0.5.12] - 2026-12-10
 

@@ -7,6 +7,15 @@
 ### Añadido
 
 - El Manager permite ordenar las API activas dentro de cada grupo de respuestas inteligentes o de búsqueda. Si un proveedor falla, queda en pausa durante un plazo configurable de 20 minutos por defecto.
+- El Manager instalado ofrece versiones nuevas de Unicorn con una flecha en la barra de título. Un clic descarga y verifica el paquete; un segundo clic abre el Manager nuevo para actualizar.
+- Al desinstalar podés conservar métricas, claves API, memoria, modelos o configuración. Al reinstalar se reutiliza lo que siga siendo válido.
+- El asistente de instalación pregunta si crear los accesos directos del menú y del Escritorio.
+
+### Cambiado
+
+- Las operaciones del Manager muestran su progreso en su propia página en lugar de un diálogo que bloquea la ventana. Mientras una corre, solo se deshabilitan las acciones que no pueden hacerse a la vez.
+- Desactivar un agente o perfil quita por completo su skill y sus hooks. Unicorn ya no deja respaldos `.bak-unicorn`.
+- La guía para agentes (`SKILL.md`) es más breve y directa.
 
 ## [0.5.12] - 2026-12-10
 
