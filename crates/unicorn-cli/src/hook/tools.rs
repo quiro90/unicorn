@@ -16,7 +16,7 @@ pub(super) fn denial(
     if let Some(reason) = opaque_read(agent, tool, input) {
         return Ok(Some(reason));
     }
-    if let Some(search) = native_search(agent, tool) {
+    if let Some(search) = native_search(agent, tool, input) {
         return search
             .replacement(input)
             .map(Some)
@@ -68,7 +68,7 @@ fn opaque_read(agent: Agent, tool: &str, input: &Map<String, Value>) -> Option<S
 /// Las herramientas de búsqueda y listado propias de cada agente, con los campos confirmados
 /// en su código (paso 00 de `unicorn-captar-herramientas`). La lectura (`Read`, `read_file`)
 /// no está: los agentes la exigen antes de editar (salvo la de documentos, `opaque_read`).
-fn native_search(agent: Agent, tool: &str) -> Option<NativeSearch> {
+fn native_search(agent: Agent, tool: &str, input: &Map<String, Value>) -> Option<NativeSearch> {
     use SearchKind::*;
     let search = |kind, pattern, path, glob| {
         Some(NativeSearch {
@@ -94,6 +94,17 @@ fn native_search(agent: Agent, tool: &str) -> Option<NativeSearch> {
         (Agent::Pi, "grep") => search(Grep, "pattern", "path", Some("glob")),
         (Agent::Pi, "find") => search(Glob, "pattern", "path", None),
         (Agent::Pi, "ls") => search(List, "", "path", None),
+        // OpenClaw usa las herramientas de Pi, con los mismos campos
+        (Agent::OpenClaw, "grep") => search(Grep, "pattern", "path", Some("glob")),
+        (Agent::OpenClaw, "find") => search(Glob, "pattern", "path", None),
+        (Agent::OpenClaw, "ls") => search(List, "", "path", None),
+        // Hermes: una sola herramienta; `target: "name"` busca nombres de archivo
+        (Agent::Hermes, "search_files")
+            if input.get("target").and_then(Value::as_str) == Some("name") =>
+        {
+            search(Glob, "pattern", "path", None)
+        }
+        (Agent::Hermes, "search_files") => search(Grep, "pattern", "path", Some("file_glob")),
         _ => None,
     }
 }
@@ -144,14 +155,27 @@ fn web_replacement(agent: Agent, tool: &str, input: &Map<String, Value>) -> Opti
     match (agent, tool) {
         (Agent::Claude, "WebSearch")
         | (Agent::Gemini, "google_web_search")
-        | (Agent::Qwen, "web_search") => Some(format!("unicorn web {}", quote(field("query")?))),
-        // Qwen: los mismos campos que Claude (`url`, `prompt`)
-        (Agent::Claude, "WebFetch") | (Agent::Qwen, "web_fetch") => {
+        | (Agent::Qwen | Agent::OpenClaw | Agent::Hermes, "web_search") => {
+            Some(format!("unicorn web {}", quote(field("query")?)))
+        }
+        // Qwen y OpenClaw: los mismos campos que Claude (`url`, `prompt` si lo hay)
+        (Agent::Claude, "WebFetch") | (Agent::Qwen | Agent::OpenClaw, "web_fetch") => {
             let url = field("url")?;
             Some(match field("prompt").filter(|p| !p.is_empty()) {
                 Some(prompt) => format!("unicorn web {} {}", quote(url), quote(prompt)),
                 None => format!("unicorn web {}", quote(url)),
             })
+        }
+        // Hermes: hasta cinco URLs por llamada; un `unicorn web` por cada una
+        (Agent::Hermes, "web_extract") => {
+            let commands: Vec<String> = input
+                .get("urls")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|url| format!("unicorn web {}", quote(url.trim())))
+                .collect();
+            (!commands.is_empty()).then(|| commands.join(" ; "))
         }
         // Gemini: las URLs vienen dentro del pedido
         (Agent::Gemini, "web_fetch") => {

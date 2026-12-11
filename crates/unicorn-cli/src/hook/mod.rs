@@ -5,17 +5,19 @@
 //! - `pre-tool`: si la IA va a correr `rg …` (o `cat`, `Select-String`, `curl`…) en su terminal,
 //!   devuelve el mismo comando con `unicorn` delante (también tras `cd X &&` y sin un `| head`
 //!   final). La búsqueda y el listado nativos (Claude Code `Grep`/`Glob`; Gemini y Qwen
-//!   `grep_search`, `glob`, `list_directory`) se niegan con el comando de Unicorn que los
-//!   reemplaza; la lectura nativa no. La web nativa (Claude Code `WebSearch`/`WebFetch`, Gemini
-//!   `google_web_search`/`web_fetch`, Qwen `web_search`/`web_fetch`) se niega con `unicorn web …`.
+//!   `grep_search`, `glob`, `list_directory`; Pi y OpenClaw `grep`, `find`, `ls`; Hermes
+//!   `search_files`) se niegan con el comando de Unicorn que los reemplaza; la lectura nativa no.
+//!   La web nativa (Claude Code `WebSearch`/`WebFetch`, Gemini `google_web_search`/`web_fetch`,
+//!   Qwen y OpenClaw `web_search`/`web_fetch`, Hermes `web_search`/`web_extract`) se niega con
+//!   `unicorn web …`.
 //! - `post-tool`: el comando de terminal ya corrió tal cual (un script, un bucle); si su salida
 //!   es grande y Unicorn la entiende, la reemplaza por la versión achicada
 //!   ([`unicorn_core::run::after`]). Solo los agentes que permiten reemplazar la salida de su
 //!   terminal: Claude Code y Pi (`updatedToolOutput`) y Copilot CLI (`modifiedResult`).
 //!
-//! Pi no tiene hooks de configuración: su extensión `unicorn.ts` (la escribe el Manager) arma
-//! el evento con la forma de Claude Code y los nombres de herramienta de Pi, y aplica la
-//! respuesta.
+//! Pi y OpenClaw no tienen hooks de configuración: su extensión o plugin (lo escribe el
+//! Manager) arma el evento con la forma de Claude Code y los nombres de herramienta del agente,
+//! y aplica la respuesta. Hermes llama al binario con su propio evento y dialecto.
 //! - `session-start`: la guía de uso (la skill sin frontmatter) como contexto de la sesión.
 //!
 //! Nunca bloquea por un error propio: ante cualquier problema no imprime nada y sale con 0, así
@@ -62,6 +64,10 @@ enum Pass {
     NotShellRun,
     /// La salida no se achica.
     NothingToReduce,
+    /// `session-start` de un turno que no es el primero (Hermes).
+    NotFirstTurn,
+    /// El comando corre en otra máquina, donde no está `unicorn` (OpenClaw `sandbox`/`node`).
+    RunsElsewhere,
 }
 
 /// Punto de entrada desde `main`: siempre termina bien.
@@ -167,6 +173,7 @@ fn respond_to(args: &[String], event: Option<&Value>, unicorn: &str) -> Decision
     let hook = args.first().ok_or(Pass::UnknownHook)?.as_str();
     let agent = agent_of(args).ok_or(Pass::UnknownAgent)?;
     let answer = match hook {
+        "session-start" if !agent.starts_session(event) => return Err(Pass::NotFirstTurn),
         "session-start" => session_start(event),
         "pre-tool" => pre_tool(agent, event.ok_or(Pass::NoEvent)?, unicorn)?,
         _ => return Err(Pass::UnknownHook),
@@ -282,6 +289,9 @@ fn pre_tool(agent: Agent, event: &Value, unicorn: &str) -> Result<Answer, Pass> 
         return Ok(Answer::Deny(reason));
     }
     let shell = agent.shell(tool).ok_or(Pass::NotShell)?;
+    if agent.runs_elsewhere(input) {
+        return Err(Pass::RunsElsewhere);
+    }
     let command = input
         .get("command")
         .and_then(Value::as_str)

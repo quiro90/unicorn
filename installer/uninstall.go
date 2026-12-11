@@ -218,7 +218,7 @@ func uninstall(env environment, keep UninstallKeep, ui UI) error {
 	}
 	for _, item := range items {
 		// lo de <home> va al final, según keep
-		if err := removeIntegration(item, ui.Lang()); err != nil {
+		if err := removeIntegration(item, env, ui); err != nil {
 			fail(err)
 			continue
 		}
@@ -276,12 +276,13 @@ func keptNames(keep UninstallKeep, lang language) []string {
 }
 
 // removeIntegration quita una skill, los hooks de unicorn de un archivo o un acceso directo.
-func removeIntegration(item installation, lang language) error {
+func removeIntegration(item installation, env environment, ui UI) error {
+	lang := ui.Lang()
 	switch item.Kind {
 	case kindSkill:
 		return removeSkill(item.File, lang)
 	case kindHook:
-		return removeHookEntries(item, lang)
+		return removeHookEntries(item, env, ui)
 	case kindShortcut:
 		return removeShortcutFile(item.File, lang)
 	}

@@ -48,7 +48,8 @@ const (
 
 // clients son los agentes que conoce el manager, en el orden de la ventana. Las carpetas de
 // usuario, las variables de directorio y los formatos de hooks salen de la documentación
-// oficial de cada cliente (2026-11-28; Zed, DAEX, Pi y Devin Local, 2026-12-08).
+// oficial de cada cliente (2026-11-28; Zed, DAEX, Pi y Devin Local, 2026-12-08; Hermes Agent y
+// OpenClaw, 2026-12-11).
 // Codex, Zed, DAEX y Pi comparten ~/.agents/skills.
 var clients = []Client{
 	{Name: codexName, UserSkills: ".agents/skills", profiles: environment.codexProfiles,
@@ -58,7 +59,7 @@ var clients = []Client{
 	{Name: claudeCodeName, UserSkills: ".claude/skills", profiles: environment.claudeProfiles, profileSkills: "skills",
 		hook: &hookSpec{agent: "claude", profileFile: "settings.json",
 			events: []hookEvent{preTool("PreToolUse", "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit"), opaqueReads,
-				postTool("PostToolUse", "Bash|PowerShell"), sessionStart}, posixShell: true}},
+				postTool("PostToolUse", "Bash|PowerShell"), sessionStart}, quotedPath: true}},
 	// Copilot CLI: solo el hook post-ejecución (reemplaza la salida con `modifiedResult`)
 	{Name: "GitHub Copilot", UserSkills: ".copilot/skills", ConfigEnv: "COPILOT_HOME", ConfigDir: ".copilot",
 		hook: &hookSpec{agent: "copilot", userFile: ".copilot/hooks/unicorn.json", file: ownJSON,
@@ -85,12 +86,32 @@ var clients = []Client{
 	{Name: "DAEX", UserSkills: ".agents/skills", detectDir: inHome(".daex")},
 	{Name: "Zed", UserSkills: ".agents/skills", detectDir: func(env environment, _ Client) string { return env.appConfigPath("zed") }},
 	// Pi también lee ~/.pi/agent/skills; la compartida evita una copia más. Su hook es una
-	// extensión TypeScript (pi.go); PI_CODING_AGENT_DIR mueve ~/.pi/agent.
+	// extensión TypeScript (script.go); PI_CODING_AGENT_DIR mueve ~/.pi/agent.
 	{Name: "Pi", UserSkills: ".agents/skills", detectDir: inHome(".pi/agent"),
 		ConfigEnv: "PI_CODING_AGENT_DIR", ConfigDir: ".pi/agent",
-		hook: &hookSpec{agent: "pi", userFile: ".pi/agent/extensions/unicorn.ts", file: tsExtension},
+		hook: &hookSpec{agent: "pi", userFile: ".pi/agent/extensions/unicorn.ts", file: ownScript, script: piScript},
 		note: [2]string{"Pi: reinicia Pi o usa /reload para cargar la extensión.", "Pi: restart Pi or run /reload to load the extension."}},
 	{Name: minimaxName, UserSkills: ".minimax/skills", profiles: environment.minimaxProfiles, profileSkills: "skills"},
+	// Hermes: hooks de shell en el config.yaml de cada perfil (yaml.go). Su consentimiento lo da
+	// la persona: el Manager no toca la lista de hooks aprobados. Sin post-tool: un hook de shell
+	// no puede reemplazar la salida. La guía va por `pre_llm_call` (el hook la da en el primer turno).
+	{Name: "Hermes Agent", UserSkills: ".hermes/skills", profiles: environment.hermesProfiles, profileSkills: "skills",
+		hook: &hookSpec{agent: "hermes", profileFile: "config.yaml", file: mergedYAML, quotedPath: true,
+			remoteTerminal: hermesRemoteTerminal,
+			events: []hookEvent{preTool("pre_tool_call", "terminal|search_files|web_search|web_extract"),
+				{name: "pre_llm_call", arg: "session-start"}}},
+		note: [2]string{
+			"Hermes: aprueba el hook la primera vez que abras `hermes chat` (en el gateway o cron queda inactivo hasta aprobarlo).",
+			"Hermes: approve the hook the first time you open `hermes chat` (in the gateway or cron it stays inactive until approved)."}},
+	// OpenClaw también lee ~/.agents/skills, pero la skill va en cada perfil: se elige por perfil
+	// y no depende de otro cliente para detectarla o quitarla. Su hook es un plugin propio
+	// (script.go, openclaw.go) que su CLI activa; la guía necesita un permiso que da la persona.
+	{Name: "OpenClaw", UserSkills: ".openclaw/skills", profiles: environment.openclawProfiles, profileSkills: "skills",
+		hook: &hookSpec{agent: "openclaw", profileFile: openclawPluginFile, file: ownScript, script: openclawScript,
+			activate: enableOpenClawPlugin, deactivate: disableOpenClawPlugin},
+		note: [2]string{
+			"OpenClaw: reinicia el gateway (`openclaw gateway restart`) para cargar el plugin. Para que también dé la guía al empezar, autorízalo: `openclaw config set plugins.entries.unicorn.hooks.allowConversationAccess true` (con `--profile <nombre>` en otros perfiles).",
+			"OpenClaw: restart the gateway (`openclaw gateway restart`) to load the plugin. To also add the guide at session start, allow it: `openclaw config set plugins.entries.unicorn.hooks.allowConversationAccess true` (with `--profile <name>` for other profiles)."}},
 }
 
 // inHome es una carpeta de detección relativa al home; la variable del cliente la mueve como a

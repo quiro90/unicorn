@@ -24,6 +24,13 @@ pub(super) enum Agent {
     /// Pi: el formato de Claude Code con sus herramientas (`bash`, `powershell`, `grep`, `find`,
     /// `ls`). Su `bash` es bash también en Windows (Git Bash).
     Pi,
+    /// Hermes Agent: hooks de shell con el dialecto `decision`/`tool_input`/`reason`; su
+    /// `terminal` es bash también en Windows (Git Bash). La guía va por `pre_llm_call`, que
+    /// corre en cada turno: solo se da en el primero.
+    Hermes,
+    /// OpenClaw: el formato de Claude Code (lo arma y lo aplica el plugin que escribe el
+    /// Manager) con sus herramientas (`exec`, `grep`, `find`, `ls`, `web_search`, `web_fetch`).
+    OpenClaw,
 }
 
 /// Herramientas de terminal, como las nombra cada agente.
@@ -36,7 +43,11 @@ const SHELL_TOOLS: &[&str] = &[
     "exec_command",
     "run_shell_command",
     "shell",
+    "terminal",
 ];
+
+/// Hosts de `exec` de OpenClaw que no son esta máquina: allá no está `unicorn`.
+const OPENCLAW_REMOTE_HOSTS: &[&str] = &["sandbox", "node"];
 
 /// Lo que el hook le responde al agente, sin su formato ([`Agent::render`] lo escribe).
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +85,8 @@ impl Agent {
             "gemini" => Agent::Gemini,
             "copilot" => Agent::Copilot,
             "pi" => Agent::Pi,
+            "hermes" => Agent::Hermes,
+            "openclaw" => Agent::OpenClaw,
             _ => return None,
         })
     }
@@ -85,16 +98,41 @@ impl Agent {
         }
         Some(match tool {
             "PowerShell" | "powershell" => Shell::PowerShell,
-            // Claude y Pi tienen `PowerShell` aparte: su `Bash` es bash (Git Bash en Windows)
-            _ if matches!(self, Agent::Claude | Agent::Pi) || !cfg!(windows) => Shell::Posix,
+            // Claude y Pi tienen `PowerShell` aparte y Hermes no tiene otra: su bash es bash
+            // también en Windows (Git Bash)
+            _ if matches!(self, Agent::Claude | Agent::Pi | Agent::Hermes) || !cfg!(windows) => {
+                Shell::Posix
+            }
             _ => Shell::Unknown,
         })
+    }
+
+    /// Si el comando de `input` corre en otra máquina, donde no está `unicorn`: no se reescribe.
+    /// Hermes no lo dice en el evento; el Manager no le registra el hook si su terminal es remota.
+    pub(super) fn runs_elsewhere(self, input: &Map<String, Value>) -> bool {
+        let host = input.get("host").and_then(Value::as_str);
+        self == Agent::OpenClaw
+            && (input.contains_key("node")
+                || host.is_some_and(|h| OPENCLAW_REMOTE_HOSTS.contains(&h)))
+    }
+
+    /// Si este evento de `session-start` lleva la guía. Hermes lo lanza en cada turno
+    /// (`pre_llm_call`) y su contexto se suma al mensaje: solo en el primero.
+    pub(super) fn starts_session(self, event: Option<&Value>) -> bool {
+        self != Agent::Hermes
+            || event
+                .and_then(|e| e.pointer("/extra/is_first_turn"))
+                .and_then(Value::as_bool)
+                == Some(true)
     }
 
     /// `answer` en el JSON que espera este agente; `None` si no la admite.
     pub(super) fn render(self, answer: Answer) -> Option<Value> {
         use Agent::*;
         Some(match (self, answer) {
+            (Hermes, Answer::Context(context)) => json!({"context": context}),
+            (Hermes, Answer::Deny(reason)) => json!({"decision": "block", "reason": reason}),
+            (Hermes, Answer::Rewrite(input)) => json!({"decision": "modify", "tool_input": input}),
             (_, Answer::Context(context)) => json!({"hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": context,
@@ -105,7 +143,7 @@ impl Agent {
                 "permissionDecision": "deny",
                 "permissionDecisionReason": reason,
             }}),
-            (Claude | Qwen | ClaudeLike | Pi, Answer::Rewrite(input)) => {
+            (Claude | Qwen | ClaudeLike | Pi | OpenClaw, Answer::Rewrite(input)) => {
                 json!({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "updatedInput": input,
@@ -138,7 +176,11 @@ impl Agent {
                 response["textResultForLlm"] = Value::String(text);
                 json!({"modifiedResult": response})
             }
-            (Codex | Qwen | ClaudeLike | Gemini, Answer::Replace { .. }) => return None,
+            // Hermes y OpenClaw no dejan reemplazar la salida desde un hook (paso 00 de
+            // agentes-hermes-openclaw)
+            (Codex | Qwen | ClaudeLike | Gemini | Hermes | OpenClaw, Answer::Replace { .. }) => {
+                return None;
+            }
         })
     }
 }

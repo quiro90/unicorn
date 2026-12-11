@@ -24,6 +24,8 @@ func TestClientTargets(t *testing.T) {
 		claudeCodeName: []string{at(".claude"), at(".claude-work")},
 		minimaxName:    []string{at(".minimax-work")},
 		codexName:      []string{at(".codex"), at(".codex-b")},
+		"Hermes Agent": []string{at(".hermes"), at(".hermes", "profiles", "coder")},
+		"OpenClaw":     []string{at(".openclaw-work")},
 	}
 	codexNote := [2]string{"Codex: aprueba el hook una vez con /hooks.", "Codex: approve the hook once with /hooks."}
 	qoderNote := [2]string{"Qoder: reinicia el IDE para que lea los hooks.", "Qoder: restart the IDE so it loads the hooks."}
@@ -47,6 +49,10 @@ func TestClientTargets(t *testing.T) {
 		"Zed":            {skills: []string{at(".agents", "skills")}},
 		"Pi":             {skills: []string{at(".agents", "skills")}, hooks: []string{at(".pi", "agent", "extensions", "unicorn.ts")}, note: piNote},
 		minimaxName:      {skills: []string{at(".minimax-work", "skills")}},
+		"Hermes Agent": {skills: []string{at(".hermes", "skills"), at(".hermes", "profiles", "coder", "skills")},
+			hooks: []string{at(".hermes", "config.yaml"), at(".hermes", "profiles", "coder", "config.yaml")}, note: clientNamed("Hermes Agent").note},
+		"OpenClaw": {skills: []string{at(".openclaw-work", "skills")}, hooks: []string{at(".openclaw-work", "extensions", "unicorn", "index.ts")},
+			note: clientNamed("OpenClaw").note},
 	}
 	check(t, env, chosen, base)
 
@@ -224,6 +230,45 @@ func TestMiniMaxProfileSelection(t *testing.T) {
 	}
 	if fileExists(skill(work)) || !fileExists(filepath.Join(work, "config.yaml")) {
 		t.Fatal("incorrect uninstall")
+	}
+}
+
+// TestHermesAndOpenClawProfiles: Hermes guarda sus perfiles dentro de la carpeta principal
+// (profiles/<nombre>) y OpenClaw al lado (~/.openclaw-<nombre>); cada uno con su archivo de
+// configuración, y las variables mueven la principal.
+func TestHermesAndOpenClawProfiles(t *testing.T) {
+	env, _ := testEnvironment(t)
+	at := func(parts ...string) string { return filepath.Join(append([]string{env.userHome}, parts...)...) }
+	touch(t, at(".hermes", "profiles", "coder", "config.yaml"), "")
+	touch(t, at(".hermes", "profiles", "empty", "notes.txt"), "")
+	touch(t, at(".openclaw-work", "openclaw.json"), "{}")
+	touch(t, at(".openclaw-empty", "notes.txt"), "")
+	if got := env.hermesProfiles(); !slices.Equal(got, []string{at(".hermes"), at(".hermes", "profiles", "coder")}) {
+		t.Fatalf("hermes: %v", got)
+	}
+	// ~/.openclaw no existe: con otro perfil no se lista (profilesUnder)
+	if got := env.openclawProfiles(); !slices.Equal(got, []string{at(".openclaw-work")}) {
+		t.Fatalf("openclaw: %v", got)
+	}
+	if !clientDetected(env, clientNamed("Hermes Agent")) || !clientDetected(env, clientNamed("OpenClaw")) {
+		t.Fatal("no detecta un perfil que no es el principal")
+	}
+
+	touch(t, at("hermes-home", "profiles", "ops", "config.yaml"), "")
+	touch(t, at("state", "custom.json"), "{}")
+	moved := withVars(env, map[string]string{
+		"HERMES_HOME":          at("hermes-home"),
+		"OPENCLAW_STATE_DIR":   at("state"),
+		"OPENCLAW_CONFIG_PATH": at("state", "custom.json"),
+	})
+	if got := moved.hermesProfiles(); !slices.Equal(got, []string{at("hermes-home"), at("hermes-home", "profiles", "ops")}) {
+		t.Fatalf("hermes movido: %v", got)
+	}
+	if got := moved.openclawProfiles(); !slices.Equal(got, []string{at("state"), at(".openclaw-work")}) {
+		t.Fatalf("openclaw movido: %v", got)
+	}
+	if got := moved.openclawConfig(at("state")); got != at("state", "custom.json") {
+		t.Fatalf("OPENCLAW_CONFIG_PATH: %s", got)
 	}
 }
 

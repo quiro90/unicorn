@@ -11,9 +11,9 @@ import (
 // como texto de JS (con espacios y barras normales) y los cuatro eventos.
 func TestPiExtensionHasTheBinaryAndTheEvents(t *testing.T) {
 	bin := filepath.Join("C:", "Program Files", "unicorn", "unicorn.exe")
-	ext := string(piExtension(bin))
+	ext := string(piScript.render(bin))
 	quoted, _ := json.Marshal(filepath.ToSlash(bin))
-	if !isPiExtension([]byte(ext)) || !strings.Contains(ext, "const UNICORN: string = "+string(quoted)+";") {
+	if !piScript.owns([]byte(ext)) || !strings.Contains(ext, "const UNICORN: string = "+string(quoted)+";") {
 		t.Fatalf("marca o binario:\n%s", ext[:min(len(ext), 600)])
 	}
 	if strings.Contains(ext, "__UNICORN_BIN__") {
@@ -41,7 +41,7 @@ func TestPiExtensionFollowsTheSelection(t *testing.T) {
 	}
 
 	first := apply("Pi")
-	if !isPiExtension([]byte(readText(t, file))) || !hasNote(first, "Pi") {
+	if !piScript.owns([]byte(readText(t, file))) || !hasNote(first, "Pi") {
 		t.Fatalf("extensión o aviso: %+v", first.Next)
 	}
 	if again := apply("Pi"); hasNote(again, "Pi") {
@@ -59,7 +59,7 @@ func TestPiExtensionFollowsTheSelection(t *testing.T) {
 	}
 	manual := false
 	for _, step := range result.Next {
-		manual = manual || (step.Client == "Pi" && step.Kind == "manual" && isPiExtension([]byte(step.Snippet)) && strings.Contains(step.Text, "unicorn.ts"))
+		manual = manual || (step.Client == "Pi" && step.Kind == "manual" && piScript.owns([]byte(step.Snippet)) && strings.Contains(step.Text, "unicorn.ts"))
 	}
 	if !manual {
 		t.Fatalf("falta el paso manual con la extensión: %+v", result.Next)

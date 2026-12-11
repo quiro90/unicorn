@@ -1,0 +1,7 @@
+{
+  "id": "unicorn",
+  "name": "Unicorn",
+  "description": "Routes shell reads and native search through Unicorn and adds its guide to the session.",
+  "activation": { "onCapabilities": ["hook"] },
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+}

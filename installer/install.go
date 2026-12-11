@@ -220,7 +220,7 @@ func pruneDeselected(plan Plan, kept []string, env environment, ui UI) error {
 			continue
 		}
 		keep[item.File] = true // otra entrada del mismo archivo no lo vuelve a quitar
-		if err := removeIntegration(item, ui.Lang()); err != nil {
+		if err := removeIntegration(item, env, ui); err != nil {
 			return err
 		}
 		ui.Info(fmt.Sprintf(text("%s: quitado de %s", "%s: removed from %s"), item.Client, item.File))

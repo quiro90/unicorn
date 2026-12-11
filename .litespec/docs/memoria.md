@@ -160,7 +160,7 @@ La calidad está aceptada para la primera versión: útil, no perfecta. Medicion
 - **Mínimo de `recall` (0,39):** medido con una muestra chica (25 consultas sobre un proyecto real más el fixture del bench) y con poco margen. Conviene ampliar la muestra con otras memorias. Una consulta en otro idioma que la nota (`batch size` contra «lotes») sigue sin salir: la similitud multilingüe da 0,18.
 - **Recursos:** `llama-server` usa ~7,4 GB de RAM en una Iris Xe (la placa integrada toma la RAM del sistema). La reducción es de 11–14× en sesiones cortas.
 - **Motores:** CUDA y MLX descartados por ahora (Vulkan cubre NVIDIA, CUDA pesa 230–600 MB más, macOS usa Metal). Otros proveedores o modelos, en [index.md](index.md#pendientes-abiertos).
-- **Agentes:** Cline, Zed, Devin Local y ADE guardan dentro del editor, sin formato legible estable; no se leen. Tampoco los `.pb` cifrados de Antigravity ni los `store.db` (protobuf) de Cursor.
+- **Agentes:** Cline, Zed, Devin Local y ADE guardan dentro del editor, sin formato legible estable; no se leen. Hermes Agent y OpenClaw todavía no se leen (pendiente de un spec propio, ver [index.md](index.md#pendientes-abiertos)). Tampoco los `.pb` cifrados de Antigravity ni los `store.db` (protobuf) de Cursor.
 
 ## Sin verificar
 

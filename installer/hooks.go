@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -28,16 +29,31 @@ type hookEvent struct {
 }
 
 // hookSpec describe dónde y cómo registra hooks un cliente: por perfil elegido
-// (profileFile) o por usuario (userFile).
+// (profileFile) o por usuario (userFile). Lo demás (detectar, reaplicar, quitar lo desmarcado,
+// la vista previa y desinstalar) lo hace el código común a partir de estos campos.
 type hookSpec struct {
 	agent       string // --agent de `unicorn hook`
 	profileFile string // dentro de cada perfil elegido (Claude Code, Codex)
 	userFile    string // relativo a la raíz de usuario del cliente
-	events      []hookEvent
 	file        hookFile
-	// posixShell: el cliente corre sus hooks en bash (Claude Code usa Git Bash en Windows), así
-	// que una ruta con espacios puede ir entre comillas.
-	posixShell bool
+	// events son las entradas de mergedJSON, ownJSON y mergedYAML; ownScript no las usa.
+	events []hookEvent
+	// script es el script de ownScript (script.go); nil en las demás clases.
+	script *scriptHook
+	// quotedPath: el cliente entiende una ruta entre comillas dobles, así que una con espacios
+	// puede ir así (Claude Code corre sus hooks en bash, también en Windows con Git Bash; Hermes
+	// parte el comando con shlex). Los scripts no lo necesitan: lanzan el binario sin shell.
+	quotedPath bool
+	// remoteTerminal dice, con el archivo de hooks, si la terminal del perfil corre en otra
+	// máquina: ahí no está `unicorn` y los eventos pre-tool no se registran (Hermes,
+	// `terminal.backend`). Solo tiene sentido en las clases fusionadas, donde ese archivo es la
+	// configuración del cliente.
+	remoteTerminal func(file []byte) bool
+	// activate corre después de escribir el hook lo que el cliente necesita para cargarlo, y
+	// deactivate lo revierte antes de quitarlo (OpenClaw: `openclaw plugins enable|disable`).
+	// Valen para cualquier clase. Si fallan, devuelven el comando para correr a mano: activar
+	// queda en Próximos pasos y desactivar, como aviso; ninguno corta la operación.
+	activate, deactivate func(env environment, file string) (manual string, err error)
 }
 
 // hookFile es qué clase de archivo lleva el hook del cliente.
@@ -49,13 +65,31 @@ const (
 	// ownJSON: el archivo es solo de unicorn (Copilot CLI lee cada `hooks/*.json`). Se escribe
 	// entero, con `version`, y sus entradas son los handlers mismos (sin grupo).
 	ownJSON
-	// tsExtension: la extensión TypeScript de Pi (pi.go). Se escribe entera y se reconoce por su
-	// primera línea; events queda vacío.
-	tsExtension
+	// ownScript: un script propio (la extensión de Pi, el plugin de OpenClaw; script.go). Se
+	// escribe entero y se reconoce por su primera línea; events queda vacío.
+	ownScript
+	// mergedYAML: las entradas de unicorn se fusionan en el YAML del cliente (Hermes; yaml.go).
+	mergedYAML
 )
 
-// ownsFile dice si el archivo es solo de unicorn: desinstalar lo borra en vez de editarlo.
-func (spec hookSpec) ownsFile() bool { return spec.file != mergedJSON }
+// eventsFor son los eventos que se registran en un archivo de hooks: sin los pre-tool si la
+// terminal del perfil corre en otra máquina.
+func (spec hookSpec) eventsFor(file []byte) []hookEvent {
+	if !spec.terminalIsRemote(file) {
+		return spec.events
+	}
+	return slices.DeleteFunc(slices.Clone(spec.events), func(event hookEvent) bool { return event.arg == "pre-tool" })
+}
+
+func (spec hookSpec) terminalIsRemote(file []byte) bool {
+	return spec.remoteTerminal != nil && spec.remoteTerminal(file)
+}
+
+// callsUnicornByName dice si el comando del hook llama a `unicorn` del PATH en vez de a la
+// ruta: una ruta con espacios que el cliente no sabe leer entre comillas.
+func (spec hookSpec) callsUnicornByName(binPath string) bool {
+	return spec.file != ownScript && !spec.quotedPath && strings.ContainsAny(binPath, " \t")
+}
 
 func preTool(name, matcher string) hookEvent {
 	return hookEvent{name: name, matcher: matcher, arg: "pre-tool"}
@@ -105,17 +139,16 @@ func (env environment) userHookFiles(client Client, chosen chosenProfiles) []str
 
 // hookCommand es la línea que corre el cliente: la ruta del binario, porque una sesión fija su
 // PATH al arrancar y la que arrancó antes de instalar no encuentra `unicorn`. Con espacios, entre
-// comillas si el cliente corre los hooks en bash; si no, `unicorn` del PATH, porque una ruta
+// comillas si el cliente las entiende (quotedPath); si no, `unicorn` del PATH, porque una ruta
 // entre comillas no la entienden igual bash y PowerShell. Si el comando falla, el cliente sigue
 // con su comando original.
 func hookCommand(binPath string, spec hookSpec, event hookEvent) string {
 	program := filepath.ToSlash(binPath)
-	if strings.ContainsAny(program, " \t") {
-		if spec.posixShell {
-			program = `"` + program + `"`
-		} else {
-			program = "unicorn"
-		}
+	switch {
+	case spec.callsUnicornByName(binPath):
+		program = "unicorn"
+	case strings.ContainsAny(program, " \t"):
+		program = `"` + program + `"`
 	}
 	return fmt.Sprintf("%s hook %s --agent %s", program, event.arg, spec.agent)
 }
@@ -171,17 +204,20 @@ func isUnicornGroup(raw []byte) bool {
 // agrega los nuevos (un evento puede tener varios, como el `PreToolUse` de Claude Code).
 func mergeHooks(data []byte, binPath string, spec hookSpec) ([]byte, error) {
 	switch spec.file {
-	case tsExtension:
-		return mergePiExtension(data, binPath)
+	case ownScript:
+		return spec.script.merge(data, binPath)
 	case ownJSON:
 		return ownHooksFile(binPath, spec)
+	case mergedYAML:
+		return mergeYAMLHooks(data, binPath, spec)
 	}
+	events := spec.eventsFor(data)
 	var err error
 	if data, err = removeHooks(data, spec); err != nil {
 		return nil, err
 	}
 	never := func([]byte) bool { return false }
-	for _, event := range spec.events {
+	for _, event := range events {
 		if data, err = upsertElement(data, eventKeys(event), hookGroup(binPath, spec, event), never); err != nil {
 			return nil, err
 		}
@@ -206,6 +242,9 @@ func ownHooksFile(binPath string, spec hookSpec) ([]byte, error) {
 
 // removeHooks devuelve data sin los grupos de unicorn; el resto queda igual.
 func removeHooks(data []byte, spec hookSpec) ([]byte, error) {
+	if spec.file == mergedYAML {
+		return removeYAMLHooks(data, spec)
+	}
 	var err error
 	for _, event := range spec.events {
 		if data, err = removeElements(data, eventKeys(event), isUnicornGroup); err != nil {
@@ -217,8 +256,11 @@ func removeHooks(data []byte, spec hookSpec) ([]byte, error) {
 
 // containsHooks dice si data tiene algún grupo de unicorn.
 func containsHooks(data []byte, spec hookSpec) bool {
-	if spec.file == tsExtension {
-		return isPiExtension(data)
+	switch spec.file {
+	case ownScript:
+		return spec.script.owns(data)
+	case mergedYAML:
+		return yamlHasHooks(data, spec)
 	}
 	for _, event := range spec.events {
 		for _, element := range elementsAt(data, eventKeys(event)) {
@@ -238,14 +280,13 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 	var errs []error
 	var installed []string
 	var next []NextStep
-	hooked := false
+	byName := false
 	for _, client := range plan.Clients {
 		if !hasHook(client) {
 			continue
 		}
 		spec := *client.hook
-		// la extensión de Pi lanza el binario sin shell: la ruta con espacios le sirve
-		hooked = hooked || spec.file != tsExtension
+		byName = byName || spec.callsUnicornByName(binPath)
 		wrote := false
 		for _, path := range env.userHookFiles(client, plan.Profiles) {
 			changed, err := rewriteFile(path, func(current []byte) ([]byte, error) {
@@ -272,48 +313,104 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 			if err := recordInstallation(env, client.Name, kindHook, path); err != nil {
 				return installed, next, err
 			}
+			if err := finishHook(env, spec, path, ui); err != nil {
+				next = append(next, NextStep{Client: client.Name, Kind: "manual", File: path, Text: err.Error()})
+			}
 		}
 		if note := client.hookNote(ui.Lang()); note != "" && wrote {
 			next = append(next, NextStep{Client: client.Name, Kind: "note", Text: note})
 		}
 	}
-	if hooked && strings.ContainsAny(binPath, " \t") && !onPath(env) {
+	if byName && !onPath(env) {
 		ui.Warn(text("Los hooks llaman a `unicorn` del PATH (la ruta tiene espacios) y no está en el PATH: agrégalo o los hooks no harán nada.",
 			"The hooks call `unicorn` from the PATH (the path has spaces) and it is not on the PATH: add it or the hooks will do nothing."))
 	}
 	return installed, next, errors.Join(errs...)
 }
 
+// finishHook escribe lo que va al lado del script y corre la activación del cliente. Corre en
+// cada aplicación, aunque el hook ya estuviera: así repara un compañero o una activación que
+// fallaron antes. El error es el paso para hacer a mano (se informa, no corta la instalación).
+func finishHook(env environment, spec hookSpec, path string, ui UI) error {
+	text := ui.Lang().text
+	if data, err := os.ReadFile(path); err == nil && spec.terminalIsRemote(data) {
+		ui.Warn(fmt.Sprintf(text("%s: la terminal corre en otra máquina; sin reescritura de comandos (solo la guía).",
+			"%s: the terminal runs on another machine; no command rewriting (guide only)."), path))
+	}
+	if spec.script != nil {
+		if err := spec.script.writeCompanions(path); err != nil {
+			return fmt.Errorf(text("no se pudo completar %s: %v", "could not complete %s: %v"), filepath.Dir(path), err)
+		}
+	}
+	if spec.activate == nil {
+		return nil
+	}
+	if manual, err := spec.activate(env, path); err != nil {
+		return fmt.Errorf(text("No se pudo activar el hook (%v): corre `%s`.", "Could not enable the hook (%v): run `%s`."), err, manual)
+	}
+	return nil
+}
+
 // manualHint es qué hacer con un archivo de hooks que no se tocó.
 func manualHint(spec hookSpec, lang language) string {
-	if spec.file == tsExtension {
-		return lang.text("Ya hay un unicorn.ts que no escribió Unicorn y no se tocó: renombrá el tuyo y volvé a aplicar, o guardá esta extensión con otro nombre en la misma carpeta.",
-			"There is already a unicorn.ts that Unicorn did not write and it was left alone: rename yours and apply again, or save this extension under another name in the same folder.")
+	switch {
+	case spec.file == ownScript && len(spec.script.companions) > 0:
+		// la carpeta es el plugin entero: otro nombre en la misma carpeta no lo carga
+		return fmt.Sprintf(lang.text("Ya hay un %[1]s que no escribió Unicorn y no se tocó: renombrá su carpeta y volvé a aplicar.",
+			"There is already a %[1]s that Unicorn did not write and it was left alone: rename its folder and apply again."), spec.script.name)
+	case spec.file == ownScript:
+		return fmt.Sprintf(lang.text("Ya hay un %[1]s que no escribió Unicorn y no se tocó: renombrá el tuyo y volvé a aplicar, o guardá este script con otro nombre en la misma carpeta.",
+			"There is already a %[1]s that Unicorn did not write and it was left alone: rename yours and apply again, or save this script under another name in the same folder."), spec.script.name)
 	}
 	return lang.text("Agregá estos hooks a mano: el archivo tiene comentarios o una forma inesperada y no se tocó.",
 		"Add these hooks by hand: the file has comments or an unexpected shape and was left alone.")
 }
 
-// removeHookEntries quita solo los hooks de unicorn del archivo. Si no queda nada más que un
-// objeto de hooks vacío, borra el archivo: así no configura nada y sería un residuo.
-func removeHookEntries(item installation, lang language) error {
+// removeHookEntries desactiva el hook del cliente, si tiene activación, y quita lo de unicorn
+// del archivo. Un fallo al desactivar es un aviso con el comando: el hook se quita igual.
+func removeHookEntries(item installation, env environment, ui UI) error {
 	client, ok := lookupClient(item.Client)
 	if !ok || !hasHook(client) {
 		return nil
 	}
 	spec := *client.hook
-	if spec.ownsFile() {
-		return removeHookFile(item.File, lang)
+	// antes de quitarlo: sin el hook, la activación apuntaría a nada
+	deactivateHook(env, spec, item, ui)
+	return removeHookFromFile(item.File, spec, ui.Lang())
+}
+
+// removeHookFromFile borra el archivo propio (el script con sus compañeros, el JSON de Copilot)
+// o quita las entradas de unicorn del archivo fusionado. Un JSON que queda sin nada más que un
+// objeto de hooks vacío se borra: no configura nada y sería un residuo.
+func removeHookFromFile(file string, spec hookSpec, lang language) error {
+	switch spec.file {
+	case ownScript:
+		return spec.script.remove(file, lang)
+	case ownJSON:
+		return removeHookFile(file, lang)
 	}
-	empty, err := stripHooks(item.File, spec)
+	empty, err := stripHooks(file, spec)
 	if err != nil {
 		return fmt.Errorf(lang.text("no se pudieron quitar los hooks de unicorn de %s: %w (quítalos a mano)",
-			"could not remove the unicorn hooks from %s: %w (remove them by hand)"), item.File, err)
+			"could not remove the unicorn hooks from %s: %w (remove them by hand)"), file, err)
 	}
 	if empty {
-		return removeHookFile(item.File, lang)
+		return removeHookFile(file, lang)
 	}
 	return nil
+}
+
+// deactivateHook revierte la activación del hook del cliente, si la tiene. Si falla (también
+// si su CLI ya no está) avisa el comando: no se sabe si llegó a activarse, y sin desactivar
+// el cliente puede quedar con una entrada que apunta a nada.
+func deactivateHook(env environment, spec hookSpec, item installation, ui UI) {
+	if spec.deactivate == nil {
+		return
+	}
+	if manual, err := spec.deactivate(env, item.File); err != nil {
+		ui.Warn(fmt.Sprintf(ui.Lang().text("%s: no se pudo desactivar el hook de %s (%v). Si estaba activado, corre `%s`.",
+			"%s: could not disable the hook in %s (%v). If it was enabled, run `%s`."), item.Client, item.File, err, manual))
+	}
 }
 
 // stripHooks reescribe file sin los hooks de unicorn y conserva sus permisos. Si queda vacío no
@@ -327,7 +424,8 @@ func stripHooks(file string, spec hookSpec) (empty bool, err error) {
 		return false, err
 	}
 	edited, err := removeHooks(current, spec)
-	if err != nil || emptyHookDocument(edited) {
+	// el YAML de Hermes es su configuración entera: nunca se borra
+	if err != nil || (spec.file == mergedJSON && emptyHookDocument(edited)) {
 		return err == nil, err
 	}
 	if bytes.Equal(edited, current) {

@@ -1,4 +1,5 @@
 use serde_json::json;
+use unicorn_core::run::Shell;
 
 use super::agent::{Agent, shell_run};
 use super::*;
@@ -139,6 +140,15 @@ fn each_agent_gets_its_format() {
     assert_eq!(
         gemini["hookSpecificOutput"]["tool_input"]["command"],
         "unicorn grep -rn a ."
+    );
+    let input = json!({"tool_name": "terminal", "tool_input": {"command": "rg x"}});
+    let hermes = run("pre-tool", "hermes", input).unwrap();
+    assert_eq!(hermes["tool_input"]["command"], "unicorn rg x");
+    let input = json!({"tool_name": "exec", "tool_input": {"command": "rg x"}});
+    let openclaw = run("pre-tool", "openclaw", input).unwrap();
+    assert_eq!(
+        openclaw["hookSpecificOutput"]["updatedInput"]["command"],
+        "unicorn rg x"
     );
 }
 
@@ -450,6 +460,156 @@ fn pi_uses_its_own_tool_names() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// El evento de un hook de shell de Hermes (`agent/shell_hooks.py`).
+fn hermes(tool: &str, input: Value) -> Value {
+    json!({"hook_event_name": "pre_tool_call", "tool_name": tool, "tool_input": input,
+           "session_id": "s1", "cwd": "/p", "profile": "default", "extra": {}})
+}
+
+#[test]
+fn hermes_rewrites_terminal_with_modify() {
+    let out = run(
+        "pre-tool",
+        "hermes",
+        hermes("terminal", json!({"command": "rg -n x src", "timeout": 60})),
+    )
+    .unwrap();
+    assert_eq!(out["decision"], "modify");
+    assert_eq!(out["tool_input"]["command"], "unicorn rg -n x src");
+    assert_eq!(out["tool_input"]["timeout"], 60);
+    // su terminal es bash también en Windows (Git Bash)
+    assert_eq!(Agent::Hermes.shell("terminal"), Some(Shell::Posix));
+}
+
+#[test]
+fn hermes_blocks_native_search_with_unicorn_command() {
+    let reason = |tool: &str, input: Value| {
+        let out = run("pre-tool", "hermes", hermes(tool, input)).expect("se niega");
+        assert_eq!(out["decision"], "block");
+        out["reason"].as_str().unwrap().to_owned()
+    };
+    assert!(
+        reason(
+            "search_files",
+            json!({"pattern": "fn x", "path": "src", "file_glob": "*.rs"})
+        )
+        .contains("unicorn rg -n 'fn x' -g '*.rs' src")
+    );
+    assert!(
+        reason(
+            "search_files",
+            json!({"pattern": "*.md", "target": "name", "path": "docs"})
+        )
+        .ends_with("unicorn rg --files -g '*.md' docs")
+    );
+    assert!(
+        reason("web_search", json!({"query": "rust 2026"})).ends_with("unicorn web 'rust 2026'")
+    );
+    assert!(
+        reason(
+            "web_extract",
+            json!({"urls": ["https://a.dev", "https://b.dev/x"]})
+        )
+        .ends_with("unicorn web https://a.dev ; unicorn web https://b.dev/x")
+    );
+    // la lectura nativa no se toca
+    assert!(
+        run(
+            "pre-tool",
+            "hermes",
+            hermes("read_file", json!({"path": "a.rs"}))
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn hermes_session_context_only_on_first_turn() {
+    let turn = |first: bool| {
+        json!({"hook_event_name": "pre_llm_call", "session_id": "s1", "cwd": "/p",
+               "extra": {"is_first_turn": first}})
+    };
+    let out = run("session-start", "hermes", turn(true)).unwrap();
+    assert!(out["context"].as_str().unwrap().starts_with("Tools: "));
+    let args = [
+        "session-start".to_owned(),
+        "--agent".into(),
+        "hermes".into(),
+    ];
+    assert_eq!(
+        respond_to(&args, Some(&turn(false)), "unicorn").unwrap_err(),
+        Pass::NotFirstTurn
+    );
+    assert_eq!(
+        respond_to(&args, Some(&json!({})), "unicorn").unwrap_err(),
+        Pass::NotFirstTurn
+    );
+    // Hermes no deja reemplazar la salida desde un hook de shell
+    let replace = Answer::Replace {
+        response: json!({}),
+        text: "x".into(),
+    };
+    assert!(Agent::Hermes.render(replace).is_none());
+}
+
+#[test]
+fn openclaw_uses_its_own_tool_names() {
+    let exec = |input: Value| json!({"tool_name": "exec", "cwd": "/p", "tool_input": input});
+    let out = run(
+        "pre-tool",
+        "openclaw",
+        exec(json!({"command": "rg x", "workdir": "/p"})),
+    )
+    .unwrap();
+    assert_eq!(
+        out["hookSpecificOutput"]["updatedInput"]["command"],
+        "unicorn rg x"
+    );
+    assert_eq!(out["hookSpecificOutput"]["updatedInput"]["workdir"], "/p");
+    let deny = |tool: &str, input: Value| {
+        let out = run(
+            "pre-tool",
+            "openclaw",
+            json!({"tool_name": tool, "tool_input": input}),
+        )
+        .expect("se niega");
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        out["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(deny("grep", json!({"pattern": "x", "path": "src"})).contains("unicorn rg -n x src"));
+    assert!(deny("find", json!({"pattern": "*.rs"})).ends_with("unicorn rg --files -g '*.rs'"));
+    assert!(deny("ls", json!({"path": "src"})).ends_with("unicorn ls src"));
+    assert!(deny("web_search", json!({"query": "x y"})).ends_with("unicorn web 'x y'"));
+    assert!(
+        deny("web_fetch", json!({"url": "https://a.dev"})).ends_with("unicorn web https://a.dev")
+    );
+    let read = json!({"tool_name": "read", "tool_input": {"path": "a.rs"}});
+    assert!(run("pre-tool", "openclaw", read).is_none());
+}
+
+#[test]
+fn remote_exec_is_not_rewritten() {
+    let args = ["pre-tool".to_owned(), "--agent".into(), "openclaw".into()];
+    let reason = |input: Value| {
+        let event = json!({"tool_name": "exec", "tool_input": input});
+        respond_to(&args, Some(&event), "unicorn").unwrap_err()
+    };
+    for input in [
+        json!({"command": "rg x", "host": "sandbox"}),
+        json!({"command": "rg x", "host": "node"}),
+        json!({"command": "rg x", "node": "mac-mini"}),
+    ] {
+        assert_eq!(reason(input.clone()), Pass::RunsElsewhere, "{input}");
+    }
+    for host in ["auto", "gateway"] {
+        let event = json!({"tool_name": "exec", "tool_input": {"command": "rg x", "host": host}});
+        assert!(respond_to(&args, Some(&event), "unicorn").is_ok(), "{host}");
+    }
+}
+
 #[test]
 fn session_start_brings_the_guide() {
     let out = run("session-start", "codex", json!({"source": "startup"})).unwrap();
@@ -561,6 +721,7 @@ fn the_manager_writes_only_known_agents_and_events() {
     const CLIENTS: &str = include_str!("../../../../installer/clients.go");
     const HOOKS: &str = include_str!("../../../../installer/hooks.go");
     const PI: &str = include_str!("../../../../installer/pi_extension.ts");
+    const OPENCLAW: &str = include_str!("../../../../installer/openclaw_plugin.ts");
     const EVENTS: [&str; 3] = ["pre-tool", "post-tool", "session-start"];
     let found = |source: &str, pattern: &str| -> Vec<String> {
         let re = regex::Regex::new(pattern).unwrap();
@@ -574,8 +735,14 @@ fn the_manager_writes_only_known_agents_and_events() {
     }
     let events = found(HOOKS, r#"arg:\s*"([^"]+)""#)
         .into_iter()
-        .chain(found(PI, r#"ask\(\s*"([^"]+)""#));
+        .chain(found(PI, r#"ask\(\s*"([^"]+)""#))
+        .chain(found(OPENCLAW, r#"ask\(\s*"([^"]+)""#));
     for event in events {
         assert!(EVENTS.contains(&event.as_str()), "evento {event}");
+    }
+    for script in [PI, OPENCLAW] {
+        for agent in found(script, r#""--agent",\s*"([^"]+)""#) {
+            assert!(Agent::parse(&agent).is_some(), "--agent {agent}");
+        }
     }
 }

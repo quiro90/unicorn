@@ -82,6 +82,8 @@ func testEnvironment(t *testing.T) (environment, *fakePath) {
 		}},
 		// sin comandos del sistema: una tarea programada nunca se crea de verdad
 		schedule: scheduler{goos: "linux", system: func(string, ...string) error { return nil }},
+		// sin CLIs de agentes reales: como si no estuvieran instaladas
+		agentCLI: func(string, ...string) error { return errAgentCLIMissing },
 	}, paths
 }
 

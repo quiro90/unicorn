@@ -294,7 +294,7 @@ func TestCopilotGetsItsOwnHooksFile(t *testing.T) {
 	if !containsHooks([]byte(got), spec) {
 		t.Fatal("no reconoce su propio archivo")
 	}
-	if err := removeHookEntries(installation{Client: "GitHub Copilot", File: path}, spanish); err != nil || fileExists(path) {
+	if err := removeHookEntries(installation{Client: "GitHub Copilot", File: path}, env, &recordingUI{}); err != nil || fileExists(path) {
 		t.Fatalf("desinstalar debía borrar el archivo (%v)", err)
 	}
 
@@ -366,7 +366,7 @@ func TestRemoveHookEntriesDeletesEmptyFile(t *testing.T) {
 	env := hookEnv(t)
 	path := filepath.Join(env.userHome, ".codex", "hooks.json")
 	installTestHooks(t, env, testBin, &recordingUI{}, "Codex")
-	if err := removeHookEntries(installation{Client: codexName, Kind: kindHook, File: path}, spanish); err != nil {
+	if err := removeHookEntries(installation{Client: codexName, Kind: kindHook, File: path}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	if fileExists(path) {
@@ -376,7 +376,7 @@ func TestRemoveHookEntriesDeletesEmptyFile(t *testing.T) {
 	settings := filepath.Join(env.userHome, ".claude", "settings.json")
 	writeText(t, settings, "{\"model\": \"opus\"}\n")
 	installTestHooks(t, env, testBin, &recordingUI{}, "Claude Code")
-	if err := removeHookEntries(installation{Client: claudeCodeName, Kind: kindHook, File: settings}, spanish); err != nil {
+	if err := removeHookEntries(installation{Client: claudeCodeName, Kind: kindHook, File: settings}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := readText(t, settings); !strings.Contains(got, `"model": "opus"`) || strings.Contains(got, " hook ") {
@@ -392,5 +392,75 @@ func TestEmptyHookDocument(t *testing.T) {
 		if got := emptyHookDocument([]byte(in)); got != want {
 			t.Errorf("%s: got %v, want %v", in, got, want)
 		}
+	}
+}
+
+// withHook reemplaza el hook de un cliente de la tabla durante el test.
+func withHook(t *testing.T, name string, edit func(spec *hookSpec)) {
+	t.Helper()
+	i := indexOfClient(name)
+	original := clients[i].hook
+	t.Cleanup(func() { clients[i].hook = original })
+	spec := *original
+	edit(&spec)
+	clients[i].hook = &spec
+}
+
+// TestDeactivateRunsForEveryHookFile: desactivar es parte del contrato común, no de los scripts:
+// un hook fusionado en JSON también lo corre antes de quitarse. Si falla, se avisa el comando y
+// el hook se quita igual.
+func TestDeactivateRunsForEveryHookFile(t *testing.T) {
+	env := hookEnv(t)
+	var deactivated []string
+	withHook(t, codexName, func(spec *hookSpec) {
+		spec.deactivate = func(_ environment, file string) (string, error) {
+			deactivated = append(deactivated, file)
+			return "codex hooks disable", errors.New("busy")
+		}
+	})
+	path := filepath.Join(env.userHome, ".codex", "hooks.json")
+	installTestHooks(t, env, testBin, &recordingUI{}, codexName)
+	ui := &recordingUI{}
+	if err := removeHookEntries(installation{Client: codexName, Kind: kindHook, File: path}, env, ui); err != nil {
+		t.Fatal(err)
+	}
+	if len(deactivated) != 1 || deactivated[0] != path || fileExists(path) || !ui.contains("`codex hooks disable`") {
+		t.Fatalf("desactivación %v, archivo %v, avisos %v", deactivated, fileExists(path), ui.messages)
+	}
+}
+
+// TestRemoteTerminalAppliesToEveryMergedFile: la terminal remota se decide en el punto común:
+// un JSON fusionado tampoco registra pre-tool, y pasar de local a remota quita los que había.
+func TestRemoteTerminalAppliesToEveryMergedFile(t *testing.T) {
+	remote := false
+	spec := *clientNamed(claudeCodeName).hook
+	spec.remoteTerminal = func([]byte) bool { return remote }
+	local, err := mergeHooks([]byte("{}"), testBin, spec)
+	if err != nil || !strings.Contains(string(local), "hook pre-tool") {
+		t.Fatalf("local (%v):\n%s", err, local)
+	}
+	remote = true
+	got, err := mergeHooks(local, testBin, spec)
+	if err != nil || strings.Contains(string(got), "hook pre-tool") || !strings.Contains(string(got), "hook session-start") {
+		t.Fatalf("remota (%v):\n%s", err, got)
+	}
+}
+
+// TestPathWarningOnlyWhenAHookCallsUnicornByName: con una ruta con espacios fuera del PATH, el
+// aviso sale solo si algún hook quedó llamando a `unicorn` por nombre; Claude Code y Hermes
+// usan la ruta entre comillas.
+func TestPathWarningOnlyWhenAHookCallsUnicornByName(t *testing.T) {
+	bin := "C:/Program Files/unicorn/unicorn.exe"
+	warned := func(names ...string) bool {
+		env := hookEnv(t)
+		ui := &recordingUI{}
+		installTestHooks(t, env, bin, ui, names...)
+		return ui.contains("del PATH (la ruta tiene espacios)")
+	}
+	if warned(claudeCodeName) {
+		t.Fatal("Claude Code usa la ruta entre comillas: no hace falta el PATH")
+	}
+	if !warned(claudeCodeName, codexName) {
+		t.Fatal("Codex llama a unicorn por nombre: falta el aviso")
 	}
 }

@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-// Perfiles: Claude Code, Codex y MiniMax Code pueden tener varias carpetas de configuración
-// (una por cuenta). Acá se detectan en el equipo; la ventana elige en cuáles instalar.
+// Perfiles: Claude Code, Codex, MiniMax Code, Hermes Agent y OpenClaw pueden tener varias
+// carpetas de configuración (una por cuenta o agente). Acá se detectan en el equipo; la ventana
+// elige en cuáles instalar.
 
 // chosenProfiles son las carpetas de configuración por nombre de cliente: las elegidas en la
 // ventana o todas las del equipo. Solo tienen entrada los clientes con perfiles.
@@ -27,18 +28,75 @@ func (env environment) codexProfiles() []string {
 	return env.profilesUnder(".codex", "CODEX_HOME", func(dir string) bool { return fileExists(filepath.Join(dir, "config.toml")) })
 }
 
+// openclawProfiles son los directorios de estado de OpenClaw: $OPENCLAW_STATE_DIR (o
+// ~/.openclaw) y cada ~/.openclaw-<nombre> (`openclaw --profile <nombre>`) con su openclaw.json.
+// Otra carpeta ~/.openclaw* no se puede nombrar con --profile, y su CLI no la activaría.
+func (env environment) openclawProfiles() []string {
+	return env.profilesUnder(".openclaw", "OPENCLAW_STATE_DIR", func(dir string) bool {
+		name, ok := strings.CutPrefix(filepath.Base(dir), ".openclaw-")
+		return ok && name != "" && fileExists(env.openclawConfig(dir))
+	})
+}
+
+// openclawConfig es el openclaw.json de un perfil. OPENCLAW_CONFIG_PATH mueve el del principal.
+func (env environment) openclawConfig(profile string) string {
+	if path := env.getenv("OPENCLAW_CONFIG_PATH"); path != "" && profile == env.openclawHome() {
+		return filepath.Clean(path)
+	}
+	return filepath.Join(profile, "openclaw.json")
+}
+
+// openclawHome es la carpeta principal de OpenClaw, la de `openclaw` sin --profile.
+func (env environment) openclawHome() string {
+	if dir := env.getenv("OPENCLAW_STATE_DIR"); dir != "" {
+		return filepath.Clean(dir)
+	}
+	return filepath.Join(env.userHome, ".openclaw")
+}
+
+// hermesProfiles son los directorios de Hermes Agent: $HERMES_HOME (o ~/.hermes) y cada
+// <principal>/profiles/<nombre> con su config.yaml (`hermes -p <nombre>`). A diferencia de los
+// demás clientes, los perfiles están dentro de la carpeta principal.
+func (env environment) hermesProfiles() []string {
+	primary := filepath.Join(env.userHome, ".hermes")
+	if dir := env.getenv("HERMES_HOME"); dir != "" {
+		primary = filepath.Clean(dir)
+	}
+	return append([]string{primary}, profilesInside(filepath.Join(primary, "profiles"), func(dir string) bool {
+		return fileExists(filepath.Join(dir, "config.yaml"))
+	})...)
+}
+
 // profilesUnder es la carpeta principal (variable o ~/<name>) seguida de cada carpeta del home
-// que empieza con name y que isProfile reconoce.
+// que empieza con name y que isProfile reconoce. Una ~/<name> que no existe se omite si hay
+// otros perfiles: la selección inicial no debe crear un perfil principal que la persona nunca
+// usó. Sola, o nombrada por la variable, se lista igual: es donde va una instalación nueva.
 func (env environment) profilesUnder(name, variable string, isProfile func(dir string) bool) []string {
 	primary := filepath.Join(env.userHome, name)
-	if dir := env.getenv(variable); dir != "" {
-		primary = filepath.Clean(dir)
+	named := env.getenv(variable) != ""
+	if named {
+		primary = filepath.Clean(env.getenv(variable))
 	}
 	found := []string{primary}
 	entries, _ := os.ReadDir(env.userHome)
 	for _, entry := range entries {
 		dir := filepath.Join(env.userHome, entry.Name())
 		if entry.IsDir() && strings.HasPrefix(entry.Name(), name) && !slices.Contains(found, dir) && isProfile(dir) {
+			found = append(found, dir)
+		}
+	}
+	if len(found) > 1 && !named && !dirExists(primary) {
+		return found[1:]
+	}
+	return found
+}
+
+// profilesInside son las carpetas de parent que isProfile reconoce.
+func profilesInside(parent string, isProfile func(dir string) bool) []string {
+	var found []string
+	entries, _ := os.ReadDir(parent)
+	for _, entry := range entries {
+		if dir := filepath.Join(parent, entry.Name()); entry.IsDir() && isProfile(dir) {
 			found = append(found, dir)
 		}
 	}
@@ -52,18 +110,10 @@ func (env environment) minimaxProfiles() []string {
 	if env.getenv(variable) == "" {
 		variable = "MAVIS_DATA_DIR"
 	}
-	found := env.profilesUnder(".minimax", variable, func(dir string) bool {
+	return env.profilesUnder(".minimax", variable, func(dir string) bool {
 		name := filepath.Base(dir)
 		return (name == ".minimax" || (strings.HasPrefix(name, ".minimax-") && name != ".minimax-")) && fileExists(filepath.Join(dir, "config.yaml"))
 	})
-	// Si solo existen perfiles con nombre, la selección inicial no debe
-	// crear además un perfil principal que la persona nunca usó.
-	if len(found) > 1 && env.getenv(variable) == "" {
-		if _, err := os.Stat(found[0]); os.IsNotExist(err) {
-			return found[1:]
-		}
-	}
-	return found
 }
 
 // allProfiles son todas las carpetas que hay en el equipo, de cada cliente con perfiles (para

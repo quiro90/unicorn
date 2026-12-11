@@ -69,6 +69,10 @@ func installedEnvironment(t *testing.T) (environment, *fakePath, string) {
 	codexHome := filepath.Join(t.TempDir(), "codex")
 	env = withVars(env, map[string]string{"CODEX_HOME": codexHome})
 
+	// Claude Code siempre crea ~/.claude; sin ella, el perfil principal no se lista
+	if err := os.MkdirAll(filepath.Join(env.userHome, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	personal := filepath.Join(env.userHome, ".claude-personal")
 	touch(t, filepath.Join(personal, ".claude.json"), "{}\n")
 	touch(t, filepath.Join(personal, "settings.json"), otherHook)
@@ -296,12 +300,18 @@ func TestCodexProfilesUseCodexHomeAndDetectedFolders(t *testing.T) {
 	work := filepath.Join(env.userHome, ".codex-work")
 	touch(t, filepath.Join(work, "config.toml"), "")
 	touch(t, filepath.Join(env.userHome, ".codex-old", "notes.txt"), "") // sin config.toml: no es un perfil
+	// ~/.codex no existe y hay otro perfil: no se lista, para no crear uno que nadie usa
+	if got := env.codexProfiles(); strings.Join(got, "|") != work {
+		t.Errorf("sin variable ni ~/.codex: %v", got)
+	}
+	touch(t, filepath.Join(env.userHome, ".codex", "config.toml"), "")
 	got := env.codexProfiles()
 	if want := []string{filepath.Join(env.userHome, ".codex"), work}; strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("sin variable: %v", got)
 	}
-	home := t.TempDir()
-	if got := withVars(env, map[string]string{"CODEX_HOME": home}).codexProfiles(); got[0] != home || len(got) != 2 {
+	// la variable nombra la principal: se lista aunque no exista, y ~/.codex pasa a ser otro perfil
+	home := filepath.Join(t.TempDir(), "missing")
+	if got := withVars(env, map[string]string{"CODEX_HOME": home}).codexProfiles(); got[0] != home || len(got) != 3 {
 		t.Errorf("con CODEX_HOME: %v", got)
 	}
 }

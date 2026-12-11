@@ -36,6 +36,8 @@ type environment struct {
 	// la memoria de sesiones. Los tests los reemplazan.
 	llama    llamaSystem
 	schedule scheduler
+	// agentCLI corre la CLI de un agente (`openclaw plugins enable …`); en los tests se reemplaza.
+	agentCLI func(name string, args ...string) error
 }
 
 func defaultEnvironment() (environment, error) {
@@ -52,7 +54,7 @@ func defaultEnvironment() (environment, error) {
 		getenv: os.Getenv, models: installModels, stopEngine: stopEngine, self: self,
 		shortcutDir: defaultShortcutDir(userHome, os.Getenv), desktopDir: defaultDesktopDir(userHome, os.Getenv),
 		launch: launchDetached, version: unicornVersion,
-		cli: defaultCLIRunner(), llama: defaultLlamaSystem(os.Getenv),
+		cli: defaultCLIRunner(), llama: defaultLlamaSystem(os.Getenv), agentCLI: runAgentCLI,
 		schedule: scheduler{goos: runtime.GOOS, home: home, userHome: userHome, uid: os.Getuid(),
 			system: defaultSystem}}, nil
 }

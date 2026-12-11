@@ -135,7 +135,7 @@
         {#if p.items?.length}
           <div class="listrow"><span class="tile-icon"><Icon name="bot" /></span><div class="body">
             <h3>{app.t('Integraciones y accesos directos', 'Integrations and shortcuts')}</h3>
-            {#each p.items as item (item.file)}<p class="mono">{item.client ? `${item.client} · ` : ''}{item.kind}: {item.file}</p>{/each}
+            {#each p.items as item (`${item.client}|${item.kind}|${item.file}`)}<p class="mono">{item.client ? `${item.client} · ` : ''}{item.kind}: {item.file}</p>{/each}
           </div></div>
         {/if}
         <div class="listrow"><span class="tile-icon"><Icon name="terminal" /></span><div class="body">

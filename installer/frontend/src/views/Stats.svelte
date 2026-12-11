@@ -13,7 +13,12 @@
   // '' es Todos; si no, la ruta del proyecto elegido
   let selected = $state('')
   const refresh = () => ManagerService.Stats().then((s) => (stats = s))
-  $effect(() => { refresh() })
+  // unicorn escribe stats.json en cada llamada: con la página abierta se relee sola cada 15 s
+  $effect(() => {
+    refresh()
+    const timer = setInterval(refresh, 15_000)
+    return () => clearInterval(timer)
+  })
 
   const view = $derived(stats?.projects?.find((p) => p.path === selected) ?? stats?.total)
   const paths = $derived((stats?.projects ?? []).map((p) => p.path))

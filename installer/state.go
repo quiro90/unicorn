@@ -187,7 +187,7 @@ func profileStates(found []string, registered []installation) []ProfileState {
 	out := make([]ProfileState, len(found))
 	anyUsed := false
 	for i, profile := range found {
-		used := slices.ContainsFunc(registered, func(entry installation) bool { return insideDir(entry.File, profile) })
+		used := slices.ContainsFunc(registered, func(entry installation) bool { return owningProfile(entry.File, found) == profile })
 		out[i] = ProfileState{Path: profile, Selected: used}
 		anyUsed = anyUsed || used
 	}
@@ -197,6 +197,18 @@ func profileStates(found []string, registered []installation) []ProfileState {
 		}
 	}
 	return out
+}
+
+// owningProfile es el perfil de found que contiene file, el más hondo si hay anidados (los de
+// Hermes están dentro de la carpeta principal); "" si ninguno.
+func owningProfile(file string, found []string) string {
+	owner := ""
+	for _, profile := range found {
+		if insideDir(file, profile) && len(profile) > len(owner) {
+			owner = profile
+		}
+	}
+	return owner
 }
 
 func selectedPaths(list []ProfileState) []string {
