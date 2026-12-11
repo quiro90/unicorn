@@ -1,25 +1,23 @@
 ---
 name: unicorn
-description: Installed search tool for files and the web. ALWAYS use it instead of rg, grep, find, ls, cat, head, tail, sed, Select-String, Get-ChildItem, Get-Content, curl, the Grep/Glob tools, WebSearch or WebFetch, and to explore files instead of Read - run `unicorn <tool> ...` in the terminal with the same flags, or `unicorn web`. Also reads .docx/.xlsx/.pptx and inside .zip/.7z/.tar.gz (no unzip or python). Ranked, summarized, fewer tokens.
+description: >-
+  ALWAYS use `unicorn <tool> ...` with usual flags for local search and reading.
+  For a topic or behavior, add 2+ topic words, e.g. `unicorn rg clear_cache src/ --words "user logout"`.
+  Prioritize folders or terms with `--weight "src/"` or `--weight "decode"`.
+  Use Unicorn instead of Grep, Glob, or Read for exploration.
+  Use `unicorn web` instead of WebSearch, WebFetch, or bare curl.
+  Reads Office files and archives directly.
 ---
+Tools: rg, grep, git grep, find, fd, ls, tree, cat, head, tail, sed, Select-String, Get-ChildItem, Get-Content, findstr.
+One command per call. No cd, pipes, or redirections.
+Use Read only for edits. Explore with `unicorn cat FILE --words "topic words"`.
+`FILE:A-B` reads lines. `FILE#name` reads a definition.
+.docx/.xlsx/.pptx as Markdown. .zip/.7z/.tar.gz as folders (`backup.zip/src/main.rs`).
 
-Put `unicorn` in front of the usual tools, same flags, plus [--words "..."] [--weight "..."]:
-  unicorn rg · grep · git grep · find · fd · ls · tree · cat · head · tail · sed
-  PowerShell: unicorn Select-String · Get-ChildItem · Get-Content · findstr
-  FILE:A-B = lines A-B; FILE#name = a definition.
-  .docx .xlsx .pptx as Markdown; .zip .7z .tar.gz as folders (x.zip/a.rs).
-One command per call: no cd, pipes or redirections.
-Read tool only to edit; to explore: unicorn cat FILE --words "...".
+`unicorn web "question"` searches with sources.
+`unicorn web URL "question"` extracts relevant passages. `unicorn web URL#anchor` reads a section.
+`unicorn curl URL` or `unicorn Invoke-WebRequest URL` reads a URL.
 
-Web (not WebSearch/WebFetch):
-  unicorn web "question"  answer with sources
-  unicorn web URL ["question"]  only what answers
-  unicorn web URL#anchor  that section
-  unicorn curl URL · Invoke-WebRequest URL
+`unicorn recall "title or 1–3 words" [--since 3d] [--until 1d]` (project first, UTC; prefer current code).
 
-Past sessions: unicorn recall "title/1-3 words" [--since 3d] [--until 1d] (UTC; code wins; this project first)
-
-Output: high relevance, low relevance, omitted.
---words "..."   key words (synonyms added); files with none are omitted.
---weight "..."  boosts words or folders (src/, decode); never excludes.
-STOP after 2 empty or 3 weak searches: answer or change approach.
+After 2 empty or 3 weak searches, answer or change approach.
