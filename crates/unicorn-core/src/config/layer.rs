@@ -67,6 +67,7 @@ struct RawStrikes {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawWeb {
+    api_penalty_minutes: Option<usize>,
     language: Option<String>,
     candidates: Option<usize>,
     timeout_secs: Option<f64>,
@@ -271,6 +272,10 @@ impl Config {
                     .or(locale)
                     .unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned()),
                 limits: WebLimits {
+                    api_penalty_minutes: raw
+                        .web
+                        .api_penalty_minutes
+                        .unwrap_or(d.web.limits.api_penalty_minutes),
                     candidates: raw.web.candidates.unwrap_or(d.web.limits.candidates),
                     timeout: secs(
                         raw.web.timeout_secs,

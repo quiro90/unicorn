@@ -181,6 +181,53 @@ fn robots_txt_blocks_without_downloading() {
 }
 
 #[test]
+fn api_failure_penalty_uses_configured_minutes_or_longer_retry_after() {
+    let config =
+        crate::config::Config::parse(Some("[web]\napi_penalty_minutes = 3"), None, None).unwrap();
+    let store = store();
+    let client = Client::with_loopback(Arc::clone(&store), true);
+    let minutes = config.web.limits.api_penalty_minutes;
+    let default = crate::config::WebConfig::default()
+        .limits
+        .api_penalty_minutes;
+    assert_eq!(default, 20);
+    for (name, minutes, wait, expected) in [
+        ("default", default, 1, 1200),
+        ("custom", minutes, 1, 180),
+        ("limited", minutes, 600, 600),
+    ] {
+        let src = client.source(name, policy());
+        let start = crate::walk::unix_now() as i64;
+        src.api_attempt(minutes, || {
+            Err::<(), _>(
+                NetError::RateLimited {
+                    wait: Duration::from_secs(wait),
+                }
+                .into(),
+            )
+        })
+        .unwrap_err();
+        let (_, until) = store.api_penalty(name).unwrap().unwrap();
+        assert!((start + expected..=crate::walk::unix_now() as i64 + expected).contains(&until));
+    }
+}
+
+#[test]
+fn absolute_retry_after_pauses_only_the_failed_api() {
+    let server = open_site(|_, _| {
+        Reply::new(429, "").with_header("Retry-After", "Fri, 01 Jan 2100 00:00:00 GMT")
+    });
+    let store = store();
+    let client = Client::with_loopback(Arc::clone(&store), true);
+    let src = client.source("limited", policy());
+    assert!(src.api_attempt(20, || src.get(&server.url("/x"))).is_err());
+    let (_, until) = store.api_penalty("limited").unwrap().unwrap();
+    let expected = crate::calendar::parse_date("2100-01-01").unwrap() * crate::calendar::DAY_SECS;
+    assert!((expected..=expected + 2).contains(&until));
+    assert!(store.api_penalty("other").unwrap().is_none());
+}
+
+#[test]
 fn retries_after_429_honoring_retry_after() {
     let server = open_site(|_, seen| match seen {
         1 => Reply::new(429, "").with_header("Retry-After", "1"),

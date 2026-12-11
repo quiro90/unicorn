@@ -69,6 +69,10 @@ Una instalación interrumpida muestra la causa, **Reintentar** (el mismo pedido:
 - Guardar en el diálogo deja el cambio pendiente hasta **Aplicar cambios** o **Instalar**. Revisar modelos, cambiar de sección o reaplicar la instalación conserva el borrador. Si falla la escritura en el almacén, la ventana conserva la clave pendiente e informa cómo reintentar. Quitar un proveedor y aplicar elimina su clave.
 
 
+### Prioridad de las API
+
+En el asistente y en la pantalla API, las activas aparecen primero en cada grupo. El asa a la izquierda del logo permite arrastrarlas o moverlas con las flechas arriba y abajo. Aplicar guarda el orden de los dos grupos en `apis.toml`. Una tarjeta en pausa sigue activa y muestra el motivo y la fecha y hora local de vencimiento. En Avanzado → Web se ajustan los minutos de pausa (20 por defecto).
+
 ### Modelo y URL (`apis.go`, `components/ProviderRows.svelte`)
 
 - La ventana Añadir/Editar de cada proveedor suma, debajo de la clave, un selector: **Modelo** (API inteligentes: Recomendado con su nombre, la alternativa si la hay, Personalizado) o **Conexión** (motores de pago y Brave Answers: Oficial o Personalizada). Personalizado pide modelo y/o URL base y avisa que la clave viaja a esa URL. **Restablecer**, siempre visible, borra la entrada en el acto (`ResetApis([nombre])`).

@@ -46,6 +46,7 @@ impl Config {
             ("web.answer_suggestions", n(w.answer_suggestions)),
             ("web.answer_content_tokens", n(w.answer_content_tokens)),
             ("web.candidates", n(w.candidates)),
+            ("web.api_penalty_minutes", n(w.api_penalty_minutes)),
             ("web.timeout_secs", w.timeout.as_secs_f64()),
             ("web.page_bytes", n(w.page_bytes)),
             ("output.often_used_max", n(o.often_used_max)),
@@ -274,6 +275,14 @@ pub const BOUNDS: &[Bound] = &[
         2000.0,
     ),
     int("web.candidates", "web", "sources", "results", 1.0, 20.0),
+    int(
+        "web.api_penalty_minutes",
+        "web",
+        "sources",
+        "minutes",
+        1.0,
+        1440.0,
+    ),
     float("web.timeout_secs", "web", "sources", "secs", 1.0, 30.0),
     int(
         "web.page_bytes",

@@ -27,6 +27,7 @@ export interface Draft {
   clients: SvelteSet<string>
   profiles: SvelteMap<string, SvelteSet<string>>
   providers: SvelteSet<string>
+  priority: string[]
   reuse: SvelteMap<string, string>
   keys: SvelteMap<string, string>
   choices: SvelteMap<string, Choice>
@@ -110,7 +111,9 @@ class AppState {
   #apiDiffers(): boolean {
     const s = this.state, d = this.draft
     if (!s?.installed || this.setup) return false
-    if (differs(d.providers, this.#configured())) return true
+    const active = d.priority.filter((name) => d.providers.has(name))
+    const configured = this.#configured()
+    if (active.length !== configured.length || active.some((name, i) => name !== configured[i])) return true
     if ([...d.keys.values()].some((k) => k.trim() !== '')) return true
     return (s.providers ?? []).some((p) => {
       const c = d.choices.get(p.name)
@@ -144,6 +147,7 @@ class AppState {
     this.draft = {
       clients: new SvelteSet((s.clients ?? []).filter((c) => c.selected).map((c) => c.name)),
       profiles: new SvelteMap((s.clients ?? []).filter((c) => c.profiles).map((c) => [c.name, new SvelteSet(selectedPaths(c.profiles))])),
+      priority: (s.providers ?? []).map((p) => p.name),
       providers: new SvelteSet((s.providers ?? []).filter((p) => p.configured).map((p) => p.name)),
       reuse: new SvelteMap(),
       keys: new SvelteMap(),
@@ -157,7 +161,7 @@ class AppState {
       language: this.lang,
       clients: [...d.clients],
       profiles: Object.fromEntries([...d.profiles].map(([name, chosen]) => [name, [...chosen]])),
-      providers: [...d.providers].map((name) => {
+      providers: d.priority.filter((name) => d.providers.has(name)).map((name) => {
         const choice = d.choices.get(name) ?? { model: '', url: '' }
         return { name, reuseFrom: d.reuse.get(name) ?? '', key: d.keys.get(name) ?? '', model: choice.model, url: choice.url }
       }),
@@ -285,7 +289,7 @@ function differs(marked: Set<string>, applied: string[]): boolean {
 }
 
 function emptyDraft(): Draft {
-  return { clients: new SvelteSet(), profiles: new SvelteMap(), providers: new SvelteSet(), reuse: new SvelteMap(), keys: new SvelteMap(), choices: new SvelteMap() }
+  return { clients: new SvelteSet(), profiles: new SvelteMap(), priority: [], providers: new SvelteSet(), reuse: new SvelteMap(), keys: new SvelteMap(), choices: new SvelteMap() }
 }
 
 export const app = new AppState()

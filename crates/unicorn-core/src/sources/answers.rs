@@ -1,6 +1,6 @@
 //! API inteligentes: una respuesta corta con citas para `unicorn web "pregunta"`.
 //!
-//! Solo las que el usuario configuró (con su key en el almacén seguro), de a una y en orden:
+//! Solo las que el usuario configuró (con su key en el almacén seguro), de a una. El orden predeterminado es:
 //! Brave Answers → Gemini → Perplexity → OpenAI → Grok. La primera con texto corta la cadena;
 //! un error, un tiempo agotado o una respuesta vacía pasa a la siguiente. Formatos confirmados
 //! en la documentación oficial (paso 00 de `unicorn-web`). Unicorn no corre ningún LLM: son
@@ -360,10 +360,17 @@ impl AnswerClient {
     /// mucho más (una salida masiva), al techo de `output`; vacío es un error.
     pub fn ask(&self, question: &str, max_tokens: usize, output: &Output) -> Result<Answer> {
         let (path, body) = (self.provider.request)(question, &self.model, max_tokens);
-        let page = self
-            .client
-            .post_json(&format!("{}{path}", self.base), &body.to_string())?;
-        let mut answer = (self.provider.parse)(&page.text())?;
+        let url = format!("{}{path}", self.base);
+        let body = body.to_string();
+        let page = self.client.post_json(&url, &body)?;
+        self.parse_answer(&page.text(), max_tokens, output)
+            .inspect_err(|_| {
+                self.client.discard_invalid(&url, Some(&body), &page);
+            })
+    }
+
+    fn parse_answer(&self, text: &str, max_tokens: usize, output: &Output) -> Result<Answer> {
+        let mut answer = (self.provider.parse)(text)?;
         answer.text = cut(&answer.text, max_tokens, output);
         if answer.text.is_empty() {
             bail!("empty answer");
@@ -413,7 +420,7 @@ fn tidy(text: &str, max_tokens: usize) -> String {
 /// Las API configuradas (las que tienen key y no quedaron apagadas en `apis.toml`), en orden,
 /// con el modelo y la URL elegidos.
 pub fn configured(client: &Client, keys: &dyn KeyStore, apis: &Apis) -> Vec<AnswerClient> {
-    PROVIDERS
+    let mut chain: Vec<_> = PROVIDERS
         .iter()
         .filter(|p| apis.enabled(p.name))
         .filter_map(|p| {
@@ -425,7 +432,9 @@ pub fn configured(client: &Client, keys: &dyn KeyStore, apis: &Apis) -> Vec<Answ
                 None => answering,
             })
         })
-        .collect()
+        .collect();
+    chain.sort_by_key(|c| apis.priority("answers", c.name()));
+    chain
 }
 
 /// La primera respuesta útil de la cadena, de a una API por vez; `None` si no hay ninguna
@@ -436,9 +445,29 @@ pub fn first_answer(
     max_tokens: usize,
     output: &Output,
 ) -> Option<Answer> {
-    chain
-        .iter()
-        .find_map(|c| c.ask(question, max_tokens, output).ok())
+    first_answer_with_penalty(
+        chain,
+        question,
+        max_tokens,
+        output,
+        crate::config::WebConfig::default()
+            .limits
+            .api_penalty_minutes,
+    )
+}
+
+pub(crate) fn first_answer_with_penalty(
+    chain: &[AnswerClient],
+    question: &str,
+    max_tokens: usize,
+    output: &Output,
+    minutes: usize,
+) -> Option<Answer> {
+    chain.iter().find_map(|c| {
+        c.client
+            .api_attempt(minutes, || c.ask(question, max_tokens, output))
+            .ok()
+    })
 }
 
 #[cfg(test)]

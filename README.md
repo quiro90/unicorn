@@ -18,7 +18,7 @@ Unicorn keeps two local memories for each project. **File memory** learns which 
 - **Agent integration:** the Manager installs a short skill in each selected client. In clients without a hook, you can ask the agent to read the skill at the start of the session so it can invoke commands such as `unicorn rg` itself. Each connector uses the events its client provides. In Claude Code, for example, `SessionStart` adds the guide to the initial context and `PreToolUse` can adapt terminal and web searches before they run. With session memory enabled, the guide can also include open topics from the project.
 - **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, `.env*` files, keys and certificates never appear in results, and session memory masks secrets (API keys, tokens, `Bearer …`, passwords, private keys) before the local model reads a conversation. Unicorn only goes online when the agent runs `unicorn web`, `curl`, `wget` or `Invoke-WebRequest`; local search and both memories never leave your machine.
 
-> **Experimental (v0.5.12).** The integration may behave differently than expected depending on the client and its version. Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.5.13).** The integration may behave differently than expected depending on the client and its version. Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## How Unicorn uses models
 

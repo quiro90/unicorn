@@ -74,6 +74,8 @@ type ProviderState struct {
 	Model       string `json:"model"`
 	URL         string `json:"url"`
 	Problem     string `json:"problem"`
+	PauseReason string `json:"pauseReason"`
+	PauseUntil  int64  `json:"pauseUntil"`
 }
 
 // currentState arma la foto: lo elegido sale del registro; sin instalación (o si una cortada no
@@ -111,13 +113,30 @@ func currentState(env environment) State {
 		}
 		out.Clients = append(out.Clients, state)
 	}
-	apis, _ := readApis(env)
+	apis, available := readApis(env)
+	if !available && !installed {
+		apis.APIs = preinstallPriority(env.home)
+	}
 	out.ApisError = apis.FileError
 	stored, err := storedProviders()
 	if err != nil {
 		out.KeysError = storeError(err, lang).Error()
 	}
-	for _, p := range providers {
+	ordered := slices.Clone(providers)
+	rank := map[string]int{}
+	info := map[string]apiInfo{}
+	for i, api := range apis.APIs {
+		// Los nombres ausentes tienen rango cero y siguen en el orden del catálogo.
+		rank[api.Name] = i - len(apis.APIs)
+		info[api.Name] = api
+	}
+	slices.SortStableFunc(ordered, func(a, b provider) int {
+		if a.stage != b.stage {
+			return int(a.stage - b.stage)
+		}
+		return rank[a.name] - rank[b.name]
+	})
+	for _, p := range ordered {
 		stage := "answer"
 		if p.stage == stageSearch {
 			stage = "search"
@@ -126,11 +145,9 @@ func currentState(env environment) State {
 			Name: p.name, Label: p.label, Stage: stage, KeyURL: p.url, HelpES: p.helpES, HelpEN: p.helpEN,
 			Account: p.account, Configured: stored[p.name],
 		}
-		for _, a := range apis.APIs {
-			if a.Name == p.name {
-				ps.Recommended, ps.Alternative, ps.Model, ps.URL, ps.Problem = a.Recommended, a.Alternative, a.Model, a.URL, a.Problem
-			}
-		}
+		a := info[p.name]
+		ps.PauseReason, ps.PauseUntil = a.PauseReason, a.PauseUntil
+		ps.Recommended, ps.Alternative, ps.Model, ps.URL, ps.Problem = a.Recommended, a.Alternative, a.Model, a.URL, a.Problem
 		out.Providers = append(out.Providers, ps)
 	}
 	if catalog, err := loadCatalog(); err == nil {

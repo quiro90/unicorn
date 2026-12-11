@@ -358,6 +358,8 @@ export interface ProviderState {
     "model": string;
     "url": string;
     "problem": string;
+    "pauseReason": string;
+    "pauseUntil": number;
 }
 
 /**

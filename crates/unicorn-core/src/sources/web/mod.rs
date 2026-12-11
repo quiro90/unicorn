@@ -34,7 +34,7 @@ use crate::config::WebConfig;
 use crate::{Candidate, Origin, Query};
 
 /// Todas las fuentes preseteadas, en el orden en que se registran: las gratuitas (en
-/// paralelo) y las de pago, que se prueban de a una en este orden (ver [`PaidChain`]).
+/// paralelo) y las de pago, en el orden predeterminado (ver [`PaidChain`]).
 /// Entre las de pago, primero las que tienen cupo gratis mensual y al final Perplexity, que
 /// solo anda con saldo.
 static SPECS: [&Spec; 8] = [
@@ -183,8 +183,6 @@ impl Request {
     }
 }
 
-/// Motivo con el que queda desactivada una fuente cuya key rechaza el servidor.
-const INVALID_KEY_REASON: &str = "invalid key";
 /// Motivo con el que queda desactivada una fuente que pidió un desafío anti-bot.
 const BOT_CHECK_REASON: &str = "asked for a bot check";
 
@@ -219,6 +217,7 @@ pub struct WebSource {
     /// Idioma primario del sistema o de `[web] language`.
     language: String,
     limit: usize,
+    api_penalty_minutes: usize,
     timeout: Duration,
     client: SourceClient,
     store: Arc<Store>,
@@ -243,11 +242,15 @@ impl WebSource {
         policy.min_interval = spec.interval;
         policy.max_parallel = spec.parallel;
         policy.robots = !spec.api;
+        if spec.paid {
+            policy.retries = 0;
+        }
         Ok(Self {
             spec,
             base: spec.base.to_owned(),
             language: language(&config.language),
             limit: config.limits.candidates,
+            api_penalty_minutes: config.limits.api_penalty_minutes,
             timeout: config.limits.timeout + TIMEOUT_GRACE,
             client: client.source(name, policy),
             store,
@@ -310,7 +313,12 @@ impl WebSource {
             Err(e) if self.spec.missing_ok && is_not_found(&e) => return Ok(vec![]),
             page => page?,
         };
-        let reply = (request.parse)(&page.text(), ctx)?;
+        let reply = (request.parse)(&page.text(), ctx).inspect_err(|_| {
+            if self.spec.paid {
+                self.client
+                    .discard_invalid(&request.url, request.body.as_deref(), &page);
+            }
+        })?;
         if let Some(wait) = reply.backoff {
             self.client.defer(wait);
         }
@@ -318,16 +326,11 @@ impl WebSource {
     }
 
     /// Anota en la salud el resultado de una búsqueda: un éxito corta la racha de timeouts
-    /// y una falla de conexión la suma; una key rechazada o un desafío anti-bot desactivan la
-    /// fuente (vuelve sola, ver `Store::health`). Los demás fallos (formato, límite, robots)
-    /// no son de la salud de la fuente.
+    /// y una falla de conexión la suma. Un desafío anti-bot desactiva la fuente nativa.
     fn record(&self, result: &Result<Vec<Hit>>) {
         let (name, hash) = (self.spec.name, self.hash());
         let _ = match result {
             Ok(_) => self.store.record_ok(name, &hash),
-            Err(e) if self.spec.auth.is_some() && is_rejected_key(e) => {
-                self.store.disable(name, &hash, INVALID_KEY_REASON)
-            }
             Err(e) if util::is_blocked(e) => self.store.disable(name, &hash, BOT_CHECK_REASON),
             Err(e) if is_connection_failure(e) => self.store.record_timeout(name, &hash),
             Err(_) => Ok(()),
@@ -354,8 +357,14 @@ impl Source for WebSource {
 
     fn search(&self, q: &Query) -> Result<Vec<Candidate>> {
         let ctx = Ctx::new(&self.base, &self.language, q.text.trim(), self.limit);
-        let result = self.hits(&ctx);
-        self.record(&result);
+        let result = if self.spec.paid {
+            self.client
+                .api_attempt(self.api_penalty_minutes, || self.hits(&ctx))
+        } else {
+            let result = self.hits(&ctx);
+            self.record(&result);
+            result
+        };
         Ok(result?
             .into_iter()
             .take(self.limit)
@@ -388,16 +397,19 @@ pub fn register(
                 source = source.with_base(url);
             }
         }
+        if source.spec.paid {
+            paid.push(source);
+            continue;
+        }
         let health = store.health(name, &source.hash())?;
         if health.disabled {
             registry.disable(SourceKind::Web, name, &health.reason);
-        } else if source.spec.paid {
-            paid.push(source);
         } else {
             registry.register(source);
         }
     }
     if !paid.is_empty() {
+        paid.sort_by_key(|s| apis.priority("search", s.name()));
         registry.register(PaidChain(paid));
     }
     Ok(())
@@ -456,10 +468,6 @@ fn net_error(e: &anyhow::Error) -> Option<&NetError> {
 
 fn is_not_found(e: &anyhow::Error) -> bool {
     matches!(net_error(e), Some(NetError::Status(404)))
-}
-
-fn is_rejected_key(e: &anyhow::Error) -> bool {
-    matches!(net_error(e), Some(NetError::Status(401 | 403)))
 }
 
 fn is_connection_failure(e: &anyhow::Error) -> bool {

@@ -65,6 +65,38 @@ func TestStateCarriesTheModelsAndProblems(t *testing.T) {
 	}
 }
 
+func TestPreinstallPriorityWithoutCLI(t *testing.T) {
+	home := t.TempDir()
+	writeText(t, apisPath(home), "[priority]\nanswers=['brave','gemini']\nsearch=['tavily','brave']\n")
+	order := preinstallPriority(home)
+	if len(order) != 2 || order[0].Name != "tavily" || order[1].Name != "brave" {
+		t.Fatal(order)
+	}
+}
+
+func TestApplyAndReloadActivePriority(t *testing.T) {
+	s, path, _ := apisServiceWith(t, `{"apis":[{"name":"gemini"},{"name":"tavily","pause_reason":"timeout","pause_until":1800000000},{"name":"brave"}]}`)
+	if err := applyProviders(t, s, ProviderRequest{Name: "gemini", Key: "g"}, ProviderRequest{Name: "tavily", Key: "t"}, ProviderRequest{Name: "brave", Key: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := readText(t, path)
+	if !strings.Contains(cfg, "search = ['tavily', 'brave']") || strings.Contains(cfg, "answers =") {
+		t.Fatal(cfg)
+	}
+	var active []string
+	for _, p := range s.State().Providers {
+		if p.Configured {
+			active = append(active, p.Name)
+		}
+		if p.Name == "tavily" && (p.PauseReason != "timeout" || p.PauseUntil != 1800000000) {
+			t.Fatal(p)
+		}
+	}
+	if strings.Join(active, ",") != "gemini,tavily,brave" {
+		t.Fatal(active)
+	}
+}
+
 func TestApplyWritesOnlyWhatIsNotRecommended(t *testing.T) {
 	s, path, checked := apisService(t)
 	err := applyProviders(t, s,
@@ -80,7 +112,7 @@ func TestApplyWritesOnlyWhatIsNotRecommended(t *testing.T) {
 			t.Fatalf("falta %q en\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "gemini") {
+	if strings.Contains(text, "[gemini]") {
 		t.Fatalf("lo recomendado no se escribe:\n%s", text)
 	}
 	if len(*checked) != 1 || (*checked)[0] != text || fileExists(path+".check") {

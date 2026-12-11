@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md) | Español
 
+## [0.5.13] - 2026-12-10
+
+### Añadido
+
+- El Manager permite ordenar las API activas dentro de cada grupo de respuestas inteligentes o de búsqueda. Si un proveedor falla, queda en pausa durante un plazo configurable de 20 minutos por defecto.
+
 ## [0.5.12] - 2026-12-10
 
 ### Cambiado

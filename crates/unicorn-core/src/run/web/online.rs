@@ -680,8 +680,15 @@ fn answer_or_wsm(q: &str, cwd: &Path, config: &Config, apis: &Apis) -> Result<St
     let chain = answers::configured(&Client::new(store()), default_store().as_ref(), apis);
     let reads = limits.top.max(limits.answer_top) + SPARE_READS;
     let (answer, gathered) = std::thread::scope(|scope| {
-        let asked =
-            scope.spawn(|| answers::first_answer(&chain, q, limits.answer_tokens, &config.output));
+        let asked = scope.spawn(|| {
+            answers::first_answer_with_penalty(
+                &chain,
+                q,
+                limits.answer_tokens,
+                &config.output,
+                limits.api_penalty_minutes,
+            )
+        });
         let gathered = gather(q, reads, config, apis);
         (asked.join().ok().flatten(), gathered)
     });

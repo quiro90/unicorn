@@ -33,7 +33,7 @@ type provider struct {
 	url     string
 }
 
-// providers en el orden en que se muestran (y, dentro de cada etapa, en que se prueban).
+// Orden predeterminado antes de que el usuario establezca sus preferencias.
 var providers = []provider{
 	{
 		name: "brave-answers", keyID: "UNICORN_KEY_BRAVE_ANSWERS", label: "Brave Answers", stage: stageAnswer, account: "brave",
@@ -123,17 +123,20 @@ type ProviderRequest struct {
 }
 
 // resolveProviders convierte lo marcado en la ventana en las elecciones del plan, en el orden
-// de providers. stored lee la clave guardada bajo un id ("" si no hay). Un proveedor sin clave
+// elegido. stored lee la clave guardada bajo un id ("" si no hay). Un proveedor sin clave
 // nueva, sin guardada y sin otra de su cuenta es un error: sin clave no funciona.
 func resolveProviders(requested []ProviderRequest, stored func(id string) (string, error), lang language) ([]choice, error) {
 	keys := map[string]string{}
-	picked := map[string]ProviderRequest{}
+
 	for _, r := range requested {
 		if _, ok := providerNamed(r.Name); !ok {
 			return nil, fmt.Errorf(lang.text("proveedor desconocido %q", "unknown provider %q"), r.Name)
 		}
+		if _, exists := keys[r.Name]; exists {
+			return nil, fmt.Errorf(lang.text("proveedor duplicado %q", "duplicate provider %q"), r.Name)
+		}
 		keys[r.Name] = strings.TrimSpace(r.Key)
-		picked[r.Name] = r
+
 	}
 	// Solo se copia la credencial de la cuenta que la persona eligió expresamente.
 	accountKey := func(p provider, source string) (string, error) {
@@ -147,12 +150,10 @@ func resolveProviders(requested []ProviderRequest, stored func(id string) (strin
 		return stored(q.keyID)
 	}
 	var out []choice
-	for _, p := range providers {
-		key, ok := keys[p.name]
-		if !ok {
-			continue
-		}
-		c := choice{provider: p, model: strings.TrimSpace(picked[p.name].Model), url: strings.TrimSpace(picked[p.name].URL)}
+	for _, r := range requested {
+		p, _ := providerNamed(r.Name)
+		key := keys[r.Name]
+		c := choice{provider: p, model: strings.TrimSpace(r.Model), url: strings.TrimSpace(r.URL)}
 		saved, err := stored(p.keyID)
 		if err != nil {
 			return nil, storeError(err, lang)
@@ -161,8 +162,8 @@ func resolveProviders(requested []ProviderRequest, stored func(id string) (strin
 		case key != "":
 			c.key = sensitive(key)
 		case saved != "":
-		case picked[p.name].ReuseFrom != "":
-			reused, err := accountKey(p, picked[p.name].ReuseFrom)
+		case r.ReuseFrom != "":
+			reused, err := accountKey(p, r.ReuseFrom)
 			if err != nil {
 				return nil, storeError(err, lang)
 			}

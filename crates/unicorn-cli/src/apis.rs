@@ -29,13 +29,22 @@ pub fn run(a: ApisArgs) -> Result<String> {
         valid?;
         return Ok(String::new());
     }
-    Ok(format!("{}\n", report(&Apis::load())))
+    Ok(format!(
+        "{}\n",
+        report(
+            &Apis::load(),
+            Some(&unicorn_core::sources::Store::open_default()?)
+        )
+    ))
 }
 
 /// El archivo sirve solo si se lee y todas sus entradas son válidas.
 fn check(apis: &Apis) -> Result<()> {
     if let Some(reason) = apis.file_error() {
         bail!("apis.toml: {reason}");
+    }
+    if let Some(problem) = apis.priority_problem() {
+        bail!("{problem}");
     }
     let names = PROVIDERS.iter().map(|p| p.name).chain(keyed_engines());
     for name in names {
@@ -47,10 +56,15 @@ fn check(apis: &Apis) -> Result<()> {
 }
 
 /// Una fila por API inteligente (en el orden de la cadena) y por motor de pago.
-fn report(apis: &Apis) -> Value {
+fn report(apis: &Apis, store: Option<&unicorn_core::sources::Store>) -> Value {
     let row = |name: &str, stage: &str, recommended: &str, alternative: &str| {
         let entry = apis.entry(name).cloned().unwrap_or_default();
+        let (reason, expires) = store
+            .and_then(|s| s.api_penalty(name).ok().flatten())
+            .unwrap_or_default();
         json!({
+            "pause_reason": reason,
+            "pause_until": expires,
             "name": name,
             "stage": stage,
             "recommended": recommended,
@@ -60,11 +74,15 @@ fn report(apis: &Apis) -> Value {
             "problem": apis.problem(name).unwrap_or_default(),
         })
     };
-    let mut rows: Vec<Value> = PROVIDERS
-        .iter()
+    let mut answers: Vec<_> = PROVIDERS.iter().collect();
+    answers.sort_by_key(|p| apis.priority("answers", p.name));
+    let mut engines: Vec<_> = keyed_engines().collect();
+    engines.sort_by_key(|name| apis.priority("search", name));
+    let rows: Vec<_> = answers
+        .into_iter()
         .map(|p| row(p.name, "answer", p.model, p.alternative.unwrap_or_default()))
+        .chain(engines.into_iter().map(|name| row(name, "search", "", "")))
         .collect();
-    rows.extend(keyed_engines().map(|name| row(name, "search", "", "")));
     json!({
         "file_error": apis.file_error().unwrap_or_default(),
         "apis": rows,
@@ -86,8 +104,36 @@ mod tests {
     }
 
     #[test]
+    fn catalog_reports_custom_order_within_each_group() {
+        let apis = Apis::parse("[priority]\nanswers=['gemini']\nsearch=['tavily']");
+        check(&apis).unwrap();
+        let catalog = report(&apis, None);
+        let names: Vec<_> = catalog["apis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "gemini",
+                "brave-answers",
+                "perplexity",
+                "openai",
+                "grok",
+                "tavily",
+                "brave",
+                "exa",
+                "perplexity-search"
+            ]
+        );
+        assert!(check(&Apis::parse("[priority]\nsearch=['gemini']")).is_err());
+    }
+
+    #[test]
     fn without_a_file_it_lists_the_recommended_and_alternative_models() {
-        let r = report(&Apis::default());
+        let r = report(&Apis::default(), None);
         assert_eq!(r["file_error"], "");
         let openai = row(&r, "openai");
         assert_eq!(
@@ -127,7 +173,7 @@ mod tests {
         let apis = Apis::parse(
             "[openai]\nmodel = \"gpt-6.1-terra\"\n[grok]\nmodel = \"\"\n[claude]\nmodel = \"x\"",
         );
-        let r = report(&apis);
+        let r = report(&apis, None);
         assert_eq!(row(&r, "openai")["model"], "gpt-6.1-terra");
         assert!(
             row(&r, "grok")["problem"]
@@ -139,7 +185,7 @@ mod tests {
         assert!(check(&apis).unwrap_err().to_string().contains("[grok]"));
 
         let broken = Apis::parse("[openai");
-        assert_ne!(report(&broken)["file_error"], "");
+        assert_ne!(report(&broken, None)["file_error"], "");
         assert!(check(&broken).is_err());
         assert!(check(&Apis::parse("[openai]\nmodel = \"gpt-6.1-terra\"")).is_ok());
     }

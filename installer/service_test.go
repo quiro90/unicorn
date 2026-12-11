@@ -220,7 +220,7 @@ func TestResolveProvidersOrderAndReuse(t *testing.T) {
 		names = append(names, fmt.Sprintf("%s=%s", c.provider.name, string(c.key)))
 	}
 	// gemini con su clave; perplexity conserva la guardada; la búsqueda la copia
-	if want := "gemini=g,perplexity=,perplexity-search=p-1"; strings.Join(names, ",") != want {
+	if want := "perplexity-search=p-1,gemini=g,perplexity="; strings.Join(names, ",") != want {
 		t.Errorf("elecciones: %v", names)
 	}
 	for _, source := range []string{"", "gemini", "perplexity-search"} {

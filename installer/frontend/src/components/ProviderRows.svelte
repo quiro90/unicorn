@@ -12,6 +12,35 @@
   import ConfirmDialog, { type Confirmation } from './ConfirmDialog.svelte'
   import Icon from './Icon.svelte'
 
+  import { onMount } from 'svelte'
+
+  let dragging = $state<ProviderState | null>(null)
+  let now = $state(Date.now())
+  onMount(() => {
+    const timer = setInterval(() => now = Date.now(), 1000)
+    return () => clearInterval(timer)
+  })
+
+  function active(p: ProviderState) {
+    return app.draft.providers.has(p.name) && !app.state?.apisError && !p.problem
+  }
+
+  function groupRows(stage: string) {
+    const rows = providers.filter((p) => p.stage === stage)
+    const rank = (p: ProviderState) => active(p) ? app.draft.priority.indexOf(p.name) : app.draft.priority.length
+    return rows.sort((a, b) => rank(a) - rank(b))
+  }
+
+  function move(source: ProviderState, target: ProviderState) {
+    if (source.stage !== target.stage || source.name === target.name ||
+        !active(source) || !active(target)) return
+    const order = [...app.draft.priority]
+    const index = order.indexOf(target.name)
+    order.splice(order.indexOf(source.name), 1)
+    order.splice(index, 0, source.name)
+    app.draft.priority = order
+  }
+
   type Option = 'recommended' | 'alternative' | 'custom'
 
   let editing = $state<ProviderState | null>(null)
@@ -113,6 +142,7 @@
       await ManagerService.ResetApis(names)
       for (const name of names.length ? names : providers.map((p) => p.name)) app.draft.choices.set(name, { model: '', url: '' })
       await app.load(true)
+      if (!names.length) app.draft.priority = (app.state?.providers ?? []).map((p) => p.name)
       option = 'recommended'
       customModel = customUrl = ''
       if (editing) editing = providers.find((p) => p.name === editing?.name) ?? null
@@ -139,12 +169,29 @@
 
 {#snippet rows(stage: string)}
   <div class="list">
-    {#each providers.filter((p) => p.stage === stage) as p (p.name)}
+    {#each groupRows(stage) as p (p.name)}
       {@const s = status(p)}
-      <div class="listrow">
+      <div class="listrow" role="group"
+        ondragover={(e) => { if (dragging?.stage === stage && active(p)) e.preventDefault() }}
+        ondrop={(e) => { e.preventDefault(); if (dragging) move(dragging, p); dragging = null }}>
+        {#if active(p)}
+          <button type="button" class="grip" draggable="true" aria-label={app.t('Mover ' + p.label, 'Move ' + p.label)}
+            ondragstart={(e) => { dragging = p; e.dataTransfer?.setData('text/plain', p.name) }}
+            ondragend={() => dragging = null}
+            onkeydown={(e) => {
+              if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+              e.preventDefault()
+              const movable = groupRows(stage).filter(active)
+              const target = movable[movable.indexOf(p) + (e.key === 'ArrowUp' ? -1 : 1)]
+              if (target) move(p, target)
+            }}>⠿</button>
+        {/if}
         <span class="tile-icon">{initials(p.label)}</span>
         <div class="body">
           <div class="provider-name"><h3>{p.label}</h3><span class="tag" class:neutral={s.neutral} class:warn={s.warn}>{s.text}</span></div>
+          {#if app.draft.providers.has(p.name) && p.pauseUntil * 1000 > now}
+            <small>{app.t('En pausa hasta', 'Paused until')} {new Date(p.pauseUntil * 1000).toLocaleString(app.lang)} · {p.pauseReason}</small>
+          {/if}
           <button type="button" class="mutedlink" onclick={() => Browser.OpenURL(p.keyUrl)}>{app.t('Obtener clave', 'Get a key')}<Icon name="external" /></button>
         </div>
         <button type="button" class="btn small" onclick={() => open(p)}>
@@ -247,5 +294,7 @@
 <ConfirmDialog bind:request={confirm} />
 
 <style>
+  .grip { flex: none; cursor: grab; padding: 4px; color: inherit; background: transparent; border: 0 }
+  .grip:active { cursor: grabbing }
   .problem { margin: 12px 0 0 }
 </style>

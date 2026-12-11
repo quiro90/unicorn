@@ -318,7 +318,54 @@ struct Raw {
     page: Page,
 }
 
+fn request_key(url: &str, body: Option<&str>) -> String {
+    match body {
+        Some(body) => format!(
+            "{url}#{:032x}",
+            xxhash_rust::xxh3::xxh3_128(body.as_bytes())
+        ),
+        None => url.to_owned(),
+    }
+}
+
 impl SourceClient {
+    /// Un contenido inválido no debe renovar la pausa al volver a intentar la misma consulta.
+    pub(super) fn discard_invalid(&self, url: &str, body: Option<&str>, page: &Page) {
+        let _ =
+            self.client
+                .0
+                .store
+                .discard_response(&self.name, &request_key(url, body), &page.body);
+    }
+
+    pub(super) fn api_attempt<T>(
+        &self,
+        minutes: usize,
+        request: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let store = &self.client.0.store;
+        if let Some((reason, until)) = store.api_penalty(&self.name)? {
+            anyhow::bail!("{} paused until {until}: {reason}", self.name);
+        }
+        let result = request();
+        if let Err(error) = &result {
+            let mut duration = Duration::from_secs(minutes as u64 * 60);
+            let reason = match error.downcast_ref::<NetError>() {
+                Some(NetError::Timeout) => "timeout",
+                Some(NetError::Status(401 | 403)) => "invalid key",
+                Some(NetError::Status(402 | 432)) => "quota exhausted",
+                Some(NetError::RateLimited { wait }) => {
+                    duration = duration.max(*wait);
+                    "rate limited or unavailable"
+                }
+                Some(_) => "request failed",
+                None => "invalid or empty response",
+            };
+            store.pause_api(&self.name, reason, duration)?;
+        }
+        result
+    }
+
     /// Autentica las peticiones de esta fuente con la cabecera `name: value`. Solo se envía
     /// al origen pedido: ni a los redirects ni a `robots.txt`.
     pub fn with_auth(mut self, name: &'static str, value: &str) -> Self {
@@ -364,10 +411,7 @@ impl SourceClient {
     fn fetch_page(&self, url: &str, body: Option<&str>) -> Result<Page> {
         let shared = &self.client.0;
         let caching = !self.policy.cache_ttl.is_zero();
-        let key = match body {
-            Some(b) => format!("{url}#{:032x}", xxhash_rust::xxh3::xxh3_128(b.as_bytes())),
-            None => url.to_owned(),
-        };
+        let key = request_key(url, body);
         // la caché es una ayuda: si no se puede leer o escribir (solo lectura, sandbox) se sigue sin ella
         if caching && let Some(hit) = shared.store.cache_get(&self.name, &key).ok().flatten() {
             crate::stats::note_cache(1, 0);
@@ -573,13 +617,42 @@ impl SourceClient {
     }
 }
 
+/// El proveedor puede indicar segundos o una fecha HTTP en GMT.
+fn retry_delay(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let fields: Vec<_> = value.split_ascii_whitespace().collect();
+    let [_, day, month, year, clock, "GMT"] = fields.as_slice() else {
+        return None;
+    };
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = months.iter().position(|m| m == month)? + 1;
+    let date = crate::calendar::parse_date(&format!("{year}-{month:02}-{day}"))?;
+    let mut parts = clock.split(':');
+    let hours: u8 = parts.next()?.parse().ok()?;
+    let minutes: u8 = parts.next()?.parse().ok()?;
+    let seconds: u8 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || hours > 23 || minutes > 59 || seconds > 59 {
+        return None;
+    }
+    let expiry = date * crate::calendar::DAY_SECS
+        + i64::from(hours) * 3600
+        + i64::from(minutes) * 60
+        + i64::from(seconds);
+    Some(Duration::from_secs(
+        (expiry - crate::walk::unix_now() as i64).max(0) as u64,
+    ))
+}
+
 /// Estado, `Retry-After` y cuerpo (con tope) de una respuesta.
 fn read_raw(response: ureq::http::Response<ureq::Body>, max_bytes: usize) -> std::io::Result<Raw> {
     let status = response.status().as_u16();
     let header = |name| response.headers().get(name).and_then(|v| v.to_str().ok());
-    let retry_after = header("retry-after")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_secs);
+    let retry_after = header("retry-after").and_then(retry_delay);
     let declared = header("content-type").map(str::to_owned);
     let content_type = declared.as_deref().map(|v| {
         let mime = v.split(';').next().unwrap_or_default();

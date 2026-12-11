@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 )
 
 // <home>/apis.toml guarda el modelo y la URL que la persona eligió para cada API inteligente y
@@ -24,6 +25,8 @@ type apiInfo struct {
 	Model       string `json:"model"`
 	URL         string `json:"url"`
 	Problem     string `json:"problem"`
+	PauseReason string `json:"pause_reason"`
+	PauseUntil  int64  `json:"pause_until"`
 }
 
 // readApis pide el estado a unicorn; sin binario (antes de instalar) no hay nada que mostrar y
@@ -34,6 +37,33 @@ func readApis(env environment) (apisReport, bool) {
 		return apisReport{}, false
 	}
 	return report, true
+}
+
+// En una instalación nueva puede existir un orden elegido antes de copiar el CLI.
+func preinstallPriority(home string) []apiInfo {
+	cfg, err := readApisFile(home)
+	if err != nil {
+		return nil
+	}
+	priority, _ := cfg["priority"].(map[string]any)
+	var ordered []apiInfo
+	for group, stage := range map[string]stage{"answers": stageAnswer, "search": stageSearch} {
+		items, _ := priority[group].([]any)
+		var names []string
+		for _, item := range items {
+			name, _ := item.(string)
+			p, ok := providerNamed(name)
+			if !ok || p.stage != stage || slices.Contains(names, name) {
+				names = nil
+				break
+			}
+			names = append(names, name)
+		}
+		for _, name := range names {
+			ordered = append(ordered, apiInfo{Name: name})
+		}
+	}
+	return ordered
 }
 
 // writeApis deja en apis.toml lo elegido para cada proveedor del plan y borra la entrada de los
@@ -59,6 +89,27 @@ func writeApis(plan Plan, env environment, ui UI) error {
 				cfg[p.name] = entry
 			}
 		}
+	}
+	priority := map[string]any{}
+	for group, stage := range map[string]stage{"answers": stageAnswer, "search": stageSearch} {
+		var ordered, defaults []string
+		for _, c := range plan.Providers {
+			if c.provider.stage == stage {
+				ordered = append(ordered, c.provider.name)
+			}
+		}
+		for _, p := range providers {
+			if _, ok := chosen[p.name]; ok && p.stage == stage {
+				defaults = append(defaults, p.name)
+			}
+		}
+		if !slices.Equal(ordered, defaults) {
+			priority[group] = ordered
+		}
+	}
+	delete(cfg, "priority")
+	if len(priority) > 0 {
+		cfg["priority"] = priority
 	}
 	return saveApis(env, cfg)
 }

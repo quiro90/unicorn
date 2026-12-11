@@ -40,6 +40,8 @@ pub struct Entry {
 /// `apis.toml` leído y validado.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Apis {
+    priority_problems: BTreeMap<String, String>,
+    priority: BTreeMap<String, Vec<String>>,
     entries: BTreeMap<String, Entry>,
     problems: BTreeMap<String, String>,
     unknown: Vec<String>,
@@ -69,6 +71,10 @@ impl Apis {
         };
         let mut apis = Self::default();
         for (name, value) in table {
+            if name == "priority" {
+                apis.read_priority(&value);
+                continue;
+            }
             let Some(kind) = kind(&name) else {
                 apis.unknown.push(name);
                 continue;
@@ -84,6 +90,41 @@ impl Apis {
             }
         }
         apis
+    }
+
+    fn read_priority(&mut self, value: &toml::Value) {
+        let Some(groups) = value.as_table() else {
+            self.priority_problems
+                .insert("priority".into(), "expected a table".into());
+            return;
+        };
+        for (group, value) in groups {
+            match provider_order(group, value) {
+                Some(names) => {
+                    self.priority.insert(group.clone(), names);
+                }
+                None => {
+                    self.priority_problems.insert(
+                        format!("priority.{group}"),
+                        "expected unique provider IDs from this group".into(),
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn priority_problem(&self) -> Option<String> {
+        self.priority_problems
+            .iter()
+            .next()
+            .map(|(key, problem)| format!("{key}: {problem}"))
+    }
+
+    pub fn priority(&self, group: &str, name: &str) -> usize {
+        self.priority
+            .get(group)
+            .and_then(|names| names.iter().position(|p| p == name))
+            .unwrap_or(usize::MAX)
     }
 
     fn unreadable(reason: String) -> Self {
@@ -125,16 +166,41 @@ impl Apis {
                 "-- {FILE} unreadable: smart answers and paid engines disabled; reset it in Unicorn Manager"
             ));
         }
+        let order_notice = self
+            .priority_problem()
+            .map(|problem| format!("-- {FILE}: {problem}; using default priority"));
         if self.problems.is_empty() {
-            return None;
+            return order_notice;
         }
         let names: Vec<&str> = self.problems.keys().map(String::as_str).collect();
         let what = if names.len() == 1 { "entry" } else { "entries" };
-        Some(format!(
+        let mut notice = format!(
             "-- {FILE}: {} disabled (invalid {what}); reset it in Unicorn Manager",
             names.join(", ")
-        ))
+        );
+        if let Some(priority) = order_notice {
+            notice.push('\n');
+            notice.push_str(&priority);
+        }
+        Some(notice)
     }
+}
+
+fn provider_order(group: &str, value: &toml::Value) -> Option<Vec<String>> {
+    let available: Vec<_> = match group {
+        "answers" => PROVIDERS.iter().map(|provider| provider.name).collect(),
+        "search" => web::keyed().collect(),
+        _ => return None,
+    };
+    let mut order = Vec::new();
+    for item in value.as_array()? {
+        let name = item.as_str()?;
+        if !available.contains(&name) || order.iter().any(|existing| existing == name) {
+            return None;
+        }
+        order.push(name.to_owned());
+    }
+    Some(order)
 }
 
 /// Qué acepta cada sección.
@@ -218,6 +284,25 @@ fn url(text: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_priority_falls_back_only_for_its_group() {
+        for invalid in [
+            r#"["gemini","gemini"]"#,
+            r#"["tavily"]"#,
+            r#"["unknown"]"#,
+            "1",
+        ] {
+            let apis = Apis::parse(&format!(
+                "[priority]\nanswers = {invalid}\nsearch = ['tavily']"
+            ));
+            assert!(apis.priority_problem().is_some());
+            assert!(apis.enabled("gemini"));
+            assert_eq!(apis.priority("answers", "gemini"), usize::MAX);
+            assert_eq!(apis.priority("search", "tavily"), 0);
+            assert_eq!(apis.priority("search", "brave"), usize::MAX);
+        }
+    }
 
     #[test]
     fn without_a_file_everything_is_enabled_and_nothing_is_chosen() {

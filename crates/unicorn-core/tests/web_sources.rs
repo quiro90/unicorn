@@ -4,8 +4,9 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use unicorn_core::config::{Config, Output, WebConfig};
 use unicorn_core::sources::answers::{AnswerClient, PROVIDERS, configured, first_answer};
@@ -34,15 +35,32 @@ struct Server {
 
 impl Server {
     fn start(routes: &[(&str, &str)]) -> Self {
-        Self::serve(routes, None)
+        Self::serve(routes, None, None)
     }
 
     /// Servidor que responde `status` a todo (una key rechazada, por ejemplo).
     fn rejecting(status: u16) -> Self {
-        Self::serve(&[], Some(status))
+        Self::serve(&[], Some(status), None)
     }
 
-    fn serve(routes: &[(&str, &str)], reject: Option<u16>) -> Self {
+    fn held(
+        routes: &[(&str, &str)],
+        reject: Option<u16>,
+    ) -> (Self, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (started, observed) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        (
+            Self::serve(routes, reject, Some((started, resume))),
+            observed,
+            release,
+        )
+    }
+
+    fn serve(
+        routes: &[(&str, &str)],
+        reject: Option<u16>,
+        mut gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    ) -> Self {
         let routes: Vec<(String, Vec<u8>)> = routes
             .iter()
             .map(|(prefix, file)| ((*prefix).to_owned(), fixture(file)))
@@ -82,6 +100,10 @@ impl Server {
                 let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
                 seen.lock().unwrap().push(path.clone());
                 seen_heads.lock().unwrap().push(head.to_lowercase());
+                if let Some((started, resume)) = gate.take() {
+                    let _ = started.send(());
+                    let _ = resume.recv_timeout(Duration::from_secs(3));
+                }
                 let body = routes
                     .iter()
                     .find(|(prefix, _)| path.starts_with(prefix.as_str()))
@@ -583,6 +605,74 @@ url = \"{}\"",
 }
 
 #[test]
+fn custom_priority_runs_one_provider_per_group_until_success_or_failure() {
+    let (openai, answer_started, release_answer) = Server::held(&[], Some(402));
+    let (tavily, search_started, release_search) =
+        Server::held(&[("/search", "tavily.json")], None);
+    let (native, native_started, release_native) = Server::held(&[], Some(404));
+    let gemini = Server::start(&[("/v1beta/models/", "answer_gemini.json")]);
+    let brave = Server::start(&[("/res/v1/web/search", "brave.json")]);
+    let keys = MemoryKeyStore::default()
+        .with(BRAVE_ID, "b")
+        .with("UNICORN_KEY_TAVILY", "t")
+        .with("UNICORN_KEY_GEMINI", "g")
+        .with("UNICORN_KEY_OPENAI", "o");
+    let apis = Apis::parse(&format!(
+        r#"
+        [priority]
+        answers = ["grok", "openai"]
+        search = ["exa", "tavily"]
+        [tavily]
+        url = "{}"
+        [openai]
+        url = "{}"
+        [gemini]
+        url = "{}"
+        [brave]
+        url = "{}"
+    "#,
+        tavily.base, openai.base, gemini.base, brave.base
+    ));
+    let store = store();
+    let client = Client::with_loopback(Arc::clone(&store), true);
+    let chain = configured(&client, &keys, &apis);
+    assert_eq!(
+        chain.iter().map(AnswerClient::name).collect::<Vec<_>>(),
+        ["openai", "gemini"]
+    );
+    let mut registry = Registry::new();
+    registry.register(source("hackernews", &native));
+    register_web(&mut registry, &client, store, &config(), &keys, &apis).unwrap();
+    let mut q = Query::new("rust");
+    q.paths.clear();
+    q.web = vec![PAID_CHAIN.into(), "hackernews".into()];
+    thread::scope(|scope| {
+        let answer = scope.spawn(|| first_answer(&chain, "rust", 100, &Output::default()));
+        let search = scope.spawn(|| registry.retrieve(&q, Arc::new(NoLocal)));
+        for started in [answer_started, search_started, native_started] {
+            started.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        assert!(gemini.requests().is_empty());
+        assert!(brave.requests().is_empty());
+        release_search.send(()).unwrap();
+        release_native.send(()).unwrap();
+        assert!(!search.join().unwrap().unwrap().ranked.is_empty());
+        assert!(brave.requests().is_empty());
+        assert!(gemini.requests().is_empty());
+        release_answer.send(()).unwrap();
+        assert_eq!(answer.join().unwrap().unwrap().provider, "gemini");
+    });
+    assert_eq!(
+        first_answer(&chain, "another question", 100, &Output::default())
+            .unwrap()
+            .provider,
+        "gemini"
+    );
+    assert_eq!(openai.requests().len(), 1);
+    assert_eq!(gemini.requests().len(), 2);
+}
+
+#[test]
 fn brave_reads_web_results_and_sends_the_key_only_in_the_header() {
     const KEY: &str = "test-key-12345";
     let server = Server::start(&[("/res/v1/web/search", "brave.json")]);
@@ -602,9 +692,10 @@ fn a_rejected_key_disables_brave_with_a_clear_reason() {
         let store = store();
         let source = brave(&server, Arc::clone(&store), "bad-key");
         assert!(search(&source, "rust").is_err());
-        let health = store.health("brave", &source.hash()).unwrap();
-        assert!(health.disabled, "{status}");
-        assert_eq!(health.reason, "invalid key");
+        let (reason, _) = store.api_penalty("brave").unwrap().unwrap();
+        assert_eq!(reason, "invalid key");
+        assert!(search(&source, "different query").is_err());
+        assert_eq!(server.requests().len(), 1);
     }
 }
 
@@ -735,6 +826,37 @@ fn exa_posts_a_lite_search_and_joins_the_highlights() {
         ),
         "{head}"
     );
+}
+
+#[test]
+fn empty_search_hits_advance_without_pausing_the_engine() {
+    let empty = Server::start(&[("/search", "empty_search.json")]);
+    let brave = Server::start(&[("/res/v1/web/search", "brave.json")]);
+    let store = store();
+    let chain = PaidChain::new(vec![
+        paid("tavily", &empty, Arc::clone(&store)),
+        paid("brave", &brave, Arc::clone(&store)),
+    ]);
+    for query in ["first term", "another term"] {
+        assert_eq!(chain.search(&Query::new(query)).unwrap().len(), 2);
+        assert!(store.api_penalty("tavily").unwrap().is_none());
+    }
+    assert_eq!(empty.requests().len(), 2);
+    assert_eq!(brave.requests().len(), 2);
+}
+
+#[test]
+fn malformed_answer_is_not_reused_from_cache() {
+    let server = Server::start(&[("/v1/responses", "empty_search.json")]);
+    let client = answering("openai", &server);
+    for _ in 0..2 {
+        assert!(
+            client
+                .ask("same question", 100, &Output::default())
+                .is_err()
+        );
+    }
+    assert_eq!(server.requests().len(), 2);
 }
 
 #[test]

@@ -85,6 +85,7 @@
     'web.answer_suggestions': ['Fuentes en una línea', 'One-line sources', 'Con respuesta de API: resultados extra solo con título y enlace.', 'With an API answer: extra results with title and link only.'],
     'web.answer_content_tokens': ['Extractos junto a la API', 'Excerpts next to the API', 'Con respuesta de API: tokens de los extractos de las fuentes.', 'With an API answer: tokens of the source excerpts.'],
     'web.candidates': ['Candidatos por fuente', 'Candidates per source', 'Cuántos resultados se piden a cada fuente web antes de ordenarlos.', 'How many results are requested from each web source before ranking.'],
+    'web.api_penalty_minutes': ['Pausa tras fallo de API', 'API failure pause', 'Minutos antes de volver a consultar el proveedor.', 'Minutes before trying the provider again.'],
     'web.timeout_secs': ['Tiempo por fuente', 'Time per source', 'Segundos que se espera a cada fuente web.', 'Seconds to wait for each web source.'],
     'web.page_bytes': ['Tamaño de una página', 'Page size', 'Cuánto se descarga de una página como mucho.', 'How much of a page is downloaded at most.'],
   }

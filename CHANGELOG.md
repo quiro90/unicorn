@@ -2,6 +2,12 @@
 
 English | [Español](CHANGELOG.ES.md)
 
+## [0.5.13] - 2026-12-10
+
+### Added
+
+- Active smart APIs and search APIs can be reordered within their groups in Unicorn Manager. A failing provider pauses for 20 minutes by default. The duration is configurable.
+
 ## [0.5.12] - 2026-12-10
 
 ### Changed

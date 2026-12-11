@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS cache (
     expires   INTEGER NOT NULL,
     PRIMARY KEY (source, request)
 );
+CREATE TABLE IF NOT EXISTS api_penalty (
+    source TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    expires INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS health (
     source   TEXT PRIMARY KEY,
     disabled INTEGER NOT NULL,
@@ -80,6 +85,7 @@ fn prepare(conn: &mut Connection) -> Result<()> {
     if version != SCHEMA_VERSION {
         tx.execute_batch(
             "DROP TABLE IF EXISTS cache;
+             DROP TABLE IF EXISTS api_penalty;
              DROP TABLE IF EXISTS health;",
         )?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -134,8 +140,38 @@ impl Store {
         Ok(())
     }
 
+    pub fn api_penalty(&self, source: &str) -> Result<Option<(String, i64)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT reason, expires FROM api_penalty WHERE source = ?1 AND expires > ?2",
+                params![source, now()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub(super) fn pause_api(&self, source: &str, reason: &str, duration: Duration) -> Result<()> {
+        let expires = now().saturating_add(i64::try_from(duration.as_secs()).unwrap_or(i64::MAX));
+        self.conn().execute(
+            "INSERT INTO api_penalty VALUES (?1, ?2, ?3) ON CONFLICT(source) DO UPDATE
+             SET expires = excluded.expires, reason = excluded.reason WHERE excluded.expires >= api_penalty.expires",
+            params![source, reason, expires],
+        )?;
+        Ok(())
+    }
+
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// La comparación del cuerpo conserva cualquier respuesta nueva escrita en paralelo.
+    pub(super) fn discard_response(&self, source: &str, request: &str, body: &[u8]) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM cache WHERE source = ?1 AND request = ?2 AND body = ?3",
+            params![source, request, body],
+        )?;
+        Ok(())
     }
 
     /// Respuesta vigente de `request` en `source`, si la hay.
@@ -271,6 +307,31 @@ mod tests {
 
     fn store() -> Store {
         Store::open(Path::new(":memory:")).unwrap()
+    }
+
+    #[test]
+    fn api_penalty_survives_reopen_and_shorter_overlapping_failures() {
+        let path = std::env::temp_dir().join(format!("unicorn-penalty-{}.db", std::process::id()));
+        let store = Store::open(&path).unwrap();
+        store
+            .pause_api("brave", "rate limited", Duration::from_secs(3600))
+            .unwrap();
+        let second = Store::open(&path).unwrap();
+        second
+            .pause_api("brave", "timeout", Duration::from_secs(60))
+            .unwrap();
+        let (reason, until) = second.api_penalty("brave").unwrap().unwrap();
+        assert_eq!(reason, "rate limited");
+        assert!(until >= now() + 3598);
+        assert!(second.api_penalty("brave-answers").unwrap().is_none());
+        store
+            .conn()
+            .execute("UPDATE api_penalty SET expires = ?1", [now()])
+            .unwrap();
+        assert!(second.api_penalty("brave").unwrap().is_none());
+        drop(second);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -249,6 +249,7 @@ impl Default for Sessions {
 /// Límites por fuente web.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebLimits {
+    pub api_penalty_minutes: usize,
     /// Candidatos máximos por fuente.
     pub candidates: usize,
     pub timeout: Duration,
@@ -273,6 +274,7 @@ pub struct WebLimits {
 impl Default for WebLimits {
     fn default() -> Self {
         Self {
+            api_penalty_minutes: 20,
             candidates: 10,
             timeout: Duration::from_secs(5),
             page_bytes: 4 * 1024 * 1024,

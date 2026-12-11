@@ -21,7 +21,7 @@ En [reduccion.md](reduccion.md): limpieza, puntaje, selección, contexto y presu
 
 ## WSM: el motor de búsqueda propio (`run/web/online.rs::gather`)
 
-1. Busca en los motores registrados: los **gratuitos** en paralelo y los **de pago** de a uno (`sources/web/mod.rs::PaidChain`: el primero que trae resultados corta; si falla o viene vacío, el siguiente). Orden: Brave Search → Tavily → Exa → Perplexity Search; primero los que tienen cupo gratis mensual y al final Perplexity, que solo funciona con saldo. Si un motor hace varias peticiones (Wikipedia en dos idiomas), una que falla no tira lo que trajeron las otras, y las URLs repetidas se descartan (`WebSource::hits`).
+1. Busca en los motores registrados: los **gratuitos** en paralelo y los **de pago** de a uno (`sources/web/mod.rs::PaidChain`: el primero que trae resultados corta; si falla o viene vacío, el siguiente). Orden predeterminado: Brave Search → Tavily → Exa → Perplexity Search; primero los que tienen cupo gratis mensual y al final Perplexity, que solo funciona con saldo. Si un motor hace varias peticiones (Wikipedia en dos idiomas), una que falla no tira lo que trajeron las otras, y las URLs repetidas se descartan (`WebSource::hits`).
 2. Une por URL y ordena por relevancia (`by_relevance`): el orden de los motores, las palabras de la pregunta que aparecen y la similitud con **Blink multilingüe** (ver [semantica.md](semantica.md)). Un resultado sin ninguna palabra en común y con similitud baja (`UNRELATED_SIMILARITY`, 0,2) se descarta como ajeno; una coincidencia exacta nunca.
 3. Lee en paralelo las mejores páginas (las del top más 2 de repuesto, por si alguna no tiene texto) y arma los extractos.
 
@@ -40,7 +40,7 @@ Las fuentes con API no consultan `robots.txt` (`Spec.api`); las páginas sí. Si
 
 ## API inteligentes (`sources/answers.rs`)
 
-En orden, de a una: **Brave Answers → Google Gemini → Perplexity → OpenAI → Grok**. Solo las que tienen clave; la primera con texto corta la cadena y un error, un tiempo agotado (25 s) o una respuesta vacía pasa a la siguiente. Cada una devuelve texto y citas (`Answer {provider, text, citations}`); `tidy` limpia el Markdown y corta en `answer_tokens`.
+De a una, en este orden predeterminado: **Brave Answers → Google Gemini → Perplexity → OpenAI → Grok**. Solo las que tienen clave; la primera con texto corta la cadena y un error, un tiempo agotado (25 s) o una respuesta vacía pasa a la siguiente. Cada una devuelve texto y citas (`Answer {provider, text, citations}`); `tidy` limpia el Markdown y corta en `answer_tokens`.
 
 | Proveedor | Id de la clave | Recomendado | Alternativa | Formato |
 |---|---|---|---|---|
@@ -51,6 +51,12 @@ En orden, de a una: **Brave Answers → Google Gemini → Perplexity → OpenAI 
 | `grok` | `UNICORN_KEY_GROK` | `grok-4.7` | — | Responses con búsqueda web |
 
 El recomendado es el modelo más liviano y reciente que busca bien; la alternativa es la otra opción que ofrece el Manager. En Perplexity se elige un nivel de `effort` (`fast`, `low`, `medium`, `high`, `xhigh`, `ultra`) y Perplexity pone el modelo; cualquier otro valor se manda como `model` (`openai/gpt-6-luna`). Copilot no está: no tiene API de búsqueda para terceros.
+
+## Prioridad y pausas de las API
+
+Las dos cadenas se ejecutan en paralelo con las fuentes nativas disponibles. En `~/.unicorn/apis.toml`, la tabla opcional `[priority]` admite, por ejemplo, `answers = ["gemini", "brave-answers"]` y `search = ["tavily", "brave"]`. Cada lista ordena solo su grupo. Los proveedores omitidos siguen en orden predeterminado. Solo participan los habilitados con clave. Una lista inválida usa el orden predeterminado de su grupo.
+
+Un fallo de la API, un timeout o una respuesta inteligente vacía deja al proveedor en pausa y se prueba el siguiente. `[web] api_penalty_minutes` en `unicorn.toml` admite de 1 a 1440 minutos (20 por defecto). Una espera mayor indicada por el servidor prevalece. El vencimiento se guarda por proveedor en `tmp/sources.db`. Una búsqueda válida sin coincidencias pasa al siguiente motor sin pausa. La lectura de páginas y la salud de los motores nativos son independientes.
 
 ## Modelo y URL de cada API (`sources/apis.rs`, `~/.unicorn/apis.toml`)
 
@@ -86,7 +92,7 @@ url = "https://mi-proxy.dev/brave"
 | `mod.rs` | trait `Source`; `Document {url, title, content, anchors, warnings, images, links, json}` (`url` conserva el `#ancla` pedido) |
 | `registry.rs`, `merge.rs`, `rank.rs` | registro, consulta en paralelo con timeout, RRF entre fuentes con dedup por URL, BM25F título (2) + descripción (1) |
 | `net.rs`, `robots.rs`, `guard.rs` | `ureq` + rustls: UA, transcodificación a UTF-8 (BOM, `charset` del header o `<meta>`, `encoding_rs`), limitador por fuente, backoff 429/`Retry-After`, tope de bytes, `robots.txt` (24 h) y bloqueo de direcciones internas; `post_json` para las API (caché por URL + hash del cuerpo, sin redirects) |
-| `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL y salud de cada fuente: la desactivan una key rechazada, un desafío anti-bot o varios timeouts seguidos, y vuelve sola tras 1 h |
+| `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL y salud de cada fuente: las API guardan el vencimiento de su pausa; las nativas vuelven tras 1 h por desafío anti-bot o varios timeouts seguidos |
 | `keys.rs` | claves del almacén seguro; `Auth` (cabecera, prefijo e id), compartida por motores y API |
 | `apis.rs` | `apis.toml`: modelo y URL elegidos, validados por sección |
 | `local.rs` | `LocalSource`: la búsqueda local como una fuente más del registro |
@@ -100,7 +106,7 @@ Con `dev-log` ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir
 
 - `keys::Auth::key` resuelve el id fijo de cada proveedor con `keys::resolve(store, id)`: primero la variable de entorno `id` y después el almacén del SO (`keyring`); un error equivale a "sin clave". Rust solo lee; escribe el instalador (`go-keyring Set("unicorn", id, clave)`).
 - Cada proveedor tiene su id (tablas de arriba). El instalador guarda cada clave bajo ese id; reutilizar la de la otra etapa de la misma cuenta (Brave, Perplexity) es copiarla.
-- Un motor o una API sin clave ni aparece; un 401/403 desactiva el motor. La clave no entra en la URL, la caché, `robots.txt`, `sources.db`, los logs ni la salida.
+- Un motor o una API sin clave ni aparece; un 401/403 pone en pausa al proveedor. La clave no entra en la URL, la caché, `robots.txt`, `sources.db`, los logs ni la salida.
 
 ## Seguridad
 
