@@ -5,6 +5,7 @@
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { IconName } from '../lib/icons'
   import Icon from '../components/Icon.svelte'
+  import Toggle from '../components/Toggle.svelte'
   import Logo from '../components/Logo.svelte'
   import Note from '../components/Note.svelte'
   import AgentCards from '../components/AgentCards.svelte'
@@ -143,10 +144,8 @@
           <span class="tile-icon"><Icon name="terminal" /></span>
           <div class="body"><h3>{app.t('PATH del usuario', 'User PATH')}</h3><p>{app.t('unicorn y unicorn-manager quedan disponibles desde una terminal nueva; los hooks lo necesitan.', 'unicorn and unicorn-manager are available from a new terminal; hooks need it.')}</p></div>
         </div>
-        <div class="listrow">
-          <span class="tile-icon"><Icon name="link" /></span>
-          <div class="body"><h3>{app.t('Acceso directo en el Escritorio y en el menú', 'Shortcut on the Desktop and in the menu')}</h3><p>{app.t('Al Manager que queda en', 'To the Manager kept in')} <span class="mono">{app.state?.bin}</span>: {app.t('es el único que se usa.', 'it is the only one used.')}</p></div>
-        </div>
+        {@render shortcutRow('menu', app.t('Acceso en el menú', 'Menu shortcut'), app.t('En el menú del sistema, al Manager que queda en', 'In the system menu, to the Manager kept in'))}
+        {@render shortcutRow('desktop', app.t('Acceso en el Escritorio', 'Desktop shortcut'), app.t('En el Escritorio, al Manager que queda en', 'On the Desktop, to the Manager kept in'))}
       </div>
     </section>
   {:else}
@@ -186,8 +185,17 @@
   </div>
 </div>
 
+{#snippet shortcutRow(key: 'menu' | 'desktop', title: string, text: string)}
+  <div class="listrow">
+    <span class="tile-icon"><Icon name="link" /></span>
+    <div class="body"><h3>{title}</h3><p>{text} <span class="mono">{app.state?.bin}</span>.</p></div>
+    <div class="shortcut"><Toggle on={app.draft.shortcuts[key]} label={title} onchange={(on) => (app.draft.shortcuts[key] = on)} /></div>
+  </div>
+{/snippet}
+
 <style>
   .language { min-width: 220px }
   .keys { margin-top: 14px }
   .actions { display: flex; gap: 10px }
+  .shortcut { display: flex; align-items: center; flex: none }
 </style>

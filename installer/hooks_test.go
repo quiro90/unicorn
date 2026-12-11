@@ -120,8 +120,9 @@ func TestHooksKeepOtherHooksAndSettingsByteForByte(t *testing.T) {
 	if want := 3 + len(opaqueReads.when); strings.Count(got, " hook ") != want {
 		t.Fatalf("se esperaban %d hooks de unicorn:\n%s", want, got)
 	}
-	if readText(t, path+".bak-unicorn") != original {
-		t.Fatal("el respaldo no es el archivo original")
+	installTestHooks(t, env, testBin, &recordingUI{}, "Claude Code")
+	if _, err := os.Stat(path + ".bak-unicorn"); err == nil {
+		t.Fatal("no debería haber respaldo")
 	}
 
 	removed, err := removeHooks([]byte(got), *clientNamed(claudeCodeName).hook)
@@ -174,9 +175,6 @@ func TestHooksJSONCIsNotTouched(t *testing.T) {
 	}
 	if readText(t, path) != original {
 		t.Fatal("se modificó un archivo con comentarios")
-	}
-	if _, err := os.Stat(path + ".bak-unicorn"); err == nil {
-		t.Fatal("no debería haber respaldo")
 	}
 	if len(next) != 1 || next[0].Kind != "manual" || next[0].File != path || !strings.Contains(next[0].Snippet, "BeforeTool") {
 		t.Fatalf("falta el paso manual con el bloque: %+v", next)
@@ -358,6 +356,41 @@ func TestHooksKeepCRLFAndTabs(t *testing.T) {
 		got, err := mergeHooks([]byte(tc.in), testBin, *clientNamed("Qoder CLI").hook)
 		if err != nil || string(got) != tc.want {
 			t.Fatalf("salida %q, %v\nquería %q", got, err, tc.want)
+		}
+	}
+}
+
+// TestRemoveHookEntriesDeletesEmptyFile: un archivo que solo tenía los hooks de unicorn se borra;
+// con otra clave, queda sin los hooks.
+func TestRemoveHookEntriesDeletesEmptyFile(t *testing.T) {
+	env := hookEnv(t)
+	path := filepath.Join(env.userHome, ".codex", "hooks.json")
+	installTestHooks(t, env, testBin, &recordingUI{}, "Codex")
+	if err := removeHookEntries(installation{Client: codexName, Kind: kindHook, File: path}, spanish); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(path) {
+		t.Fatalf("el archivo vacío debía borrarse:\n%s", readText(t, path))
+	}
+
+	settings := filepath.Join(env.userHome, ".claude", "settings.json")
+	writeText(t, settings, "{\"model\": \"opus\"}\n")
+	installTestHooks(t, env, testBin, &recordingUI{}, "Claude Code")
+	if err := removeHookEntries(installation{Client: claudeCodeName, Kind: kindHook, File: settings}, spanish); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, settings); !strings.Contains(got, `"model": "opus"`) || strings.Contains(got, " hook ") {
+		t.Fatalf("debía quedar la configuración sin hooks:\n%s", got)
+	}
+}
+
+func TestEmptyHookDocument(t *testing.T) {
+	for in, want := range map[string]bool{
+		`{}`: true, `{"hooks": {}}`: true, "{\n  \"hooks\": {}\n}\n": true,
+		`{"hooks": {"PreToolUse": []}}`: false, `{"hooks": {}, "model": "x"}`: false, `{"model": "x"}`: false, `not json`: false,
+	} {
+		if got := emptyHookDocument([]byte(in)); got != want {
+			t.Errorf("%s: got %v, want %v", in, got, want)
 		}
 	}
 }

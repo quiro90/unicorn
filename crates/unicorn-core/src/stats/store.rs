@@ -1,7 +1,7 @@
 //! `stats.json` en disco. La escritura es bloquear, leer, sumar, escribir a un temporal y
-//! renombrar encima. Si otro proceso tiene el bloqueo, o el archivo no se puede leer, se pierde
-//! esa actualización (nunca lo acumulado) y la consulta no espera: las estadísticas son
-//! aproximadas a propósito.
+//! renombrar encima. Si otro proceso tiene el bloqueo, o el archivo no se puede leer del disco,
+//! se pierde esa actualización (nunca lo acumulado) y la consulta no espera: las estadísticas son
+//! aproximadas a propósito. Un contenido que no se entiende se pisa: no hay nada que conservar.
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -23,19 +23,20 @@ struct Version {
     v: u32,
 }
 
-/// Lee `stats.json`. `Ok(default)` si no existe o es de otra versión (se empieza de cero, sin
-/// migrar); `Err` si existe y no se puede leer (en ese caso no hay que escribir encima).
+/// Lee `stats.json`. `Ok(default)` si no existe, es de otra versión o su contenido no se
+/// entiende (se empieza de cero, sin migrar ni reparar); `Err` solo si el disco no deja leerlo
+/// (en ese caso no hay que escribir encima).
 pub fn load_from(path: &Path) -> std::io::Result<Stats> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stats::default()),
         Err(e) => return Err(e),
     };
-    let version: Version = serde_json::from_str(&text).map_err(std::io::Error::other)?;
-    if version.v != VERSION {
-        return Ok(Stats::default());
-    }
-    serde_json::from_str(&text).map_err(std::io::Error::other)
+    let current = serde_json::from_str::<Version>(&text).is_ok_and(|version| version.v == VERSION);
+    Ok(current
+        .then(|| serde_json::from_str(&text).ok())
+        .flatten()
+        .unwrap_or_default())
 }
 
 /// Bloquea, lee, aplica `change` y escribe con temporal + renombrado. Si algo falla, no toca el
@@ -92,10 +93,19 @@ mod tests {
         assert!(update_in(&path, count));
         assert!(update_in(&path, count));
         assert_eq!(load_from(&path).unwrap().projects["/p"].queries, 2);
-        // un archivo que no se puede leer no se pisa
-        std::fs::write(&path, "{ roto").unwrap();
-        assert!(!update_in(&path, count));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ roto");
+    }
+
+    #[test]
+    fn unreadable_content_starts_from_zero() {
+        let dir = TempPath::new("stats-broken");
+        let path = dir.join(FILE);
+        std::fs::create_dir_all(&*dir).unwrap();
+        for broken in ["{ roto", r#"{"v":2,"projects":7}"#] {
+            std::fs::write(&path, broken).unwrap();
+            assert_eq!(load_from(&path).unwrap(), Stats::default());
+            assert!(update_in(&path, count));
+            assert_eq!(load_from(&path).unwrap().projects["/p"].queries, 1);
+        }
     }
 
     #[test]

@@ -3,10 +3,11 @@
 import { Events, Window } from '@wailsio/runtime'
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
-import type { ApplyRequest, LogEvent, NextStep, ProfileState, ProgressEvent, State } from '../../bindings/github.com/quiro90/unicorn/installer'
-import { ManagerCloseRequested, ManagerLog, ManagerProgress } from '../../bindings/events'
+import type { ApplyRequest, LogEvent, NextStep, ProfileState, ProgressEvent, Shortcuts, State } from '../../bindings/github.com/quiro90/unicorn/installer'
+import { ManagerCloseRequested, ManagerLog, ManagerProgress, ManagerReleaseProgress } from '../../bindings/events'
 import { errorText } from './errors'
 import { Pending } from './pending.svelte'
+import { Release } from './release.svelte'
 
 export type Lang = 'es' | 'en'
 export type Page = 'home' | 'agents' | 'api' | 'stats' | 'memory' | 'installed' | 'settings' | 'advanced'
@@ -22,7 +23,8 @@ export interface Choice {
 
 // Draft es lo marcado en la ventana. profiles tiene los perfiles marcados por nombre de cliente
 // (solo los clientes que State informa con perfiles); keys guarda solo claves nuevas, en
-// memoria, hasta Apply; choices, el modelo y la URL de cada proveedor (van a apis.toml).
+// memoria, hasta Apply; choices, el modelo y la URL de cada proveedor (van a apis.toml);
+// shortcuts, los accesos directos elegidos en el asistente (Apply no los usa).
 export interface Draft {
   clients: SvelteSet<string>
   profiles: SvelteMap<string, SvelteSet<string>>
@@ -31,6 +33,7 @@ export interface Draft {
   reuse: SvelteMap<string, string>
   keys: SvelteMap<string, string>
   choices: SvelteMap<string, Choice>
+  shortcuts: Shortcuts
 }
 
 // Guard es el borrador propio de una vista (Avanzado): se pierde al salir, así que la app pregunta.
@@ -44,11 +47,12 @@ export interface Guard {
 export type ToastAction = { label: string; run: () => void }
 
 // Leaving es una salida en espera de respuesta: cerrar la app o ir a otra página.
-export type Leaving = { close: true } | { close: false; page: Page; tab: string }
+export type Leaving = { close: true; release?: boolean } | { close: false; page: Page; tab: string }
 
 export interface Operation {
   title: string
-  // place: la página que la muestra en su tarjeta (OperationInline); vacía, en un diálogo
+  // place: la página que la muestra en su tarjeta (OperationInline); vacía, la muestra la vista
+  // que la lanzó (el asistente)
   place: Page | ''
   running: boolean
   error: string
@@ -77,6 +81,10 @@ class AppState {
   // opening y openError: la apertura del Manager instalado al terminar (openInstalled)
   opening = $state(false)
   openError = $state('')
+  // la versión nueva de la barra de título (lib/release.svelte.ts)
+  release = new Release(this)
+  // busy: Go está ocupado con una operación o con la versión nueva; lo no permitido se deshabilita
+  busy = $derived(!!this.op?.running || this.release.busy)
   guard = $state<Guard | null>(null)
   leaving = $state<Leaving | null>(null)
   // agentsDirty y apiDirty: lo marcado en cada sección difiere de lo aplicado. Comparten un
@@ -152,6 +160,7 @@ class AppState {
       reuse: new SvelteMap(),
       keys: new SvelteMap(),
       choices: new SvelteMap((s.providers ?? []).map((p) => [p.name, { model: p.model, url: p.url }])),
+      shortcuts: { ...s.shortcuts },
     }
   }
 
@@ -167,16 +176,15 @@ class AppState {
       }),
       // solo lo que la persona desmarcó de lo configurado: un proveedor que falta no se borra
       remove: this.#configured().filter((name) => !d.providers.has(name)),
+      shortcuts: { ...d.shortcuts },
     }
   }
 
   // run ejecuta una operación del servicio mostrando su registro; devuelve si terminó bien.
-  // place la muestra en la tarjeta de esa página: la ventana se sigue usando mientras corre.
+  // place la muestra en la tarjeta de esa página: la ventana se sigue usando mientras corre y
+  // lo que no se puede hacer a la vez se deshabilita con busy.
   async run(title: string, call: () => Promise<unknown>, place: Page | '' = ''): Promise<boolean> {
-    if (this.op?.running) {
-      this.say(this.t('Hay una operación en curso: esperá a que termine.', 'An operation is running: wait for it to finish.'), true)
-      return false
-    }
+    if (this.#refuseWhileBusy()) return false
     this.op = { title, place, running: true, error: '', log: [], progress: null, next: [] }
     try {
       await call()
@@ -229,7 +237,16 @@ class AppState {
     this.toast = null
   }
 
+  // los controles ya se ven deshabilitados con busy; esto cubre Alt+F4 y los atajos que llegan
+  // igual, con un solo aviso para cualquier operación
+  #refuseWhileBusy(): boolean {
+    if (!this.busy) return false
+    this.say(this.t('Hay una operación en curso: esperá a que termine.', 'An operation is running: wait for it to finish.'), true)
+    return true
+  }
+
   listen() {
+    Events.On(ManagerReleaseProgress, ({ data }) => this.release.progress(data))
     Events.On(ManagerLog, (ev) => {
       if (this.op) {
         this.op.log.push(ev.data)
@@ -250,10 +267,7 @@ class AppState {
   // ya, sin preguntar (si no se pudo guardar, no se cierra: el aviso de error queda a la vista);
   // con cambios sin aplicar, se pregunta
   close = async () => {
-    if (this.op?.running) {
-      this.say(this.t('Esperá a que termine la operación en curso.', 'Wait for the running operation to finish.'), true)
-      return
-    }
+    if (this.#refuseWhileBusy()) return
     if (!(await this.pending.flush())) return
     if (this.unsaved) this.leaving = { close: true }
     else this.closeNow()
@@ -289,7 +303,7 @@ function differs(marked: Set<string>, applied: string[]): boolean {
 }
 
 function emptyDraft(): Draft {
-  return { clients: new SvelteSet(), profiles: new SvelteMap(), priority: [], providers: new SvelteSet(), reuse: new SvelteMap(), keys: new SvelteMap(), choices: new SvelteMap() }
+  return { clients: new SvelteSet(), profiles: new SvelteMap(), priority: [], providers: new SvelteSet(), reuse: new SvelteMap(), keys: new SvelteMap(), choices: new SvelteMap(), shortcuts: { menu: true, desktop: true } }
 }
 
 export const app = new AppState()

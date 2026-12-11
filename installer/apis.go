@@ -82,12 +82,20 @@ func writeApis(plan Plan, env environment, ui UI) error {
 	for _, c := range plan.Providers {
 		chosen[c.provider.name] = c
 	}
+	// sin instalación completa la ventana no conoce el modelo ni la URL guardados (los lee el
+	// CLI): una sección conservada de una desinstalación queda si la elección no trae otra
+	keepSaved := !plan.Modify
 	for _, p := range providers {
+		saved, hasSaved := cfg[p.name]
 		delete(cfg, p.name)
-		if c, ok := chosen[p.name]; ok {
-			if entry := c.entry(); len(entry) > 0 {
-				cfg[p.name] = entry
-			}
+		c, ok := chosen[p.name]
+		if !ok {
+			continue
+		}
+		if entry := c.entry(); len(entry) > 0 {
+			cfg[p.name] = entry
+		} else if keepSaved && hasSaved {
+			cfg[p.name] = saved
 		}
 	}
 	priority := map[string]any{}

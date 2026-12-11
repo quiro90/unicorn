@@ -22,7 +22,7 @@
       {app.t('También hay cambios en', 'There are also changes in')} {otherName}
     </button>
   {/if}
-  <button type="button" class="btn primary" disabled={!app.draftDirty || blocked} onclick={applyDraft}
+  <button type="button" class="btn primary" disabled={!app.draftDirty || blocked || app.busy} onclick={() => applyDraft(section)}
     title={blocked ? app.t('El almacén seguro no responde', 'The secure store is not responding') : ''}>
     <Icon name="check" />{app.t('Aplicar cambios', 'Apply changes')}
   </button>

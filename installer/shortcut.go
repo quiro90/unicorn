@@ -24,33 +24,56 @@ func desktopShortcutFile(env environment) string {
 	return filepath.Join(env.desktopDir, shortcutFileName())
 }
 
-// createShortcut crea el acceso directo a la copia del manager en el menú del sistema y en el
-// Escritorio, y anota los dos en el registro (la desinstalación los borra).
-func createShortcut(env environment, manager string, ui UI) error {
-	for _, file := range []string{shortcutFile(env), desktopShortcutFile(env)} {
+// Shortcuts son los accesos directos al Manager instalado: en el menú del sistema y en el
+// Escritorio.
+type Shortcuts struct {
+	Menu    bool `json:"menu"`
+	Desktop bool `json:"desktop"`
+}
+
+// applyShortcuts crea los accesos elegidos (anotados en el registro: la desinstalación los
+// borra), quita los no elegidos que hubiera y guarda la elección para reaplicar y actualizar.
+func applyShortcuts(env environment, manager string, chosen Shortcuts, ui UI) error {
+	text := ui.Lang().text
+	places := []struct {
+		file   string
+		wanted bool
+	}{{shortcutFile(env), chosen.Menu}, {desktopShortcutFile(env), chosen.Desktop}}
+	for _, place := range places {
+		file := place.file
+		if !place.wanted {
+			if err := removeShortcutFile(file, ui.Lang()); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			return err
 		}
 		if err := writeShortcut(file, manager, env); err != nil {
-			return fmt.Errorf(ui.Lang().text("no se pudo crear el acceso directo %s: %w", "could not create the shortcut %s: %w"), file, err)
+			return fmt.Errorf(text("no se pudo crear el acceso directo %s: %w", "could not create the shortcut %s: %w"), file, err)
 		}
-		ui.Info(fmt.Sprintf(ui.Lang().text("Acceso directo creado en %s", "Shortcut created at %s"), file))
+		ui.Info(fmt.Sprintf(text("Acceso directo creado en %s", "Shortcut created at %s"), file))
 		if err := recordInstallation(env, "", kindShortcut, file); err != nil {
 			return err
 		}
 	}
-	return nil
+	return saveShortcutChoice(env, chosen)
 }
 
 // xdgDesktopDir lee XDG_DESKTOP_DIR de user-dirs.dirs (formato de xdg-user-dirs: una línea
 // `XDG_DESKTOP_DIR="$HOME/Escritorio"`); sin el archivo o sin la línea, ~/Desktop. Vive acá y
 // no en shortcut_linux.go para poder probarla en cualquier sistema.
 func xdgDesktopDir(userHome string, getenv func(string) string) string {
+	return xdgUserDir(userHome, getenv, "XDG_DESKTOP_DIR", "Desktop")
+}
+
+func xdgUserDir(userHome string, getenv func(string) string, key, base string) string {
 	config := getenv("XDG_CONFIG_HOME")
 	if config == "" {
 		config = filepath.Join(userHome, ".config")
 	}
-	fallback := filepath.Join(userHome, "Desktop")
+	fallback := filepath.Join(userHome, base)
 	file, err := os.Open(filepath.Join(config, "user-dirs.dirs"))
 	if err != nil {
 		return fallback
@@ -58,7 +81,7 @@ func xdgDesktopDir(userHome string, getenv func(string) string) string {
 	defer file.Close()
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
-		value, ok := strings.CutPrefix(strings.TrimSpace(lines.Text()), "XDG_DESKTOP_DIR=")
+		value, ok := strings.CutPrefix(strings.TrimSpace(lines.Text()), key+"=")
 		if !ok {
 			continue
 		}

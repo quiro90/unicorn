@@ -363,7 +363,7 @@ func TestUninstallRemovesTheScheduledTask(t *testing.T) {
 	if err := os.MkdirAll(binDir(env.home), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := uninstall(env, &recordingUI{}); err != nil {
+	if err := uninstall(env, UninstallKeep{}, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	if fileExists(timer) {

@@ -54,6 +54,8 @@ El Manager escribe:
 
 Solo se usa el Manager de `~/.unicorn/bin`. Si Unicorn está instalado y abrís otro `unicorn-manager` (una versión nueva), solo ofrece **Actualizar**: reemplaza el `unicorn` y el Manager instalados, vuelve a aplicar lo elegido y abre el Manager instalado.
 
+Al abrirse, el Manager instalado consulta las releases públicas de GitHub (solo metadatos, sin credenciales, configuración, proyectos ni la versión instalada). Si hay una versión mayor con paquete para tu sistema, aparece una flecha junto a **Solo local**: el primer clic la descarga en tu carpeta de Descargas y verifica su tamaño y SHA-256, y el segundo la abre para que presiones **Actualizar**. Sin conexión, la flecha no aparece y el resto funciona igual.
+
 Desde el Manager podés administrar agentes, servicios API y configuración, consultar estadísticas, ejecutar diagnósticos y desinstalar Unicorn (antes de confirmar muestra qué se borra y cuánto ocupa). **Instalados** muestra los modelos y programas en disco (los Blink, Gemma y cada `llama-server`), cuál usa la memoria de sesiones, y permite bajar o borrar lo que instaló Unicorn. En **Memorias → Relaciones de archivos** podés explorar relaciones o excluir proyectos. En **Memorias → Sesiones** podés activar la memoria de sesiones, calibrar el modelo local, programar el procesamiento y consultar las notas por proyecto y tema. [Guía del Manager](.litespec/docs/instalador.md)
 
 ## Uso

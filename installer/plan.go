@@ -20,6 +20,8 @@ type Plan struct {
 	Remove []provider
 	// Modify indica que ya había una instalación (solo cambia lo que se informa).
 	Modify bool
+	// Shortcuts son los accesos directos al Manager instalado que se crean.
+	Shortcuts Shortcuts
 }
 
 // sensitive es un valor que nunca debe mostrarse: ni en logs ni al imprimir el plan.
@@ -30,7 +32,7 @@ func (sensitive) GoString() string { return `"***"` }
 
 // newPlan valida lo pedido en la ventana contra lo que hay en el equipo y arma el Plan.
 func newPlan(req ApplyRequest, env environment, lang language) (Plan, error) {
-	plan := Plan{Lang: lang, Modify: installationComplete(env), Profiles: chosenProfiles{}}
+	plan := Plan{Lang: lang, Modify: installationComplete(env), Profiles: chosenProfiles{}, Shortcuts: req.Shortcuts}
 	// Con una instalación hecha, un almacén que no responde frena todo: no se sabría qué
 	// proveedores siguen configurados y apis.toml se reescribiría sin ellos.
 	if plan.Modify {

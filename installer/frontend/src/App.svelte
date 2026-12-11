@@ -5,7 +5,6 @@
   import { app, pages } from './lib/app.svelte'
   import Sidebar from './components/Sidebar.svelte'
   import TitleBar from './components/TitleBar.svelte'
-  import OperationModal from './components/OperationModal.svelte'
   import UnsavedDialog from './components/UnsavedDialog.svelte'
   import { ManagerService } from '../bindings/github.com/quiro90/unicorn/installer'
   import Icon from './components/Icon.svelte'
@@ -31,7 +30,10 @@
 
   onMount(() => {
     app.listen()
-    app.load().then(() => (app.setup = !app.state?.installed)).catch((err) => (loadError = String(err)))
+    app.load().then(() => {
+      app.setup = !app.state?.installed
+      void app.release.check()
+    }).catch((err) => (loadError = String(err)))
   })
 
   // Go necesita saberlo para frenar Alt+F4 y el cierre desde la barra de tareas
@@ -86,7 +88,6 @@
       {#key app.page}<View />{/key}
     </div></div></main>
   </div>
-  <OperationModal />
   <UnsavedDialog />
 {/if}
 

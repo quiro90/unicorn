@@ -179,7 +179,7 @@
       {:else}
         <div class="foot">
           {#if download}<small>{app.t('Descarga', 'Download')}: {fmt.mb(download)}</small>{/if}
-          <button type="button" class="btn primary" disabled={choice === '' && !plan.build} onclick={enable}><Icon name="download" />{app.t('Activar', 'Turn on')}</button>
+          <button type="button" class="btn primary" disabled={(choice === '' && !plan.build) || app.busy} onclick={enable}><Icon name="download" />{app.t('Activar', 'Turn on')}</button>
         </div>
       {/if}
     {/if}

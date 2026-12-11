@@ -23,3 +23,8 @@ export const ManagerLog = "manager:log";
  */
 export const ManagerProgress = "manager:progress";
 
+/**
+ * Name of the custom event "manager:release-progress".
+ */
+export const ManagerReleaseProgress = "manager:release-progress";
+

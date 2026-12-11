@@ -1,0 +1,18 @@
+# Download and prepare the selected Manager
+
+Outcome: the first click leaves one verified external Manager ready to open. Prerequisite: step 01 supplies the selected tag, asset, size and expected SHA-256.
+
+- [x] Resolve the user's configured Downloads location, including redirected Windows Known Folders, the macOS Downloads directory and Linux XDG user directories. Use a version-specific location within it. Keep unrelated files intact, including a pre-existing Manager with the same basename. Report a resolution or write failure through the control.
+- [x] Let Go own the package URL, paths and integrity checks. Stream into a uniquely owned temporary file, publish only a completed download, and check byte count and SHA-256 against the selected asset. Reuse the relevant streaming and progress logic from `installer/models.go` (`fetchVerified`, `progressReader`); its predictable model-cache `.part` name needs care in a user-shared Downloads directory. A name match by itself never establishes that a file is ready.
+- [x] Prepare only the expected regular executable (`unicorn-manager.exe` or `unicorn-manager`) from the verified archive, using the package layout in `unicorn_build.ps1`. Inspect `installer/archive.go` before reusing extraction helpers. Keep writes inside updater-owned staging, reject unexpected links/paths for the executable and preserve Unix execute permission. Finalize the runnable file before publishing ready. Clean up owned partial files after failure and allow retry.
+- [x] Expose download progress to the title bar, independently of the current operation log/modal. Reuse existing Wails service/binding/event conventions. The ring and accessible text report bytes received against the selected asset size (“Descargando v0.5.14 · 42 %”). Keep a preparing state while verifying/extracting. The control must not take a second download or launch request while busy. Coordinate with the service's existing operation and window-close guards.
+- [x] On ready, pulse the circle gently and change the tooltip/focus text to “Nueva versión v0.5.14 lista para instalar. Hacé clic para abrirla”, with its English equivalent. Provide a static ready indication when reduced motion is requested. For a user-initiated failure show the failed action, a concise localized reason, and a retry. Keep the existing Manager usable.
+- [x] Document the Downloads location, files left for the user, progress, verification and retry behavior in `.litespec/docs/instalador.md` and the applicable file inventory in `.litespec/docs/estado.md`.
+
+## Verification
+
+Use local HTTP fixtures, small synthetic zip/tar.gz packages, redirected temporary Downloads and isolated `UNICORN_HOME`. Cover progressive byte counts, double click, success on both formats, a short response, wrong digest, an unwritable destination, missing executable and invalid archive entries. Verify cleanup and successful retry, protection of existing unrelated files, and absence of any launch during the first click. Check focus, ES/EN tooltips and reduced-motion behavior. Progress reaching 100% with a bad hash must report failure and must never pulse ready.
+
+TestPrepareRelease exercises both archive formats, size and digest errors, unsafe/missing entries, cleanup and unrelated files. TestReleaseServiceHandoff checks duplicate requests, a fresh preparation after removal or modification, and no launch on download. The Svelte fixture checks percentage, preparation, localized ready labels and retry. Source review confirms keyboard focus styling and the reduced-motion media query.
+
+Docs: instalador.md and estado.md record configured Downloads, package and executable retention, verification, retry and partial-file cleanup.

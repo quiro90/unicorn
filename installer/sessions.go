@@ -129,7 +129,7 @@ func (s *ManagerService) SessionsStatus() (SessionsStatus, error) {
 	status.Calibrated = setup.Calibration.Chosen
 	status.Trials = setup.Calibration.Trials
 	if status.Enabled && status.Missing != nil {
-		if err := s.disableSessions(); err != nil {
+		if err := disableSessions(s.env); err != nil {
 			return status, err
 		}
 		status.Enabled = false
@@ -292,24 +292,44 @@ func valueOr[T any](p *T) T {
 // ---- ajustes ----
 
 // SessionsDisable la apaga y quita la tarea; lo guardado queda.
-func (s *ManagerService) SessionsDisable() error { return s.disableSessions() }
+func (s *ManagerService) SessionsDisable() error { return disableSessions(s.env) }
 
 // disableSessions la apaga y quita la tarea. forget son claves de [sessions] que se borran
 // (server, model): así no queda apuntando a algo borrado a propósito, que se mostraría como un
 // faltante.
-func (s *ManagerService) disableSessions(forget ...string) error {
-	err := writeSessions(s.env.home, func(t map[string]any) {
+func disableSessions(env environment, forget ...string) error {
+	err := writeSessions(env.home, func(t map[string]any) {
 		t["enabled"] = false
 		for _, key := range forget {
 			delete(t, key)
 		}
 	})
-	return errors.Join(err, s.env.schedule.remove())
+	return errors.Join(err, env.schedule.remove())
+}
+
+// restoreSessions retoma la memoria de sesiones de una configuración conservada al instalar: si
+// [sessions] está activada y están `llama-server` y el modelo, vuelve a programar la tarea con el
+// intervalo guardado; si falta algo, la apaga (los datos quedan). Sin respuesta del CLI no hace
+// nada: la ventana lo resuelve al abrir Memoria.
+func restoreSessions(env environment, ui UI) error {
+	var status SessionsStatus
+	if cliJSON(env, &status, "memory", "sessions-status") != nil || !status.Enabled {
+		return nil
+	}
+	if status.Missing != nil {
+		ui.Warn(fmt.Sprintf(ui.Lang().text("La memoria de sesiones se desactivó: falta %s.", "Session memory was turned off: %s is missing."), *status.Missing))
+		return disableSessions(env)
+	}
+	if err := env.schedule.install(readSessionsSetup(env.home).Interval); err != nil {
+		return err
+	}
+	ui.Info(ui.Lang().text("Memoria de sesiones programada de nuevo.", "Session memory scheduled again."))
+	return nil
 }
 
 // SessionsRemoveModel desactiva la memoria de sesiones y borra el modelo; las notas quedan.
 func (s *ManagerService) SessionsRemoveModel() error {
-	if err := s.disableSessions("model"); err != nil {
+	if err := disableSessions(s.env, "model"); err != nil {
 		return err
 	}
 	return os.RemoveAll(s.env.llama.catalog.Model.dir(s.env.home))

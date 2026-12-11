@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -25,6 +26,11 @@ func apisServiceWith(t *testing.T, report string) (*ManagerService, string, *[]s
 	env.cli = cliRunner{run: func(_ string, args ...string) ([]byte, error) {
 		if len(args) == 1 && args[0] == "apis" {
 			return []byte(report), nil
+		}
+		// --compatible: un TOML ilegible no lo es (al instalar se pisa)
+		if len(args) == 4 && args[3] == "--compatible" {
+			_, err := readTOML(args[2])
+			return []byte(fmt.Sprint(err == nil)), nil
 		}
 		if len(args) == 3 && args[0] == "apis" && args[1] == "--check" {
 			data, err := os.ReadFile(args[2])
@@ -152,9 +158,13 @@ func TestApplyKeepsUnknownSectionsAndRefusesWhatRustRejects(t *testing.T) {
 
 func TestAnUnreadableFileIsLeftAloneAndResetRemovesIt(t *testing.T) {
 	s, path, _ := apisService(t)
+	if err := applyProviders(t, s); err != nil {
+		t.Fatal(err)
+	}
 	writeText(t, path, "[openai\nmodel = ")
-	if err := applyProviders(t, s, ProviderRequest{Name: "openai", Key: "o-1", Model: "gpt-6.1-terra"}); err != nil {
-		t.Fatal(err) // avisa y sigue con la instalación
+	_, err := s.Apply(ApplyRequest{Language: "es", Providers: []ProviderRequest{{Name: "openai", Key: "o-1", Model: "gpt-6.1-terra"}}})
+	if err != nil {
+		t.Fatal(err) // avisa y sigue con lo demás
 	}
 	if readText(t, path) != "[openai\nmodel = " {
 		t.Fatal("no debe pisar un archivo ilegible")

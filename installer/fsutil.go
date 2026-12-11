@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -63,10 +62,10 @@ func removeIfExists(path string) error {
 	return err
 }
 
-// rewriteWithBackup reescribe path (un archivo de configuración de otro programa) con el
-// resultado de edit: antes guarda el original en <path>.bak-unicorn y conserva sus permisos.
-// Devuelve false si el archivo quedó igual.
-func rewriteWithBackup(path string, lang language, edit func(current []byte) ([]byte, error)) (changed bool, err error) {
+// rewriteFile reescribe path (un archivo de configuración de otro programa) con el resultado de
+// edit y conserva sus permisos. Sin respaldo: la edición toca solo lo de unicorn, rechaza formas
+// que no entiende y es atómica. Devuelve false si el archivo quedó igual.
+func rewriteFile(path string, edit func(current []byte) ([]byte, error)) (changed bool, err error) {
 	current, err := os.ReadFile(path)
 	exists := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -86,9 +85,6 @@ func rewriteWithBackup(path string, lang language, edit func(current []byte) ([]
 			return false, err
 		}
 		perm = info.Mode().Perm()
-		if err := os.WriteFile(path+".bak-unicorn", current, perm); err != nil {
-			return false, fmt.Errorf(lang.text("no se pudo crear el respaldo: %w", "could not create the backup: %w"), err)
-		}
 	}
 	if err := writeFile(path, edited, perm); err != nil {
 		return false, err

@@ -30,15 +30,20 @@ type ProgressEvent struct {
 const (
 	eventLog      = "manager:log"
 	eventProgress = "manager:progress"
+	// eventReleaseProgress es la descarga de una versión nueva: va al botón de la barra y no al
+	// registro de la operación
+	eventReleaseProgress = "manager:release-progress"
 	// eventCloseRequested pide a la ventana el aviso de cambios sin aplicar antes de cerrar
 	eventCloseRequested = "manager:close-requested"
 )
 
 // eventUI manda el registro y el progreso a la ventana como eventos.
 type eventUI struct {
-	lang    language
-	emit    func(name string, data any)
-	percent map[string]int64
+	lang language
+	emit func(name string, data any)
+	// progress es el evento del avance; vacío usa eventProgress
+	progress string
+	percent  map[string]int64
 }
 
 func (ui *eventUI) Lang() language { return ui.lang }
@@ -60,5 +65,9 @@ func (ui *eventUI) Progress(label string, done, total int64) {
 		return
 	}
 	ui.percent[label] = percent
-	ui.emit(eventProgress, ProgressEvent{Label: label, Done: done, Total: total})
+	event := ui.progress
+	if event == "" {
+		event = eventProgress
+	}
+	ui.emit(event, ProgressEvent{Label: label, Done: done, Total: total})
 }

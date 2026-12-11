@@ -87,6 +87,11 @@ func readSkill(payload fs.FS, lang language) (string, error) {
 
 // writeSkill escribe <root>/unicorn/SKILL.md y devuelve su ruta.
 func writeSkill(root, content string) (string, error) {
-	path := filepath.Join(root, skillFolder, skillFileName)
+	path := skillPath(root)
 	return path, writeFile(path, []byte(content), 0o644)
+}
+
+// skillPath es <root>/unicorn/SKILL.md: la misma ruta al escribir, detectar y limpiar.
+func skillPath(root string) string {
+	return filepath.Join(root, skillFolder, skillFileName)
 }

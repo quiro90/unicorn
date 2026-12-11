@@ -15,6 +15,7 @@ declare module "@wailsio/runtime" {
             "manager:close-requested": boolean;
             "manager:log": main$0.LogEvent;
             "manager:progress": main$0.ProgressEvent;
+            "manager:release-progress": main$0.ProgressEvent;
         }
     }
 }

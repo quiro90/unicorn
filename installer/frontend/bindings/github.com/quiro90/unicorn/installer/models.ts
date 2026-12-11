@@ -16,6 +16,11 @@ export interface ApplyRequest {
     "profiles": { [_ in string]?: string[] | null } | null;
     "providers": ProviderRequest[] | null;
     "remove": string[] | null;
+
+    /**
+     * Shortcuts son los accesos directos elegidos en el asistente; Apply no los usa.
+     */
+    "shortcuts": Shortcuts;
 }
 
 /**
@@ -47,8 +52,7 @@ export interface ClientState {
 }
 
 /**
- * DataGroup es una parte de <home>: sessions (notas), relations (memoria de archivos), blink,
- * gemma, llama (los llama-server propios) u other (binarios, configuración, cachés).
+ * DataGroup es una parte de <home> (ver dataGroup) y lo que pesa.
  */
 export interface DataGroup {
     "name": string;
@@ -71,6 +75,11 @@ export interface Diagnostics {
     "onPath": boolean;
     "shortcut": PathStatus;
     "desktop": PathStatus;
+
+    /**
+     * Shortcuts dice cuáles se eligieron: uno no elegido que falta no es un problema.
+     */
+    "shortcuts": Shortcuts;
     "models": ModelInfo[] | null;
 }
 
@@ -514,6 +523,15 @@ export interface Setting {
 }
 
 /**
+ * Shortcuts son los accesos directos al Manager instalado: en el menú del sistema y en el
+ * Escritorio.
+ */
+export interface Shortcuts {
+    "menu": boolean;
+    "desktop": boolean;
+}
+
+/**
  * State es la foto de la instalación para la ventana.
  */
 export interface State {
@@ -557,6 +575,11 @@ export interface State {
      * ModelBytes es lo que pesan los dos modelos Blink según el catálogo.
      */
     "modelBytes": number;
+
+    /**
+     * Shortcuts es la elección de accesos directos guardada (los dos si no hay).
+     */
+    "shortcuts": Shortcuts;
 }
 
 /**
@@ -572,6 +595,18 @@ export interface Stats {
      * BucketsMS son los límites de Latency (uno menos: el último rango no tiene tope).
      */
     "bucketsMs": number[] | null;
+}
+
+/**
+ * UninstallKeep es lo que la persona marcó para conservar al desinstalar. Lo demás se borra;
+ * binarios, PATH, tarea programada, accesos directos, skills y hooks se quitan siempre.
+ */
+export interface UninstallKeep {
+    "stats": boolean;
+    "keys": boolean;
+    "memory": boolean;
+    "models": boolean;
+    "config": boolean;
 }
 
 /**
@@ -597,7 +632,8 @@ export interface UninstallPreview {
     "schedule": boolean;
 
     /**
-     * Home es <home> y Data, lo que tiene adentro, agrupado y con su tamaño.
+     * Home es <home> y Data, lo que tiene adentro por grupo (stats, memory, models, config y
+     * always) con su tamaño: la ventana ofrece conservar los cuatro primeros.
      */
     "home": string;
     "data": DataGroup[] | null;

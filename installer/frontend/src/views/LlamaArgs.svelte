@@ -59,7 +59,7 @@
   {/each}
   <div class="foot">
     <button type="button" class="btn" disabled={!status?.calibrated?.length} onclick={() => call(() => ManagerService.SessionsResetArgs(), app.t('Flags calibrados', 'Calibrated flags'))}>{app.t('Volver a lo calibrado', 'Back to calibrated')}</button>
-    <button type="button" class="btn" disabled={running || !!app.op?.running} onclick={askRecalibrate}><Icon name="refresh" />{app.t('Calibrar de nuevo', 'Calibrate again')}</button>
+    <button type="button" class="btn" disabled={running || app.busy} onclick={askRecalibrate}><Icon name="refresh" />{app.t('Calibrar de nuevo', 'Calibrate again')}</button>
   </div>
   <OperationInline place="advanced" />
 </section>

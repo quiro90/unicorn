@@ -109,7 +109,7 @@ Si el agente repite una búsqueda dentro de la ventana de la [memoria corta](mem
   - Tope por llamada: `RAW_CAP_TOKENS` (25 000).
 - **Una búsqueda** (consulta parecida dentro de 10 minutos) suma el crudo de su intento mayor (`Project::track_search`) y el entregado de todos sus intentos. Si hace falta reintentar, el ahorro baja. En una lectura, la huella son los archivos leídos (`stats::Sample::search_key`): pedir el resto de un archivo cortado es otro intento y no vuelve a sumar su crudo. Por eso releer un archivo cuenta como intento, y una búsqueda seguida de la lectura de un resultado son dos búsquedas.
 - **Hook:** `stats::record_reduced(root, before, after)` anota `hook` con los tokens exactos.
-- **Escritura:** `stats::record` bloquea `stats.lock` (`try_lock`; si está ocupado, descarta la muestra sin esperar), lee `stats.json`, suma y escribe a un temporal que renombra. Si falla, descarta esa actualización (nunca lo acumulado). Un archivo de otra `v` se descarta y se empieza de cero.
+- **Escritura:** `stats::record` bloquea `stats.lock` (`try_lock`; si está ocupado, descarta la muestra sin esperar), lee `stats.json`, suma y escribe a un temporal que renombra. Si falla, descarta esa actualización (nunca lo acumulado). Un archivo de otra `v` o con contenido que no se entiende se descarta y se empieza de cero; solo un error al leer del disco deja el archivo como está.
 - **Por proyecto se guarda:**
   - consultas, ms e histograma de 16 rangos, archivos y fragmentos;
   - búsquedas e intentos, y la huella de 8 hashes de raíces (nunca texto);

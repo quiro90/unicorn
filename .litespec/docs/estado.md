@@ -35,6 +35,8 @@ Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario
 
 Sin `~/.unicorn`, lo de `tmp/` va a la temporal del sistema (`<tmp>/unicorn`).
 
+Al desinstalar se pueden conservar cuatro grupos, que quedan tal cual y una reinstalación usa si los acepta (`dataGroup`, [instalador.md](instalador.md#registro-y-desinstalación-registrygo-uninstallgo)): **Memoria** (`memory/` salvo lo de Configuración y `llama-server.log`), **Configuración** (`unicorn.toml`, `apis.toml`, `memory/sessions-setup.json`, `memory/calibrate/`), **Modelos** (`models/` y `llama/`) y **Métricas** (`stats.json`, `stats.lock`). Lo demás (`bin/`, `installations.json`, `tmp/`, `logs/`, `after/`, `run/`) se borra siempre.
+
 ## En el proyecto
 
 - `.unicorn/index.db`: índice opcional (`unicorn admin index`; `UNICORN_INDEX_DIR` lo mueve). Guarda los documentos como su Markdown y una fila por entrada de cada comprimido (`backup.zip/src/a.rs`, con la fecha del comprimido: se releen solo si cambia); si cambia el esquema (`SCHEMA_VERSION`), se rearma. Junto a él, `semantic.db` y un `.gitignore` con `*` (`index::write_gitignore`), para que git no vea la carpeta.
@@ -44,13 +46,17 @@ Sin `~/.unicorn`, lo de `tmp/` va a la temporal del sistema (`<tmp>/unicorn`).
 ## En cada cliente
 
 - Skill: `<carpeta de skills>/unicorn/SKILL.md` (una vez por carpeta, aunque la compartan varios clientes).
-- Hooks: un grupo de unicorn por evento dentro del JSON del cliente, con respaldo `<archivo>.bak-unicorn` antes de cada cambio; Copilot CLI, en cambio, tiene su propio `hooks/unicorn.json`, y Pi, la extensión `<agent-dir>/extensions/unicorn.ts` (`~/.pi/agent` o `PI_CODING_AGENT_DIR`), que el Manager escribe entera y borra al desmarcar Pi o desinstalar. Rutas por cliente en [instalador.md](instalador.md).
+- Hooks: un grupo de unicorn por evento dentro del JSON del cliente, sin respaldo (si al quitarlos queda solo un `hooks` vacío, el archivo se borra); Copilot CLI, en cambio, tiene su propio `hooks/unicorn.json`, y Pi, la extensión `<agent-dir>/extensions/unicorn.ts` (`~/.pi/agent` o `PI_CODING_AGENT_DIR`), que el Manager escribe entera y borra al desmarcar Pi o desinstalar. Rutas por cliente en [instalador.md](instalador.md).
 - Historiales: solo lectura, nunca se escriben. La memoria de archivos lee Claude Code y Codex; la de sesiones, además, Qoder, Qwen Code, Copilot CLI, MiniMax Code (también su `runtime-state.sqlite`), Gemini CLI, Cursor, Antigravity y la base `opencode.db` de OpenCode (SQLite en modo solo lectura). Rutas en [memoria.md](memoria.md#agentes-historydiscover-sessionsagentsrs-sessionsopencoders).
 
 ## Fuera de archivos
 
 - Claves de API: almacén seguro del sistema, servicio `unicorn`, cuenta = id (`UNICORN_KEY_*`). Una variable de entorno con el mismo id la reemplaza.
 - PATH de usuario: `HKCU\Environment\Path` en Windows; una línea marcada `# unicorn` en el rc del shell en Unix.
-- Acceso directo, en el menú del sistema y en el Escritorio: `Unicorn Manager.lnk` (Menú Inicio y Escritorio), `unicorn-manager.desktop` (XDG `applications` y `XDG_DESKTOP_DIR`) o `Unicorn Manager.app` (`~/Applications` y `~/Desktop`).
+- Accesos directos, los que se eligieron en el asistente (menú del sistema, Escritorio o los dos; la elección queda en `installations.json`): `Unicorn Manager.lnk` (Menú Inicio y Escritorio), `unicorn-manager.desktop` (XDG `applications` y `XDG_DESKTOP_DIR`) o `Unicorn Manager.app` (`~/Applications` y `~/Desktop`).
 
-Desinstalar quita todo esto (ver [instalador.md](instalador.md)); los respaldos `.bak-unicorn` quedan.
+Desinstalar quita siempre el PATH, los accesos directos y, en cada cliente, la skill y los hooks; las claves quedan solo si se marcan para conservar (ver [instalador.md](instalador.md)).
+
+## Descargas del Manager
+
+Cada descarga de una actualización crea una carpeta exclusiva `unicorn-<tag>-<identificador>` dentro de Descargas del usuario (carpeta conocida de Windows, `~/Downloads` en macOS y `XDG_DOWNLOAD_DIR` en Linux con `~/Downloads` por defecto). Contiene el paquete verificado y `unicorn-manager[.exe]` extraído. Ambos quedan disponibles después de abrir el instalador. Si la preparación falla, se elimina la carpeta de ese intento. Una copia alterada o borrada después de la descarga requiere descargar de nuevo.

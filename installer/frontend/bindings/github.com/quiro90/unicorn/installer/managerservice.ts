@@ -30,8 +30,16 @@ export function Apply(req: $models.ApplyRequest): $CancellablePromise<$models.Re
     return $Call.ByID(1783444682, req);
 }
 
+export function CheckRelease(): $CancellablePromise<string> {
+    return $Call.ByID(4015333891);
+}
+
 export function Diagnostics(): $CancellablePromise<$models.Diagnostics> {
     return $Call.ByID(3459616202);
+}
+
+export function DownloadRelease(): $CancellablePromise<void> {
+    return $Call.ByID(1328379507);
 }
 
 /**
@@ -131,6 +139,14 @@ export function MemoryStatus(): $CancellablePromise<$models.MemoryStatus> {
  */
 export function OpenInstalled(): $CancellablePromise<boolean> {
     return $Call.ByID(452222016);
+}
+
+/**
+ * Un archivo borrado o cambiado requiere una descarga nueva. Un fallo del sistema al
+ * abrirlo permite reintentar con la misma copia ya verificada.
+ */
+export function OpenRelease(): $CancellablePromise<boolean> {
+    return $Call.ByID(2879063371);
 }
 
 /**
@@ -324,11 +340,11 @@ export function Stats(): $CancellablePromise<$models.Stats> {
 }
 
 /**
- * Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta
- * se borra cuando el manager se cierra.
+ * Uninstall quita todo salvo lo marcado en keep (la ventana ya confirmó). Si corre la copia de
+ * <home>/bin, esa carpeta se borra cuando el manager se cierra.
  */
-export function Uninstall(): $CancellablePromise<void> {
-    return $Call.ByID(2685153108);
+export function Uninstall(keep: $models.UninstallKeep): $CancellablePromise<void> {
+    return $Call.ByID(2685153108, keep);
 }
 
 /**

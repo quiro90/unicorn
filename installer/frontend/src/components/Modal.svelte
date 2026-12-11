@@ -8,8 +8,8 @@
   import Icon from './Icon.svelte'
   // `tools` va en la cabecera, entre el título y la cruz: un buscador queda fijo mientras la lista scrollea.
   // `heading` reemplaza el texto del título (un título que se edita); `title` sigue nombrando el diálogo.
-  let { title, subtitle = '', size = 'normal', closable = true, onclose, children, actions, tools, heading }: {
-    title: string; subtitle?: string; size?: 'normal' | 'wide' | 'large'; closable?: boolean
+  let { title, subtitle = '', size = 'normal', onclose, children, actions, tools, heading }: {
+    title: string; subtitle?: string; size?: 'normal' | 'wide' | 'large'
     onclose: () => void; children: Snippet; actions?: Snippet; tools?: Snippet; heading?: Snippet
   } = $props()
   let box: HTMLDivElement
@@ -58,7 +58,7 @@
         {#if subtitle}<p class="mono" title={subtitle}>{subtitle}</p>{/if}
       </div>
       {#if tools}<div class="modal-tools">{@render tools()}</div>{/if}
-      {#if closable}<button type="button" class="windowbtn" onclick={onclose} aria-label={app.t('Cerrar', 'Close')} title={app.t('Cerrar', 'Close')}><Icon name="close" /></button>{/if}
+      <button type="button" class="windowbtn" onclick={onclose} aria-label={app.t('Cerrar', 'Close')} title={app.t('Cerrar', 'Close')}><Icon name="close" /></button>
     </div>
     <div class="modal-body">{@render children()}</div>
     {#if actions}<div class="foot right">{@render actions()}</div>{/if}

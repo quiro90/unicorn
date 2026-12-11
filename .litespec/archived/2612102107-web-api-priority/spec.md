@@ -1,6 +1,6 @@
 # Web API priority and temporary provider penalties
 
-**State:** implementing. **Explore:** confirmed. Implementation of all three steps and lightweight verification were authorized. All steps are complete and ready for separate archival.
+**State:** done. Archived on 2026-12-11 after checking the code. **Explore:** confirmed. Implementation of all three steps and lightweight verification were authorized. All steps are complete.
 
 ## Agreement
 

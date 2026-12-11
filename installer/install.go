@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 )
 
 // Result es lo que la ventana muestra al terminar una operación que instala: lo que falta hacer
@@ -25,7 +24,8 @@ type NextStep struct {
 	Snippet string `json:"snippet"`
 }
 
-// install es la instalación completa: la primera vez, al retomar una que se cortó y al reaplicar.
+// install es la instalación completa: la primera vez, al retomar una que se cortó, al reaplicar
+// y sobre datos conservados de una desinstalación (se usan si el CLI nuevo los acepta).
 // Las claves van primero (lo único escrito a mano, que no se recupera del equipo) y los modelos al
 // final (sin ellos unicorn ya busca con el ranking léxico, y la descarga es lo que más falla).
 func install(plan Plan, env environment, ui UI) ([]NextStep, error) {
@@ -45,7 +45,11 @@ func install(plan Plan, env environment, ui UI) ([]NextStep, error) {
 	if err := installPrograms(env, ui); err != nil {
 		return nil, err
 	}
-	if err := installBase(plan.Lang, env, ui); err != nil {
+	// datos conservados de una instalación anterior: lo que el CLI nuevo no acepta se pisa
+	if _, err := resetIncompatible(env, ui); err != nil {
+		return nil, err
+	}
+	if err := installBase(plan, env, ui); err != nil {
 		return nil, err
 	}
 	if err := writeApis(plan, env, ui); err != nil {
@@ -53,6 +57,9 @@ func install(plan Plan, env environment, ui UI) ([]NextStep, error) {
 	}
 	next, err := installIntegrations(plan, env, ui)
 	if err != nil {
+		return next, err
+	}
+	if err := restoreSessions(env, ui); err != nil {
 		return next, err
 	}
 	return next, finishInstall(env, ui)
@@ -83,7 +90,7 @@ func update(env environment, ui UI) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	if err := installBase(plan.Lang, env, ui); err != nil {
+	if err := installBase(plan, env, ui); err != nil {
 		return result, err
 	}
 	if result.Next, err = installIntegrations(plan, env, ui); err != nil {
@@ -95,7 +102,7 @@ func update(env environment, ui UI) (Result, error) {
 // appliedRequest es lo instalado, como si la ventana lo pidiera de nuevo: sin claves nuevas y sin
 // nada que quitar.
 func appliedRequest(state State) ApplyRequest {
-	req := ApplyRequest{Language: state.Language, Profiles: map[string][]string{}}
+	req := ApplyRequest{Language: state.Language, Profiles: map[string][]string{}, Shortcuts: state.Shortcuts}
 	for _, c := range state.Clients {
 		if c.Selected {
 			req.Clients = append(req.Clients, c.Name)
@@ -152,21 +159,20 @@ func installPrograms(env environment, ui UI) error {
 	return err
 }
 
-// installBase escribe el idioma en unicorn.toml, el PATH y el acceso directo.
-func installBase(lang language, env environment, ui UI) error {
+// installBase escribe el idioma en unicorn.toml, el PATH y los accesos directos elegidos.
+func installBase(plan Plan, env environment, ui UI) error {
 	text := ui.Lang().text
-	configFile, err := writeUnicornConfig(env.home, lang)
+	configFile, err := writeUnicornConfig(env.home, plan.Lang)
 	if err != nil {
 		return err
 	}
 	ui.Info(fmt.Sprintf(text("Configuración escrita en %s", "Configuration written to %s"), configFile))
 
-	// el PATH y el acceso directo no son opcionales: los usan los hooks (unicorn por nombre) y
-	// es la única forma de abrir el Manager instalado, el único que se usa
+	// el PATH no es opcional: los hooks llaman a unicorn por nombre
 	if err := addToUserPath(env, ui); err != nil {
 		return err
 	}
-	return createShortcut(env, filepath.Join(binDir(env.home), managerName()), ui)
+	return applyShortcuts(env, filepath.Join(binDir(env.home), managerName()), plan.Shortcuts, ui)
 }
 
 // installIntegrations escribe, por cliente, la skill y el hook; al final quita los registrados
@@ -192,34 +198,48 @@ func finishInstall(env environment, ui UI) error {
 	return markComplete(env)
 }
 
-// pruneDeselected quita la skill y los hooks registrados que esta instalación no volvió a
-// escribir (los de los clientes o perfiles que se desmarcaron) y olvida a los clientes que no
-// están en el plan: una carpeta compartida sigue si otro cliente elegido la usa.
+// pruneDeselected quita la skill y los hooks de unicorn de los clientes y perfiles que no están
+// en el plan. Escanea todos los perfiles del equipo, no solo el registro: un archivo que el
+// registro no tiene (otra versión, un perfil detectado después) también es un residuo. Lo que
+// esta instalación escribió (kept) o pertenece a un destino elegido queda: una carpeta de skills
+// compartida sigue si otro cliente elegido la usa, y un archivo que hubo que completar a mano no
+// se toca.
 func pruneDeselected(plan Plan, kept []string, env environment, ui UI) error {
 	text := ui.Lang().text
-	entries, err := readRegistry(env.home)
+	found, err := detect(env)
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if slices.Contains(kept, entry.File) {
+	keep := chosenFiles(plan, env)
+	for _, file := range kept {
+		keep[file] = true
+	}
+	for _, item := range found {
+		// los accesos directos los maneja applyShortcuts
+		if keep[item.File] || item.Kind == kindShortcut {
 			continue
 		}
-		kept = append(kept, entry.File) // otra entrada del mismo archivo no lo vuelve a quitar
-		switch entry.Kind {
-		case kindSkill:
-			err = removeSkill(entry.File, ui.Lang())
-		case kindHook:
-			err = removeHookEntries(entry, ui.Lang())
-		default:
-			continue
-		}
-		if err != nil {
+		keep[item.File] = true // otra entrada del mismo archivo no lo vuelve a quitar
+		if err := removeIntegration(item, ui.Lang()); err != nil {
 			return err
 		}
-		ui.Info(fmt.Sprintf(text("%s: quitado de %s", "%s: removed from %s"), entry.Client, entry.File))
+		ui.Info(fmt.Sprintf(text("%s: quitado de %s", "%s: removed from %s"), item.Client, item.File))
 	}
 	return forgetClientsExcept(env, plan.Clients)
+}
+
+// chosenFiles son la skill y los archivos de hooks de los clientes y perfiles del plan.
+func chosenFiles(plan Plan, env environment) map[string]bool {
+	files := map[string]bool{}
+	for _, client := range plan.Clients {
+		for _, root := range env.userSkillRoots(client, plan.Profiles) {
+			files[skillPath(root)] = true
+		}
+		for _, path := range env.userHookFiles(client, plan.Profiles) {
+			files[path] = true
+		}
+	}
+	return files
 }
 
 // addToUserPath agrega <home>/bin al PATH del usuario y lo avisa.

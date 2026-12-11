@@ -78,7 +78,7 @@
   function download(accel: string, name: string, size: number) {
     ask(app.t('¿Descargar llama.cpp?', 'Download llama.cpp?'),
       app.t(`Se descarga ${name} (${fmt.mb(size)}), con versión fija y verificación sha256.`, `This downloads ${name} (${fmt.mb(size)}), pinned and sha256-verified.`),
-      app.t('Descargar', 'Download'), () => app.run(app.t('Descargando llama.cpp', 'Downloading llama.cpp'), () => ManagerService.LlamaDownload(accel)), false)
+      app.t('Descargar', 'Download'), () => app.run(app.t('Descargando llama.cpp', 'Downloading llama.cpp'), () => ManagerService.LlamaDownload(accel), 'installed'), false)
   }
 
   const isInUse = (s: LlamaServer) => !!inventory?.in_use && s.path.toLowerCase() === inventory.in_use.toLowerCase()
@@ -87,7 +87,7 @@
 <Heading eyebrow={app.t('En tu equipo', 'On your machine')} title={app.t('Instalados', 'Installed')}
   text={app.t('Los modelos y programas que usa Unicorn, dónde están y qué se puede hacer con cada uno.', 'The models and programs Unicorn uses, where they are and what you can do with each.')}>
   {#snippet action()}
-    {#if tab === 'models'}<button type="button" class="btn" onclick={verify}><Icon name="refresh" />{app.t('Revisar modelos', 'Check models')}</button>
+    {#if tab === 'models'}<button type="button" class="btn" disabled={app.busy} onclick={verify}><Icon name="refresh" />{app.t('Revisar modelos', 'Check models')}</button>
     {:else}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar lista', 'Reload list')}</button>{/if}
   {/snippet}
 </Heading>
@@ -157,7 +157,7 @@
               {#if s.old}<span class="tag warn">{app.t('Vieja: puede no conocer el modelo', 'Old: may not know the model')}</span>{/if}
             </p>
           </div>
-          {#if enabled && !isInUse(s)}<button type="button" class="btn small" disabled={running} onclick={() => use(s)}>{app.t('Usar este', 'Use this')}</button>{/if}
+          {#if enabled && !isInUse(s)}<button type="button" class="btn small" disabled={running || app.busy} onclick={() => use(s)}>{app.t('Usar este', 'Use this')}</button>{/if}
           {#if s.own}<button type="button" class="btn small danger" disabled={running} aria-label={app.t('Borrar', 'Delete')} onclick={() => remove(s)}><Icon name="trash" /></button>{/if}
         </div>
       {/each}
@@ -176,7 +176,7 @@
               <h3>llama.cpp {b.tag} · {accelName(b.accel)} {#if b.recommended}<span class="tag">{app.t('Recomendada', 'Recommended')}</span>{/if}</h3>
               <p class="mono">{b.name} · {fmt.mb(b.size)}</p>
             </div>
-            <button type="button" class="btn small" onclick={() => download(b.accel, b.name, b.size)}>{app.t('Descargar', 'Download')}</button>
+            <button type="button" class="btn small" disabled={app.busy} onclick={() => download(b.accel, b.name, b.size)}>{app.t('Descargar', 'Download')}</button>
           </div>
         {/each}
       </div>

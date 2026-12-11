@@ -1,6 +1,6 @@
 # Aislamiento de plugins de Codex en el benchmark
 
-Estado `implementing`. Explore confirmado por el pedido explícito de incorporar al runner la desactivación de plugins en ambos perfiles de Codex. Implementación autorizada para ese alcance.
+Estado `done`. Archivado el 2026-12-11 tras verificar el código. Explore confirmado por el pedido explícito de incorporar al runner la desactivación de plugins en ambos perfiles de Codex. Implementación autorizada para ese alcance.
 
 Continuidad `extend`, compatibilidad `required` para la CLI del benchmark, el login aislado y las comprobaciones del corpus y las instrucciones. Las nuevas corridas deben funcionar con perfiles que conserven una caché antigua.
 

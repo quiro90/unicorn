@@ -76,9 +76,10 @@ func installedEnvironment(t *testing.T) (environment, *fakePath, string) {
 	touch(t, filepath.Join(env.userHome, ".cursor", "skills", "otra", "SKILL.md"), "otra skill")
 
 	plan := Plan{
-		Lang:     spanish,
-		Clients:  []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor")},
-		Profiles: env.allProfiles(),
+		Lang:      spanish,
+		Clients:   []Client{clientNamed("Claude Code"), clientNamed("Codex"), clientNamed("Cursor")},
+		Profiles:  env.allProfiles(),
+		Shortcuts: Shortcuts{Menu: true, Desktop: true},
 	}
 	if _, err := install(plan, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
@@ -187,7 +188,7 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 		t.Fatalf("detección inesperada: %+v", found)
 	}
 
-	if err := uninstall(env, &recordingUI{}); err != nil {
+	if err := uninstall(env, UninstallKeep{}, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -200,8 +201,9 @@ func TestUninstallRemovesOnlyUnicorn(t *testing.T) {
 			t.Errorf("%s quedó mal:\n%s", file, got)
 		}
 	}
-	if got := readText(t, filepath.Join(env.userHome, ".claude", "settings.json")); strings.Contains(got, "unicorn") {
-		t.Errorf("~/.claude/settings.json conserva unicorn:\n%s", got)
+	// solo tenía los hooks de unicorn: queda vacío y se borra
+	if fileExists(filepath.Join(env.userHome, ".claude", "settings.json")) {
+		t.Error("~/.claude/settings.json quedó vacío en vez de borrarse")
 	}
 	if !fileExists(filepath.Join(env.userHome, ".cursor", "skills", "otra", "SKILL.md")) {
 		t.Error("se borró otra skill")
@@ -246,6 +248,46 @@ func TestModifyRemovesDeselectedClients(t *testing.T) {
 	}
 	if !strings.Contains(readText(t, filepath.Join(codexHome, "hooks.json")), " hook pre-tool ") {
 		t.Error("Codex debía conservar el hook")
+	}
+}
+
+// TestApplyRemovesUnregisteredLeftovers: una skill y un hook de unicorn que el registro no tiene
+// (otra versión, un perfil detectado después) en un perfil desmarcado también se quitan, y el
+// registro no conserva entradas de lo quitado.
+func TestApplyRemovesUnregisteredLeftovers(t *testing.T) {
+	env, _, codexHome := installedEnvironment(t)
+	personal := filepath.Join(env.userHome, ".claude-personal")
+	if err := saveRegistry(env.home, installRegistry{}); err != nil {
+		t.Fatal(err)
+	}
+	plan := Plan{
+		Lang: spanish, Modify: true,
+		Clients:  []Client{clientNamed("Claude Code"), clientNamed("Codex")},
+		Profiles: chosenProfiles{claudeCodeName: {filepath.Join(env.userHome, ".claude")}, codexName: {codexHome}},
+	}
+	if _, err := applySelection(plan, env, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(filepath.Join(personal, "skills", "unicorn", "SKILL.md")) {
+		t.Error("quedó la skill del perfil desmarcado")
+	}
+	if got := readText(t, filepath.Join(personal, "settings.json")); strings.Contains(got, " hook ") {
+		t.Errorf("quedaron hooks en el perfil desmarcado:\n%s", got)
+	}
+	if fileExists(filepath.Join(env.userHome, ".cursor", "skills", "unicorn", "SKILL.md")) {
+		t.Error("quedó la skill de un cliente desmarcado")
+	}
+	if !fileExists(filepath.Join(env.userHome, ".claude", "skills", "unicorn", "SKILL.md")) {
+		t.Error("se quitó la skill del perfil elegido")
+	}
+	reg, err := loadRegistry(env.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range reg.Items {
+		if strings.HasPrefix(entry.File, personal) || !entry.stillInstalled() {
+			t.Errorf("el registro conserva %+v", entry)
+		}
 	}
 }
 
@@ -317,7 +359,7 @@ func TestUninstallPreviewListsWhatIsLost(t *testing.T) {
 	for _, group := range preview.Data {
 		sizes[group.Name] = group.Bytes
 	}
-	if sizes["sessions"] != 5 || sizes["relations"] != 10 || sizes["llama"] != 8 || sizes["other"] == 0 {
+	if sizes[groupMemory] != 15 || sizes[groupModels] != 8 || sizes[groupConfig] == 0 || sizes[groupAlways] == 0 {
 		t.Fatalf("grupos de datos inesperados: %+v", preview.Data)
 	}
 	if !slices.Equal(preview.Running, []int{42}) {
@@ -336,7 +378,7 @@ func TestUninstallStopsRunningMemoryAndRemovesALeftoverHome(t *testing.T) {
 	var killed []int
 	env.cli.run = func(_ string, args ...string) ([]byte, error) { return []byte(`{"running": 7}`), nil }
 	env.cli.kill = func(pid int) error { killed = append(killed, pid); return nil }
-	if err := uninstall(env, &recordingUI{}); err != nil {
+	if err := uninstall(env, UninstallKeep{}, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	if dirExists(env.home) || !slices.Equal(killed, []int{7, 7}) {
@@ -353,10 +395,115 @@ func TestUninstallDoesNotReportFailedRemovalAsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	ui := &recordingUI{}
-	if err := uninstall(env, ui); err == nil {
+	if err := uninstall(env, UninstallKeep{}, ui); err == nil {
 		t.Fatal("tenía que avisar que quedaron cosas sin desinstalar")
 	}
 	if ui.contains("Quitado: "+other) || !ui.contains("no es la skill de unicorn") || !fileExists(other) {
 		t.Fatalf("mensajes %q", ui.messages)
+	}
+}
+
+// keepHome llena <home> con un archivo de cada grupo y devuelve sus rutas relativas.
+func keepHome(t *testing.T, env environment) map[string]string {
+	t.Helper()
+	files := map[string]string{
+		"stats.json": groupStats, "stats.lock": groupStats,
+		"unicorn.toml": groupConfig, "apis.toml": groupConfig, "memory/sessions-setup.json": groupConfig,
+		"memory/calibrate/trial-1.log": groupConfig,
+		"memory/relations.db":          groupMemory, "memory/sessions.db": groupMemory, "memory/events.jsonl": groupMemory,
+		"models/blink-code-16m/model.onnx": groupModels, "models/gemma-4-e4b/model.gguf": groupModels,
+		"llama/cpu/llama-server":  groupModels,
+		"memory/llama-server.log": groupAlways, "tmp/sources.db": groupAlways, "after/1.txt": groupAlways,
+		"logs/dev.jsonl": groupAlways, "foo.txt": groupAlways,
+	}
+	for rel := range files {
+		writeText(t, filepath.Join(env.home, filepath.FromSlash(rel)), rel)
+	}
+	return files
+}
+
+// TestUninstallKeepsOnlyWhatIsChecked: cada casilla conserva exactamente su grupo; binarios,
+// registro y lo no clasificado se borran siempre.
+func TestUninstallKeepsOnlyWhatIsChecked(t *testing.T) {
+	for _, keep := range []UninstallKeep{
+		{Memory: true}, {Config: true}, {Models: true}, {Stats: true}, {Memory: true, Config: true, Models: true, Stats: true},
+	} {
+		env, _, _ := installedEnvironment(t)
+		files := keepHome(t, env)
+		if err := uninstall(env, keep, &recordingUI{}); err != nil {
+			t.Fatal(err)
+		}
+		for rel, group := range files {
+			if got, want := fileExists(filepath.Join(env.home, filepath.FromSlash(rel))), keep.keeps(group); got != want {
+				t.Errorf("%+v: %s existe=%v, se esperaba %v", keep, rel, got, want)
+			}
+		}
+		for _, gone := range []string{binDir(env.home), registryPath(env.home), filepath.Join(env.home, "tmp")} {
+			if _, err := os.Stat(gone); !os.IsNotExist(err) {
+				t.Errorf("%+v: debía borrarse %s", keep, gone)
+			}
+		}
+		if installationStarted(env) || installationComplete(env) {
+			t.Errorf("%+v: lo conservado no debe parecer una instalación", keep)
+		}
+	}
+}
+
+// TestUninstallCanKeepKeysOnly: las claves quedan en el almacén y <home> se borra entero.
+func TestUninstallCanKeepKeysOnly(t *testing.T) {
+	env, _, _ := installedEnvironment(t)
+	if err := storeKey("UNICORN_KEY_GEMINI", "clave"); err != nil {
+		t.Fatal(err)
+	}
+	if err := uninstall(env, UninstallKeep{Keys: true}, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	if savedKey(t, "UNICORN_KEY_GEMINI") != "clave" {
+		t.Error("la clave debía conservarse")
+	}
+	if dirExists(env.home) {
+		t.Error("<home> debía borrarse")
+	}
+}
+
+// TestPreviewMatchesWhatIsRemoved: los bytes de cada grupo en la vista previa son los que
+// quedan al conservarlo.
+func TestPreviewMatchesWhatIsRemoved(t *testing.T) {
+	env, _, _ := installedEnvironment(t)
+	keepHome(t, env)
+	preview, err := previewUninstall(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uninstall(env, UninstallKeep{Memory: true, Config: true}, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	var want, left int64
+	for _, group := range preview.Data {
+		if group.Name == groupMemory || group.Name == groupConfig {
+			want += group.Bytes
+		}
+	}
+	for _, group := range homeData(env.home) {
+		left += group.Bytes
+	}
+	if want == 0 || left != want {
+		t.Fatalf("la vista previa decía %d bytes conservados y quedaron %d", want, left)
+	}
+}
+
+// TestSharedSkillFolderStaysForAChosenClient: Codex y Zed comparten ~/.agents/skills; desmarcar
+// Codex no quita la skill mientras Zed siga elegido, pero sí su hook.
+func TestSharedSkillFolderStaysForAChosenClient(t *testing.T) {
+	env, _, codexHome := installedEnvironment(t)
+	plan := Plan{Lang: spanish, Modify: true, Clients: []Client{clientNamed("Zed")}, Profiles: chosenProfiles{}}
+	if _, err := applySelection(plan, env, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	if !fileExists(filepath.Join(env.userHome, ".agents", "skills", "unicorn", "SKILL.md")) {
+		t.Error("se quitó la skill compartida con un cliente elegido")
+	}
+	if got := readText(t, filepath.Join(codexHome, "hooks.json")); strings.Contains(got, " hook ") {
+		t.Errorf("quedó el hook de Codex:\n%s", got)
 	}
 }

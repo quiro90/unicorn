@@ -13,15 +13,17 @@ import (
 // Modelos y en Configuración › Diagnóstico.
 type Diagnostics struct {
 	// Version es lo que responde `unicorn --version` ("" si no está o no responde).
-	Version  string      `json:"version"`
-	Binary   PathStatus  `json:"binary"`
-	Manager  PathStatus  `json:"manager"`
-	Config   PathStatus  `json:"config"`
-	Stats    PathStatus  `json:"stats"`
-	OnPath   bool        `json:"onPath"`
-	Shortcut PathStatus  `json:"shortcut"`
-	Desktop  PathStatus  `json:"desktop"`
-	Models   []ModelInfo `json:"models"`
+	Version  string     `json:"version"`
+	Binary   PathStatus `json:"binary"`
+	Manager  PathStatus `json:"manager"`
+	Config   PathStatus `json:"config"`
+	Stats    PathStatus `json:"stats"`
+	OnPath   bool       `json:"onPath"`
+	Shortcut PathStatus `json:"shortcut"`
+	Desktop  PathStatus `json:"desktop"`
+	// Shortcuts dice cuáles se eligieron: uno no elegido que falta no es un problema.
+	Shortcuts Shortcuts   `json:"shortcuts"`
+	Models    []ModelInfo `json:"models"`
 }
 
 type PathStatus struct {
@@ -50,14 +52,15 @@ func status(path string) PathStatus {
 func diagnose(env environment) Diagnostics {
 	bin := unicornBin(env.home)
 	out := Diagnostics{
-		Binary:   status(bin),
-		Manager:  status(filepath.Join(binDir(env.home), managerName())),
-		Config:   status(unicornConfigPath(env.home)),
-		Stats:    status(statsPath(env.home)),
-		OnPath:   onPath(env),
-		Shortcut: status(shortcutFile(env)),
-		Desktop:  status(desktopShortcutFile(env)),
-		Models:   []ModelInfo{},
+		Binary:    status(bin),
+		Manager:   status(filepath.Join(binDir(env.home), managerName())),
+		Config:    status(unicornConfigPath(env.home)),
+		Stats:     status(statsPath(env.home)),
+		OnPath:    onPath(env),
+		Shortcut:  status(shortcutFile(env)),
+		Desktop:   status(desktopShortcutFile(env)),
+		Shortcuts: shortcutChoice(env),
+		Models:    []ModelInfo{},
 	}
 	if out.Binary.Exists {
 		out.Version = env.version(bin)

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -245,7 +248,7 @@ func installHooks(plan Plan, binPath string, env environment, ui UI) ([]string, 
 		hooked = hooked || spec.file != tsExtension
 		wrote := false
 		for _, path := range env.userHookFiles(client, plan.Profiles) {
-			changed, err := rewriteWithBackup(path, ui.Lang(), func(current []byte) ([]byte, error) {
+			changed, err := rewriteFile(path, func(current []byte) ([]byte, error) {
 				return mergeHooks(current, binPath, spec)
 			})
 			switch {
@@ -291,7 +294,8 @@ func manualHint(spec hookSpec, lang language) string {
 		"Add these hooks by hand: the file has comments or an unexpected shape and was left alone.")
 }
 
-// removeHookEntries quita solo los hooks de unicorn del archivo, con respaldo.
+// removeHookEntries quita solo los hooks de unicorn del archivo. Si no queda nada más que un
+// objeto de hooks vacío, borra el archivo: así no configura nada y sería un residuo.
 func removeHookEntries(item installation, lang language) error {
 	client, ok := lookupClient(item.Client)
 	if !ok || !hasHook(client) {
@@ -299,18 +303,65 @@ func removeHookEntries(item installation, lang language) error {
 	}
 	spec := *client.hook
 	if spec.ownsFile() {
-		if err := removeIfExists(item.File); err != nil {
-			return fmt.Errorf(lang.text("no se pudo borrar %s: %w (bórralo a mano)",
-				"could not delete %s: %w (delete it by hand)"), item.File, err)
-		}
-		return nil
+		return removeHookFile(item.File, lang)
 	}
-	_, err := rewriteWithBackup(item.File, lang, func(current []byte) ([]byte, error) {
-		return removeHooks(current, spec)
-	})
+	empty, err := stripHooks(item.File, spec)
 	if err != nil {
 		return fmt.Errorf(lang.text("no se pudieron quitar los hooks de unicorn de %s: %w (quítalos a mano)",
 			"could not remove the unicorn hooks from %s: %w (remove them by hand)"), item.File, err)
 	}
+	if empty {
+		return removeHookFile(item.File, lang)
+	}
 	return nil
+}
+
+// stripHooks reescribe file sin los hooks de unicorn y conserva sus permisos. Si queda vacío no
+// lo escribe y devuelve true, para que se borre. Un archivo que no existe no es un error.
+func stripHooks(file string, spec hookSpec) (empty bool, err error) {
+	current, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	edited, err := removeHooks(current, spec)
+	if err != nil || emptyHookDocument(edited) {
+		return err == nil, err
+	}
+	if bytes.Equal(edited, current) {
+		return false, nil
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		return false, err
+	}
+	return false, writeFile(file, edited, info.Mode().Perm())
+}
+
+func removeHookFile(file string, lang language) error {
+	if err := removeIfExists(file); err != nil {
+		return fmt.Errorf(lang.text("no se pudo borrar %s: %w (bórralo a mano)",
+			"could not delete %s: %w (delete it by hand)"), file, err)
+	}
+	return nil
+}
+
+// emptyHookDocument dice si data es un objeto JSON sin otra cosa que un objeto de hooks vacío
+// (o vacío del todo). Cualquier otra clave, aunque sea de otra configuración, lo conserva.
+func emptyHookDocument(data []byte) bool {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(data, &doc) != nil {
+		return false
+	}
+	hooks, ok := doc[hooksKey]
+	switch {
+	case len(doc) == 0:
+		return true
+	case len(doc) > 1 || !ok:
+		return false
+	}
+	var events map[string]json.RawMessage
+	return json.Unmarshal(hooks, &events) == nil && len(events) == 0
 }

@@ -3,7 +3,7 @@
   // una página con borrador propio (Avanzado). Aplicar solo sigue si salió bien; si falla, queda
   // el error de la operación y la app abierta.
   import { app, type Leaving } from '../lib/app.svelte'
-  import { applyDraft } from '../lib/actions'
+  import { applyDraft, draftPage } from '../lib/actions'
   import Modal from './Modal.svelte'
   import Icon from './Icon.svelte'
 
@@ -17,7 +17,8 @@
 
   function proceed(l: Leaving) {
     if (l.close) {
-      app.closeNow()
+      if (l.release) void app.release.open()
+      else void app.closeNow()
       return
     }
     app.leaving = null
@@ -32,15 +33,19 @@
     proceed(l)
   }
 
-  // el aviso se cierra mientras aplica, para que se vea el progreso; si algo falla, la app queda
-  // abierta con el error y nada se pierde
+  // el aviso se cierra mientras aplica y la ventana va a la página de los cambios, donde se ve
+  // el progreso; si algo falla, la app queda abierta con el error y nada se pierde
   async function apply() {
     const l = app.leaving
     if (!l) return
     app.leaving = null
     if (app.guard?.dirty() && !(await app.guard.save())) return
     // el borrador de Agentes y API solo importa al cerrar: entre páginas se conserva
-    if (l.close && app.draftDirty && !(await applyDraft())) return
+    if (l.close && app.draftDirty) {
+      const place = draftPage()
+      app.go(place)
+      if (!(await applyDraft(place))) return
+    }
     proceed(l)
   }
 </script>

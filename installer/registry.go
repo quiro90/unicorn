@@ -23,6 +23,8 @@ type installRegistry struct {
 	// CompletedAt es cuándo terminó la última instalación completa; nil si quedó a medias.
 	CompletedAt *time.Time     `json:"completed_at"`
 	Items       []installation `json:"items"`
+	// Shortcuts es la elección de accesos directos del asistente; nil, los dos.
+	Shortcuts *Shortcuts `json:"shortcuts,omitempty"`
 }
 
 // installation es la skill o los hooks de un cliente, o el acceso directo. La clave del registro
@@ -98,16 +100,37 @@ func recordInstallation(env environment, client, kind, file string) error {
 }
 
 // forgetClientsExcept quita del registro las skills y hooks de los clientes que no están en
-// chosen. Los archivos no se tocan: una carpeta compartida sigue para los clientes elegidos.
+// chosen y las entradas cuyo archivo ya no tiene unicorn (un perfil desmarcado de un cliente
+// elegido). Los archivos no se tocan: una carpeta compartida sigue para los clientes elegidos.
 func forgetClientsExcept(env environment, chosen []Client) error {
 	reg, err := loadRegistry(env.home)
 	if err != nil {
 		return err
 	}
 	reg.Items = slices.DeleteFunc(reg.Items, func(entry installation) bool {
-		return entry.Kind != kindShortcut && !slices.ContainsFunc(chosen, func(c Client) bool { return c.Name == entry.Client })
+		return !entry.stillInstalled() ||
+			entry.Kind != kindShortcut && !slices.ContainsFunc(chosen, func(c Client) bool { return c.Name == entry.Client })
 	})
 	return saveRegistry(env.home, reg)
+}
+
+// saveShortcutChoice anota los accesos directos elegidos.
+func saveShortcutChoice(env environment, chosen Shortcuts) error {
+	reg, err := loadRegistry(env.home)
+	if err != nil {
+		return err
+	}
+	reg.Shortcuts = &chosen
+	return saveRegistry(env.home, reg)
+}
+
+// shortcutChoice es la elección guardada; sin registro o sin elección, los dos.
+func shortcutChoice(env environment) Shortcuts {
+	reg, err := loadRegistry(env.home)
+	if err != nil || reg.Shortcuts == nil {
+		return Shortcuts{Menu: true, Desktop: true}
+	}
+	return *reg.Shortcuts
 }
 
 // markComplete anota que la instalación llegó al final: recién ahí la ventana deja el asistente.

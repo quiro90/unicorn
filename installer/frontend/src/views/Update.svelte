@@ -69,7 +69,7 @@
     {/if}
     {#if op?.place === 'home'}<OperationLog />{/if}
     {#if !blocked}
-      <button type="button" class="btn primary" disabled={op?.running} onclick={update}>
+      <button type="button" class="btn primary" disabled={app.busy} onclick={update}>
         <Icon name={order > 0 ? 'download' : 'refresh'} />{op?.running ? app.t('Trabajando…', 'Working…') : op?.error ? app.t('Reintentar la instalación', 'Retry installation') : order > 0 ? app.t('Actualizar', 'Update') : app.t('Reinstalar', 'Reinstall')}
       </button>
     {/if}

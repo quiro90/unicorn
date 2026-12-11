@@ -100,7 +100,7 @@ func TestInstallAndUninstallStopTheEngineFirst(t *testing.T) {
 	if want := env.home + " binario=false"; len(calls) != 1 || calls[0] != want {
 		t.Fatalf("install: %v, se esperaba %q", calls, want)
 	}
-	if err := uninstall(env, &recordingUI{}); err != nil {
+	if err := uninstall(env, UninstallKeep{}, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	// antes de borrar <home>: el binario sigue ahí
@@ -172,5 +172,100 @@ func TestAnInterruptedInstallIsResumed(t *testing.T) {
 	}
 	if state := service.State(); !state.Installed || state.Partial {
 		t.Fatal("el reintento debía completar la instalación")
+	}
+}
+
+// reinstallEnvironment desinstala conservando keep y devuelve el entorno listo para instalar de
+// nuevo, con un CLI falso que valida unicorn.toml y apis.toml (incompatibles si dicen
+// "obsolete") y responde sessions con status.
+func reinstallEnvironment(t *testing.T, keep UninstallKeep, prepare func(env environment), status string) (environment, *[]string) {
+	t.Helper()
+	env, _, _ := installedEnvironment(t)
+	prepare(env)
+	if err := uninstall(env, keep, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	env.schedule = scheduler{goos: "linux", home: env.home, userHome: env.userHome, system: func(name string, args ...string) error {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return nil
+	}}
+	env.cli.run = func(_ string, args ...string) ([]byte, error) {
+		switch {
+		case len(args) == 4 && args[3] == "--compatible":
+			return []byte(fmt.Sprint(!strings.Contains(readText(t, args[2]), "obsolete"))), nil
+		case len(args) == 3 && args[1] == "--check":
+			return nil, nil
+		case len(args) == 2 && args[1] == "sessions-status":
+			return []byte(status), nil
+		}
+		return nil, fmt.Errorf("sin binario: %v", args)
+	}
+	return env, &calls
+}
+
+func reinstall(t *testing.T, env environment, req ApplyRequest) {
+	t.Helper()
+	plan, err := newPlan(req, env, spanish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := install(plan, env, &recordingUI{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReinstallUsesKeptConfiguration: una configuración válida queda como estaba (también el
+// modelo elegido para una API con su clave conservada); una incompatible se pisa.
+func TestReinstallUsesKeptConfiguration(t *testing.T) {
+	env, _ := reinstallEnvironment(t, UninstallKeep{Config: true, Keys: true}, func(env environment) {
+		writeText(t, unicornConfigPath(env.home), "[output]\nbudget = 1234\n")
+		writeText(t, apisPath(env.home), "[gemini]\nmodel = \"custom\"\n")
+		if err := storeKey("UNICORN_KEY_GEMINI", "g-1"); err != nil {
+			t.Fatal(err)
+		}
+	}, `{"enabled": false}`)
+	if currentState(env).Partial {
+		t.Fatal("lo conservado no debe verse como una instalación a medias")
+	}
+	reinstall(t, env, ApplyRequest{Language: "es", Providers: []ProviderRequest{{Name: "gemini"}}})
+	if got := readText(t, unicornConfigPath(env.home)); !strings.Contains(got, "budget = 1234") || !strings.Contains(got, "language") {
+		t.Errorf("unicorn.toml perdió lo conservado:\n%s", got)
+	}
+	if got := readText(t, apisPath(env.home)); !strings.Contains(got, "custom") {
+		t.Errorf("apis.toml perdió el modelo elegido:\n%s", got)
+	}
+
+	env, _ = reinstallEnvironment(t, UninstallKeep{Config: true}, func(env environment) {
+		writeText(t, unicornConfigPath(env.home), "[output]\nobsolete = 1\n")
+	}, `{"enabled": false}`)
+	reinstall(t, env, ApplyRequest{Language: "es"})
+	if got := readText(t, unicornConfigPath(env.home)); strings.Contains(got, "obsolete") {
+		t.Errorf("unicorn.toml incompatible debía pisarse:\n%s", got)
+	}
+}
+
+// TestReinstallRestoresSessionMemory: activada y con todo presente vuelve a programarse; si
+// falta algo, queda apagada y sin tarea.
+func TestReinstallRestoresSessionMemory(t *testing.T) {
+	keep := UninstallKeep{Config: true, Models: true}
+	env, calls := reinstallEnvironment(t, keep, func(env environment) {
+		writeText(t, sessionsSetupPath(env.home), `{"interval": 30}`)
+	}, `{"enabled": true, "missing": null}`)
+	reinstall(t, env, ApplyRequest{Language: "es"})
+	timer := filepath.Join(env.schedule.systemdDir(), systemdUnit+".timer")
+	if !fileExists(timer) || !strings.Contains(readText(t, timer), "30min") {
+		t.Fatalf("debía programarse cada 30 minutos (%v)", *calls)
+	}
+
+	env, _ = reinstallEnvironment(t, keep, func(env environment) {
+		writeText(t, unicornConfigPath(env.home), "[sessions]\nenabled = true\n")
+	}, `{"enabled": true, "missing": "model"}`)
+	reinstall(t, env, ApplyRequest{Language: "es"})
+	if got := readText(t, unicornConfigPath(env.home)); !strings.Contains(got, "enabled = false") {
+		t.Errorf("debía apagarse:\n%s", got)
+	}
+	if env.schedule.installed() {
+		t.Error("no debía quedar tarea")
 	}
 }

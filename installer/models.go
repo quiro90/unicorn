@@ -204,9 +204,13 @@ func fetchVerified(client *http.Client, url, target string, file modelFile, labe
 	}()
 
 	hash := sha256.New()
-	body := &progressReader{reader: response.Body, ui: ui, label: label, total: file.Size}
+	body := &progressReader{reader: io.LimitReader(response.Body, file.Size+1), ui: ui, label: label, total: file.Size}
 	if _, err = io.Copy(io.MultiWriter(out, hash), body); err != nil {
 		return fmt.Errorf(text("descarga interrumpida de %s: %w", "download of %s interrupted: %w"), url, err)
+	}
+	// el tamaño primero: una respuesta corta o larga da un error más claro que el sha256
+	if body.done != file.Size {
+		return fmt.Errorf(text("tamaño incorrecto de %s", "incorrect size for %s"), label)
 	}
 	if got := hex.EncodeToString(hash.Sum(nil)); got != file.SHA256 {
 		return fmt.Errorf(text("sha256 incorrecto en %s: esperado %s, recibido %s", "wrong sha256 in %s: expected %s, got %s"), label, file.SHA256, got)

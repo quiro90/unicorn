@@ -12,15 +12,16 @@ import (
 // frontend/bindings). Hace una operación a la vez y nunca devuelve una clave: de cada
 // proveedor solo dice si está configurado.
 type ManagerService struct {
-	env  environment
-	emit func(name string, data any)
-	busy sync.Mutex
+	env     environment
+	emit    func(name string, data any)
+	busy    sync.Mutex
+	updates managerUpdates
 	// unsaved lo marca la ventana: hay cambios sin aplicar o sin guardar
 	unsaved atomic.Bool
 }
 
 func newManagerService(env environment, emit func(name string, data any)) *ManagerService {
-	return &ManagerService{env: env, emit: emit}
+	return &ManagerService{env: env, emit: emit, updates: newManagerUpdates()}
 }
 
 // ApplyRequest es lo elegido en la ventana. Una clave vacía conserva la guardada o reutiliza
@@ -33,6 +34,8 @@ type ApplyRequest struct {
 	Profiles  map[string][]string `json:"profiles"`
 	Providers []ProviderRequest   `json:"providers"`
 	Remove    []string            `json:"remove"`
+	// Shortcuts son los accesos directos elegidos en el asistente; Apply no los usa.
+	Shortcuts Shortcuts `json:"shortcuts"`
 }
 
 func (s *ManagerService) State() State { return currentState(s.env) }
@@ -100,10 +103,10 @@ func (s *ManagerService) OpenInstalled() (bool, error) {
 // UninstallPreview es lo que Uninstall va a quitar, para mostrarlo antes de confirmar.
 func (s *ManagerService) UninstallPreview() (UninstallPreview, error) { return previewUninstall(s.env) }
 
-// Uninstall quita todo (la ventana ya confirmó). Si corre la copia de <home>/bin, la carpeta
-// se borra cuando el manager se cierra.
-func (s *ManagerService) Uninstall() error {
-	return s.run(initialLanguage(s.env), func(ui UI) error { return uninstall(s.env, ui) })
+// Uninstall quita todo salvo lo marcado en keep (la ventana ya confirmó). Si corre la copia de
+// <home>/bin, esa carpeta se borra cuando el manager se cierra.
+func (s *ManagerService) Uninstall(keep UninstallKeep) error {
+	return s.run(initialLanguage(s.env), func(ui UI) error { return uninstall(s.env, keep, ui) })
 }
 
 // VerifyModels comprueba el sha256 de los modelos y descarga lo que falte o no coincida.
@@ -159,9 +162,21 @@ func (s *ManagerService) closing() (cancel, ask bool) {
 
 // run hace una operación a la vez, con su registro y su progreso como eventos.
 func (s *ManagerService) run(lang language, operation func(UI) error) error {
-	if !s.busy.TryLock() {
-		return errors.New(lang.text("hay otra operación en curso", "another operation is running"))
+	unlock, err := s.exclusive(lang)
+	if err != nil {
+		return err
 	}
-	defer s.busy.Unlock()
+	defer unlock()
+	if s.updates.launched {
+		return errors.New(lang.text("se está abriendo la actualización", "the update is opening"))
+	}
 	return operation(&eventUI{lang: lang, emit: s.emit})
+}
+
+// exclusive toma el turno de operación sin esperar: otra en curso es un error para la ventana.
+func (s *ManagerService) exclusive(lang language) (unlock func(), err error) {
+	if !s.busy.TryLock() {
+		return nil, errors.New(lang.text("hay otra operación en curso", "another operation is running"))
+	}
+	return s.busy.Unlock, nil
 }

@@ -220,12 +220,12 @@
   <div class="grid two">
     <div class="glass card providers">
       <h2>{app.t('Respuestas inteligentes', 'Smart answers')}</h2>
-      <p>{app.t('Responden con fuentes; se prueba una por vez, en este orden.', 'They answer with sources; one is tried at a time, in this order.')}</p>
+      <p>{app.t('Unicorn pide una respuesta con fuentes al primer proveedor disponible. Si falla o no responde, prueba el siguiente.', 'Unicorn asks the first available provider for an answer with sources. If it fails or returns no answer, Unicorn tries the next one.')}</p>
       {@render rows('answer')}
     </div>
     <div class="glass card providers">
       <h2>{app.t('Motores de búsqueda', 'Search engines')}</h2>
-      <p>{app.t('De pago; se suman al buscador integrado, uno por vez.', 'Paid; added to the built-in search, one at a time.')}</p>
+      <p>{app.t('Unicorn complementa la búsqueda integrada con el primer motor disponible. Si falla o no encuentra resultados, prueba el siguiente.', 'Unicorn supplements the built-in search with the first available engine. If it fails or finds no results, Unicorn tries the next one.')}</p>
       {@render rows('search')}
     </div>
   </div>

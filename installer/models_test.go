@@ -86,7 +86,8 @@ func TestDownloadVerifiesAndWritesManifest(t *testing.T) {
 }
 
 func TestDownloadWithWrongSHA256LeavesNothing(t *testing.T) {
-	downloader, _ := countingServer(t, "contenido alterado")
+	// mismo largo que el catálogo: así falla el sha256 y no el tamaño
+	downloader, _ := countingServer(t, "contenido adulterado")
 	home := t.TempDir()
 
 	err := downloader.install(testCatalog("contenido del modelo"), home, &recordingUI{})

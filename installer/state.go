@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -36,6 +37,8 @@ type State struct {
 	Models      string   `json:"models"`
 	// ModelBytes es lo que pesan los dos modelos Blink según el catálogo.
 	ModelBytes int64 `json:"modelBytes"`
+	// Shortcuts es la elección de accesos directos guardada (los dos si no hay).
+	Shortcuts Shortcuts `json:"shortcuts"`
 }
 
 // ClientState es un agente: Hook, si recibe hook; Skill, si tiene carpeta de skills de usuario
@@ -92,7 +95,7 @@ func currentState(env environment) State {
 		ManagerVersion: version, Language: string(lang),
 		FreeEngines: freeEngines,
 		Home:        env.home, Config: unicornConfigPath(env.home), Bin: binDir(env.home),
-		Models: filepath.Join(env.home, "models"),
+		Models: filepath.Join(env.home, "models"), Shortcuts: shortcutChoice(env),
 	}
 	if installed && isForeign(env) {
 		out.Foreign = true
@@ -210,7 +213,13 @@ func selectedPaths(list []ProfileState) []string {
 // recién descargado). Sin ruta propia (los tests) se toma como el instalado.
 func isForeign(env environment) bool {
 	installed := filepath.Join(binDir(env.home), managerName())
-	return env.self != "" && !samePath(env.self, installed, runtime.GOOS == "windows")
+	if env.self == "" || samePath(env.self, installed, runtime.GOOS == "windows") {
+		return false
+	}
+	// El acceso .app de macOS puede llegar al mismo ejecutable mediante un enlace.
+	self, err := os.Stat(env.self)
+	target, targetErr := os.Stat(installed)
+	return err != nil || targetErr != nil || !os.SameFile(self, target)
 }
 
 // versionNumber saca "0.5.2" de "unicorn 0.5.2" o de "v0.5.2".

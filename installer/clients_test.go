@@ -219,7 +219,7 @@ func TestMiniMaxProfileSelection(t *testing.T) {
 	if fileExists(skill(personal)) {
 		t.Fatal("reapply changed selection")
 	}
-	if err := service.Uninstall(); err != nil {
+	if err := service.Uninstall(UninstallKeep{}); err != nil {
 		t.Fatal(err)
 	}
 	if fileExists(skill(work)) || !fileExists(filepath.Join(work, "config.yaml")) {

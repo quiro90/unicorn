@@ -78,7 +78,7 @@ func (s *ManagerService) LlamaRemove(path string) error {
 			"%s was not installed by Unicorn: it is not removed"), path)
 	}
 	if inUse := readSessionsConfig(s.env.home).server; inUse != "" && insideDir(inUse, dir) {
-		if err := s.disableSessions("server"); err != nil {
+		if err := disableSessions(s.env, "server"); err != nil {
 			return err
 		}
 	}

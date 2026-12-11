@@ -1,12 +1,14 @@
 <script lang="ts">
-  // Operación larga (activar o calibrar la memoria de sesiones) dentro de la tarjeta que la
-  // lanzó: la ventana se sigue usando mientras tanto. Si se cambia de página y se vuelve, sigue
-  // acá (vive en app.op). El registro se despliega con «Ver detalle»; al terminar queda «Listo»
-  // o el error hasta cerrarlo.
+  // Operación del administrador (aplicar, reaplicar, revisar o descargar, activar o calibrar)
+  // dentro de la página que la lanzó: la ventana se sigue usando y solo se deshabilita lo que no
+  // se puede hacer a la vez. Si se cambia de página y se vuelve, sigue acá (vive en app.op). El
+  // registro se despliega con «Ver detalle»; al terminar queda «Listo», con los próximos pasos
+  // si los hay, o el error hasta cerrarlo.
   import type { Page } from '../lib/app.svelte'
   import { app, percent } from '../lib/app.svelte'
   import Icon from './Icon.svelte'
   import OperationLog from './OperationLog.svelte'
+  import NextSteps from './NextSteps.svelte'
 
   let { place }: { place: Page } = $props()
   let open = $state(false)
@@ -43,6 +45,7 @@
         <div class="progress-track"><div class="progress-fill" class:busy={op.running && !op.progress} style="width:{op.running ? percentDone : 100}%"></div></div>
       {/if}
     {/if}
+    {#if !op.running && !op.error}<NextSteps steps={op.next} />{/if}
   </div>
 {/if}
 

@@ -39,7 +39,7 @@ The web reader selects passages from each source and preserves their wording and
    1. language;
    2. agents, and which Claude Code, Codex and MiniMax Code profiles if you have more than one (`~/.claude*`, `~/.codex*`, `~/.minimax-*`);
    3. web services (optional): smart APIs (Brave Answers, Google Gemini, Perplexity, OpenAI, Grok, tried one at a time in that order) and search engines with a key (Brave Search, Tavily, Exa, Perplexity Search; Tavily and Exa have a free monthly quota). Each shows where to get the key; for the same account, an empty key reuses the other one;
-   4. a summary to confirm. The user PATH and a shortcut to the Manager (desktop and system menu) are always added.
+   4. a summary to confirm, where you choose the Manager shortcuts (desktop and system menu, both on by default). The user PATH is always added.
 3. Open a new terminal and check the install with `unicorn admin status`.
 
 The Manager writes:
@@ -49,12 +49,14 @@ The Manager writes:
 - the two Blink models (~318 MB) in `~/.unicorn/models/`, downloaded from a pinned Hugging Face revision and verified with sha256;
 - with session memory on, `llama-server` in `~/.unicorn/llama/` (or one you already have), the Gemma model in `~/.unicorn/models/gemma-4-e4b/`, `[sessions]` in `unicorn.toml` and a scheduled task (Task Scheduler, systemd user timer or LaunchAgent) that processes conversations every 15 minutes by default, while you are logged in and without opening the Manager (it skips on low battery or little free RAM). If the PC is idle and plugged in, the run keeps going with the model loaded instead of waiting for the next one; when you are back, it finishes the current block and stops;
 - each API key in the system secure store (Credential Manager, Keychain, Secret Service), never in a file;
-- for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries and keeps a `.bak-unicorn` backup. Codex asks once to approve the hook with `/hooks`;
-- a shortcut on the desktop and in the system menu: Start menu (Windows), `~/.local/share/applications` (Linux) or `~/Applications` (macOS).
+- for each client, the skill and, if it supports one, the hook. In each client's settings file it writes only the `unicorn hook` entries; removing them deletes a file left with nothing else. Codex asks once to approve the hook with `/hooks`;
+- the chosen shortcuts, on the desktop and in the system menu: Start menu (Windows), `~/.local/share/applications` (Linux) or `~/Applications` (macOS).
 
 Only the Manager in `~/.unicorn/bin` is used. Opening a newer `unicorn-manager` (a new release) while Unicorn is installed only offers **Update**: it replaces the installed `unicorn` and Manager, applies your choices again and opens the installed Manager.
 
-Use the Manager to configure agents, API services, and settings, view statistics, run diagnostics, or uninstall Unicorn (it shows what will be removed and its size before you confirm). **Installed** shows the models and programs on disk (the Blink models, Gemma and each `llama-server`), which one session memory uses, and lets you download or delete what Unicorn installed. Under **Memories → File relations**, you can explore relationships or exclude projects. Under **Memories → Sessions**, you can enable session memory, calibrate the local model, schedule processing, and browse notes by project and topic. [Manager guide (Spanish)](.litespec/docs/instalador.md)
+When it opens, the installed Manager checks the public GitHub releases (metadata only, without credentials, configuration, projects or the installed version). If a higher version has a package for your system, an arrow appears next to **Local only**: the first click downloads it to your Downloads folder and verifies its size and SHA-256, the second opens it so you can press **Update**. Without a connection, the arrow does not appear and everything else keeps working.
+
+Use the Manager to configure agents, API services, and settings, view statistics, run diagnostics, or uninstall Unicorn (before you confirm, it shows what will be removed and lets you keep memory, configuration, models, metrics or API keys for a later install). **Installed** shows the models and programs on disk (the Blink models, Gemma and each `llama-server`), which one session memory uses, and lets you download or delete what Unicorn installed. Under **Memories → File relations**, you can explore relationships or exclude projects. Under **Memories → Sessions**, you can enable session memory, calibrate the local model, schedule processing, and browse notes by project and topic. [Manager guide (Spanish)](.litespec/docs/instalador.md)
 
 ## Usage
 

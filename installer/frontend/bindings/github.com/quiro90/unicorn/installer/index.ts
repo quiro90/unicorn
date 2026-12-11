@@ -45,7 +45,9 @@ export type {
     SessionsTopicInfo,
     SessionsTopicView,
     Setting,
+    Shortcuts,
     State,
     Stats,
+    UninstallKeep,
     UninstallPreview
 } from "./models.js";

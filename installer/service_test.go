@@ -64,6 +64,7 @@ func TestApplyKeepsKeysInTheStoreOnly(t *testing.T) {
 		Language: "es", Clients: []string{claudeCodeName},
 		Profiles:  map[string][]string{claudeCodeName: {filepath.Join(service.env.userHome, ".claude")}},
 		Providers: []ProviderRequest{{Name: "brave-answers", Key: secret}, {Name: "brave", ReuseFrom: "brave-answers"}},
+		Shortcuts: Shortcuts{Menu: true, Desktop: true},
 	})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, recorded.joined())
@@ -167,19 +168,55 @@ func TestReapplyKeepsTheConfiguration(t *testing.T) {
 
 func TestUninstallRemovesBothShortcuts(t *testing.T) {
 	service, _, _ := testService(t)
-	if _, err := service.Install(ApplyRequest{Language: "es"}); err != nil {
+	if _, err := service.Install(ApplyRequest{Language: "es", Shortcuts: Shortcuts{Menu: true, Desktop: true}}); err != nil {
 		t.Fatal(err)
 	}
 	if !hasShortcut(service.env) {
-		t.Fatal("instalar siempre crea el acceso directo en el menú y en el Escritorio")
+		t.Fatal("faltan los accesos directos elegidos")
 	}
-	if err := service.Uninstall(); err != nil {
+	if err := service.Uninstall(UninstallKeep{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []string{shortcutFile(service.env), desktopShortcutFile(service.env)} {
 		if _, err := os.Stat(file); err == nil {
 			t.Errorf("la desinstalación dejó %s", file)
 		}
+	}
+}
+
+// TestShortcutChoiceIsKeptOnReapply: solo se crea el acceso elegido, reaplicar respeta la
+// elección y desmarcar uno que existe lo quita.
+func TestShortcutChoiceIsKeptOnReapply(t *testing.T) {
+	service, _, _ := testService(t)
+	menu, desktop := shortcutFile(service.env), desktopShortcutFile(service.env)
+	if _, err := service.Install(ApplyRequest{Language: "es", Shortcuts: Shortcuts{Menu: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if !fileExists(menu) || fileExists(desktop) {
+		t.Fatalf("se esperaba solo el acceso del menú (menú %v, Escritorio %v)", fileExists(menu), fileExists(desktop))
+	}
+	if _, err := service.Reapply(); err != nil {
+		t.Fatal(err)
+	}
+	if !fileExists(menu) || fileExists(desktop) {
+		t.Fatal("reaplicar no respetó la elección")
+	}
+	if got := service.State().Shortcuts; got != (Shortcuts{Menu: true}) {
+		t.Fatalf("estado: %+v", got)
+	}
+	if _, err := service.Install(ApplyRequest{Language: "es", Shortcuts: Shortcuts{Desktop: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(menu) || !fileExists(desktop) {
+		t.Fatal("desmarcar el menú debía quitar su acceso")
+	}
+}
+
+// TestShortcutChoiceDefaultsToBoth: sin elección guardada se ofrecen los dos.
+func TestShortcutChoiceDefaultsToBoth(t *testing.T) {
+	service, _, _ := testService(t)
+	if got := service.State().Shortcuts; got != (Shortcuts{Menu: true, Desktop: true}) {
+		t.Fatalf("estado sin instalación: %+v", got)
 	}
 }
 

@@ -21,6 +21,7 @@ func init() {
 	// eventos con tipo: el generador de bindings los expone tipados al frontend
 	application.RegisterEvent[LogEvent](eventLog)
 	application.RegisterEvent[ProgressEvent](eventProgress)
+	application.RegisterEvent[ProgressEvent](eventReleaseProgress)
 	application.RegisterEvent[bool](eventCloseRequested)
 }
 
