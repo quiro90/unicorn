@@ -19,10 +19,18 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
         r"|\bAKIA[0-9A-Z]{16}\b",
         r"|\bAIza[0-9A-Za-z_-]{35}",
         r"|\bhf_[A-Za-z0-9]{20,}",
+        r"|\bgsk_[A-Za-z0-9]{20,}",
+        r"|\bnvapi-[A-Za-z0-9_-]{20,}",
+        // un JWT: encabezado, datos y firma en base64
+        r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+",
         r"|(?i:\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}",
     ))
     .unwrap()
 });
+
+/// La contraseña de `esquema://usuario:contraseña@host`.
+static URL_PASSWORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:)[^\s/]+@").unwrap());
 
 /// Asignaciones de algo que se llama clave, token, secreto o contraseña.
 static ASSIGNMENTS: LazyLock<Regex> = LazyLock::new(|| {
@@ -34,7 +42,8 @@ static ASSIGNMENTS: LazyLock<Regex> = LazyLock::new(|| {
 
 /// `text` con cada secreto reconocible reemplazado por `[secret]`.
 pub fn redact(text: &str) -> String {
-    let text = TOKENS.replace_all(text, MASK);
+    let text = URL_PASSWORD.replace_all(text, format!("${{1}}{MASK}@"));
+    let text = TOKENS.replace_all(&text, MASK);
     ASSIGNMENTS
         .replace_all(&text, format!("${{1}}${{2}}{MASK}"))
         .into_owned()
@@ -59,6 +68,18 @@ mod tests {
                 "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY----- fin",
                 "[secret] fin",
             ),
+            (
+                "groq gsk_0123456789abcdefghijABCDEF y nvapi-0123456789abcdefghij_-AB",
+                "groq [secret] y [secret]",
+            ),
+            (
+                "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl.",
+                "jwt [secret].",
+            ),
+            (
+                "postgres://app:p@ss:w0rd@db.local:5432/x",
+                "postgres://app:[secret]@db.local:5432/x",
+            ),
         ];
         for (input, want) in cases {
             assert_eq!(redact(input), want, "{input}");
@@ -69,5 +90,7 @@ mod tests {
     fn plain_text_is_untouched() {
         let text = "Decidimos usar la key del almacén seguro; el token se pide en el Manager.";
         assert_eq!(redact(text), text);
+        let url = "mirá http://localhost:8080/ruta y https://a.dev/x?u=a@b";
+        assert_eq!(redact(url), url);
     }
 }

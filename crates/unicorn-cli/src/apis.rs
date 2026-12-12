@@ -17,6 +17,9 @@ pub struct ApisArgs {
     /// Para reinstalar: responde true/false al validar el contenido. Un error de lectura sigue siendo un error.
     #[arg(long, requires = "check")]
     compatible: bool,
+    /// Levanta la pausa de una API (al guardar otra clave).
+    #[arg(long, value_name = "NAME", conflicts_with = "check")]
+    resume: Option<String>,
 }
 
 pub fn run(a: ApisArgs) -> Result<String> {
@@ -29,6 +32,13 @@ pub fn run(a: ApisArgs) -> Result<String> {
         valid?;
         return Ok(String::new());
     }
+    if let Some(name) = a.resume {
+        if !names().any(|n| n == name) {
+            bail!("unknown API `{name}`");
+        }
+        unicorn_core::sources::Store::open_default()?.resume_api(&name)?;
+        return Ok(String::new());
+    }
     Ok(format!(
         "{}\n",
         report(
@@ -36,6 +46,11 @@ pub fn run(a: ApisArgs) -> Result<String> {
             Some(&unicorn_core::sources::Store::open_default()?)
         )
     ))
+}
+
+/// Las API que Unicorn conoce: las inteligentes y los motores de pago.
+fn names() -> impl Iterator<Item = &'static str> {
+    PROVIDERS.iter().map(|p| p.name).chain(keyed_engines())
 }
 
 /// El archivo sirve solo si se lee y todas sus entradas son válidas.
@@ -46,8 +61,7 @@ fn check(apis: &Apis) -> Result<()> {
     if let Some(problem) = apis.priority_problem() {
         bail!("{problem}");
     }
-    let names = PROVIDERS.iter().map(|p| p.name).chain(keyed_engines());
-    for name in names {
+    for name in names() {
         if let Some(problem) = apis.problem(name) {
             bail!("apis.toml [{name}]: {problem}");
         }

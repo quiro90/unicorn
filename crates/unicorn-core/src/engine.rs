@@ -858,6 +858,7 @@ mod tests {
         assert_eq!(lines[2]["error"], lines[1]["error"]);
 
         let (daemon, _) = start(&endpoint, Duration::from_secs(5));
+        wait_up(&endpoint);
         let (connected, lines) = crate::devlog::capture::events(|| {
             Remote::connect(
                 &endpoint,

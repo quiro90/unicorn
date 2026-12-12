@@ -8,12 +8,13 @@ use super::*;
 impl Config {
     /// Cada clave numérica ajustable (`sección.clave`) con su valor, en el orden de [`BOUNDS`].
     pub fn numbers(&self) -> Vec<(&'static str, f64)> {
-        let (o, s, r, m, w) = (
+        let (o, s, r, m, w, c) = (
             &self.output,
             &self.search,
             &self.recall,
             &self.semantic,
             &self.web.limits,
+            &self.sessions_cloud,
         );
         let n = |v: usize| v as f64;
         vec![
@@ -47,6 +48,7 @@ impl Config {
             ("web.answer_content_tokens", n(w.answer_content_tokens)),
             ("web.candidates", n(w.candidates)),
             ("web.api_penalty_minutes", n(w.api_penalty_minutes)),
+            ("web.api_quota_hours", n(w.api_quota_hours)),
             ("web.timeout_secs", w.timeout.as_secs_f64()),
             ("web.page_bytes", n(w.page_bytes)),
             ("output.often_used_max", n(o.often_used_max)),
@@ -54,6 +56,9 @@ impl Config {
             ("memory.recent_secs", self.memory.recent_secs as f64),
             ("recall.topics", n(r.topics)),
             ("recall.tokens", n(r.tokens)),
+            ("sessions_cloud.response_secs", c.response_secs as f64),
+            ("sessions_cloud.penalty_minutes", n(c.penalty_minutes)),
+            ("sessions_cloud.quota_hours", n(c.quota_hours)),
         ]
     }
 }
@@ -283,6 +288,7 @@ pub const BOUNDS: &[Bound] = &[
         1.0,
         1440.0,
     ),
+    int("web.api_quota_hours", "web", "sources", "hours", 1.0, 168.0),
     float("web.timeout_secs", "web", "sources", "secs", 1.0, 30.0),
     int(
         "web.page_bytes",
@@ -313,6 +319,30 @@ pub const BOUNDS: &[Bound] = &[
     int("memory.recent_secs", "memory", "files", "secs", 30.0, 900.0),
     int("recall.topics", "memory", "recall", "results", 1.0, 10.0),
     int("recall.tokens", "memory", "recall", "tokens", 200.0, 3000.0),
+    int(
+        "sessions_cloud.response_secs",
+        "memory",
+        "cloud",
+        "secs",
+        3.0,
+        60.0,
+    ),
+    int(
+        "sessions_cloud.penalty_minutes",
+        "memory",
+        "cloud",
+        "minutes",
+        1.0,
+        1440.0,
+    ),
+    int(
+        "sessions_cloud.quota_hours",
+        "memory",
+        "cloud",
+        "hours",
+        1.0,
+        168.0,
+    ),
 ];
 
 /// Una entrada del catálogo que lee el Manager (`unicorn settings`): lo ajustable con su rango,

@@ -55,6 +55,15 @@
 //! max_minutes = 30      # la tanda base
 //! while_away = true     # con la PC inactiva y enchufada, sigue con más tandas
 //!
+//! [sessions_cloud]      # proveedores cloud de la memoria de sesiones; solo en el archivo del usuario
+//! enabled = false       # además hace falta `[sessions] enabled`
+//! providers = ["cloudflare", "groq"]    # los activos, en orden de uso
+//! response_secs = 10    # lo que puede tardar en empezar a responder (3 a 60)
+//! penalty_minutes = 60  # pausa tras un fallo ocasional o una demora (1 a 1440)
+//! quota_hours = 24      # pausa sin cupo o con la clave rechazada (1 a 168)
+//! cloudflare_account = "0123456789abcdef0123456789abcdef"   # no es un secreto
+//! cloudflare_model = "gpt-oss"   # sin la clave, el recomendado
+//!
 //! [web]
 //! language = "es-AR"
 //! candidates = 10
@@ -64,6 +73,8 @@
 //! footer_tokens = 50     # pie: lo omitido y los enlaces relacionados
 //! top = 3                # búsqueda sin API: resultados con extracto
 //! suggestions = 5        # búsqueda sin API: resultados en una línea
+//! api_penalty_minutes = 20 # pausa de una API web tras un fallo ocasional (1 a 1440)
+//! api_quota_hours = 24   # pausa sin cupo o con la clave rechazada (1 a 168)
 //! answer_tokens = 900    # respuesta de una API inteligente
 //! answer_top = 1         # con respuesta de API: resultados con extracto
 //! answer_suggestions = 4
@@ -246,10 +257,46 @@ impl Default for Sessions {
     }
 }
 
+/// Proveedores cloud de la memoria de sesiones (`sessions::cloud`): opcionales, antes que el
+/// modelo local. Las claves van al almacén seguro.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionsCloud {
+    pub enabled: bool,
+    /// Los activos, en orden de uso.
+    pub providers: Vec<String>,
+    /// Segundos que puede tardar un proveedor en empezar a responder.
+    pub response_secs: u64,
+    /// Minutos en pausa tras un fallo ocasional o una demora.
+    pub penalty_minutes: usize,
+    /// Horas en pausa sin cupo o con la clave rechazada.
+    pub quota_hours: usize,
+    /// Account ID de Cloudflare: 32 hexadecimales.
+    pub cloudflare_account: Option<String>,
+    /// `gpt-oss` elige la alternativa; sin la clave, el recomendado.
+    pub cloudflare_model: Option<String>,
+}
+
+impl Default for SessionsCloud {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            providers: vec![],
+            response_secs: 10,
+            penalty_minutes: 60,
+            quota_hours: 24,
+            cloudflare_account: None,
+            cloudflare_model: None,
+        }
+    }
+}
+
 /// Límites por fuente web.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebLimits {
+    /// Minutos en pausa de una API tras un fallo ocasional.
     pub api_penalty_minutes: usize,
+    /// Horas en pausa sin cupo o con la clave rechazada.
+    pub api_quota_hours: usize,
     /// Candidatos máximos por fuente.
     pub candidates: usize,
     pub timeout: Duration,
@@ -275,6 +322,7 @@ impl Default for WebLimits {
     fn default() -> Self {
         Self {
             api_penalty_minutes: 20,
+            api_quota_hours: 24,
             candidates: 10,
             timeout: Duration::from_secs(5),
             page_bytes: 4 * 1024 * 1024,
@@ -410,6 +458,7 @@ pub struct Config {
     pub ui: Ui,
     pub memory: Memory,
     pub sessions: Sessions,
+    pub sessions_cloud: SessionsCloud,
 }
 
 mod catalog;

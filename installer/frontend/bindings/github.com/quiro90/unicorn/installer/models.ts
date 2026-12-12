@@ -276,10 +276,25 @@ export interface PlanBuild {
 }
 
 export interface PlanModel {
+    /**
+     * Name lo identifica en el catálogo; Title es su nombre visible.
+     */
     "name": string;
+    "title": string;
+    "file": string;
     "path": string;
     "size": number;
+
+    /**
+     * MemoryGB es lo que ocupa en uso, aproximado.
+     */
+    "memory_gb": number;
     "present": boolean;
+
+    /**
+     * InUse: es el de [sessions] model.
+     */
+    "in_use": boolean;
 }
 
 export interface ProfileState {
@@ -372,6 +387,15 @@ export interface ProviderState {
 }
 
 /**
+ * Recommendation es el modelo que conviene, por qué y los GB que lo explican (0 si no hay dato).
+ */
+export interface Recommendation {
+    "model": string;
+    "reason": string;
+    "gb": number;
+}
+
+/**
  * Result es lo que la ventana muestra al terminar una operación que instala: lo que falta hacer
  * en cada agente y los archivos de configuración que se recrearon con los predeterminados (solo
  * al reemplazar desde otro ejecutable).
@@ -379,6 +403,72 @@ export interface ProviderState {
 export interface Result {
     "next": NextStep[] | null;
     "reset": string[] | null;
+}
+
+/**
+ * SessionsCloud es el estado de la pestaña. Providers viene con los activos primero, en su orden.
+ */
+export interface SessionsCloud {
+    /**
+     * SessionsOn: la memoria de sesiones está activa; sin ella la nube no procesa.
+     */
+    "sessionsOn": boolean;
+    "enabled": boolean;
+    "account": string;
+
+    /**
+     * LocalModel es el nombre del modelo local elegido (vacío si todavía no hay).
+     */
+    "localModel": string;
+    "providers": SessionsCloudProvider[] | null;
+}
+
+/**
+ * SessionsCloudCheck es cómo salió «Probar conexión» (failure es un código de penalty.rs).
+ */
+export interface SessionsCloudCheck {
+    "ok": boolean;
+    "ms": number;
+    "failure": string;
+}
+
+/**
+ * SessionsCloudProvider es un proveedor como lo muestra la ventana.
+ */
+export interface SessionsCloudProvider {
+    "name": string;
+    "label": string;
+    "active": boolean;
+
+    /**
+     * Missing es lo que falta para usarlo: "key", "account" o nada.
+     */
+    "missing": string;
+    "needsAccount": boolean;
+    "recommended": string;
+    "alternative": string;
+    "model": string;
+    "pauseReason": string;
+    "pauseUntil": number;
+    "helpEs": string;
+    "helpEn": string;
+    "quotaEs": string;
+    "quotaEn": string;
+    "noteEs": string;
+    "noteEn": string;
+    "keyUrl": string;
+    "limitsUrl": string;
+}
+
+/**
+ * SessionsCloudRequest es lo que la ventana guarda de un proveedor. Key vacía conserva la guardada;
+ * Alternative elige el otro modelo. Account y Alternative solo cuentan en Cloudflare.
+ */
+export interface SessionsCloudRequest {
+    "name": string;
+    "key": string;
+    "account": string;
+    "alternative": boolean;
 }
 
 /**
@@ -461,7 +551,12 @@ export interface SessionsPlan {
      * Build es la build del catálogo para este equipo (nil si no hay para este sistema).
      */
     "build": PlanBuild | null;
-    "model": PlanModel;
+
+    /**
+     * Models son los del catálogo, del más liviano al más pesado, y Recommended, cuál conviene acá.
+     */
+    "models": PlanModel[] | null;
+    "recommended": Recommendation;
 }
 
 /**
@@ -482,6 +577,11 @@ export interface SessionsRun {
     "reason": string | null;
     "sources": number;
     "blocks": number;
+
+    /**
+     * Engines son los bloques por quien respondió: un proveedor cloud (con su nombre visible) o "local".
+     */
+    "engines": { [_ in string]?: number } | null;
     "notes": number;
     "failed": number;
     "pending": number;
@@ -513,6 +613,15 @@ export interface SessionsStatus {
     "calibrated": string[] | null;
     "trials": CalibrationTrial[] | null;
     "scheduled": boolean;
+
+    /**
+     * ModelTitle es el nombre del catálogo (vacío si el modelo se puso a mano); BlockSeconds, lo que
+     * tarda un bloque según la última calibración (0 si no se sabe), y LighterModel, el modelo al que
+     * conviene pasar porque ese tiempo es mucho (vacío si va bien).
+     */
+    "model_title": string;
+    "block_seconds": number;
+    "lighter_model": string;
 
     /**
      * Engine es el `llama-server` de [sessions] (nil si no hay uno o ya no existe).
@@ -621,6 +730,13 @@ export interface State {
      * Shortcuts es la elección de accesos directos guardada (los dos si no hay).
      */
     "shortcuts": Shortcuts;
+
+    /**
+     * SessionsOn y CloudOn: la memoria de sesiones y Sesiones Cloud están activas. Solo con las dos
+     * salen conversaciones del equipo.
+     */
+    "sessionsOn": boolean;
+    "cloudOn": boolean;
 }
 
 /**
@@ -644,7 +760,12 @@ export interface Stats {
  */
 export interface UninstallKeep {
     "stats": boolean;
+
+    /**
+     * Keys son las claves de Servicios API; SessionKeys, las de Sesiones Cloud.
+     */
     "keys": boolean;
+    "sessionKeys": boolean;
     "memory": boolean;
     "models": boolean;
     "config": boolean;
@@ -660,10 +781,11 @@ export interface UninstallPreview {
     "items": installation[] | null;
 
     /**
-     * Keys son los ids que hay en el almacén; KeysError, por qué no se pudo leer (igual se
-     * intentan borrar todas).
+     * Keys y SessionKeys son los ids que hay en el almacén (Servicios API y Sesiones Cloud);
+     * KeysError, por qué no se pudo leer (igual se intentan borrar las que no se conservan).
      */
     "keys": string[] | null;
+    "sessionKeys": string[] | null;
     "keysError": string;
 
     /**

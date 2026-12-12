@@ -102,9 +102,18 @@ func TestLlamaRemoveOfTheOneInUseTurnsSessionsOffAndKeepsTheNotes(t *testing.T) 
 
 func TestSessionsRemoveModelTurnsItOffAndDeletesTheModelFolder(t *testing.T) {
 	s, own, _ := installedEnv(t)
-	dir := s.env.llama.catalog.Model.dir(s.env.home)
-	writeText(t, filepath.Join(dir, "gemma.gguf"), "gguf")
-	if err := s.SessionsRemoveModel(); err != nil {
+	inUse, other := s.env.llama.catalog.Models[0], s.env.llama.catalog.Models[1]
+	dir := inUse.dir(s.env.home)
+	writeText(t, inUse.path(s.env.home), "gguf")
+	writeText(t, other.path(s.env.home), "gguf")
+	if err := writeSessions(s.env.home, func(t map[string]any) { t["model"] = inUse.path(s.env.home) }); err != nil {
+		t.Fatal(err)
+	}
+	// borrar el que no se usa no desactiva nada
+	if err := s.SessionsRemoveModel(other.Name); err != nil || !readSessionsConfig(s.env.home).enabled || fileExists(other.path(s.env.home)) {
+		t.Fatalf("el modelo sin usar: %v", err)
+	}
+	if err := s.SessionsRemoveModel(inUse.Name); err != nil {
 		t.Fatal(err)
 	}
 	cfg := readSessionsConfig(s.env.home)

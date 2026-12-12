@@ -55,7 +55,33 @@ pub struct Origin<'a> {
     pub session: &'a str,
 }
 
-/// Procesa `block`: un reintento si el pedido falla y, si no entra en el contexto, se achica.
+/// Un bloque listo para pedir: lo mismo para el modelo local y los proveedores cloud.
+pub struct Prepared {
+    messages: Vec<Message>,
+    pub prompt: String,
+    pub input: String,
+}
+
+/// Acorta las respuestas largas de la IA (con `distill`) y arma el pedido.
+pub fn prepare(block: &Block, embed: Embed, distill: bool) -> Prepared {
+    let messages = if distill {
+        reduce(&block.messages, embed)
+    } else {
+        block.messages.clone()
+    };
+    let user: Vec<&str> = messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .map(|m| m.text.as_str())
+        .collect();
+    Prepared {
+        prompt: extract::prompt(&user.join("\n")),
+        input: conversation(&messages),
+        messages,
+    }
+}
+
+/// Procesa `block` con el modelo local, de principio a fin.
 pub fn extract_block(
     block: &Block,
     origin: &Origin,
@@ -63,25 +89,25 @@ pub fn extract_block(
     embed: Embed,
     distill: bool,
 ) -> Extracted {
-    let mut messages = if distill {
-        reduce(&block.messages, embed)
-    } else {
-        block.messages.clone()
-    };
+    let mut out = ask(&prepare(block, embed, distill), chat);
+    if out.error.is_none() {
+        out.notes = finish(&out.reply, &out.input, block, origin, embed);
+    }
+    out
+}
+
+/// El pedido al modelo local: un reintento si falla y, si no entra en el contexto, se achica. Sin
+/// las notas, que las arma [`finish`].
+pub fn ask(prepared: &Prepared, chat: &Chat) -> Extracted {
+    let mut messages = prepared.messages.clone();
     let mut out = Extracted {
         words_sent: messages.iter().map(|m| words(&m.text)).sum(),
-        input: conversation(&messages),
+        input: prepared.input.clone(),
         ..Extracted::default()
     };
-    let user: Vec<&str> = messages
-        .iter()
-        .filter(|m| m.role == Role::User)
-        .map(|m| m.text.as_str())
-        .collect();
-    let prompt = extract::prompt(&user.join("\n"));
     let (mut failures, mut shrinks) = (0, 0);
     loop {
-        match chat.ask(&prompt, &out.input) {
+        match chat.ask(&prepared.prompt, &out.input) {
             Ok(reply) => {
                 out.elapsed += reply.elapsed;
                 out.prompt_tokens += reply.prompt_tokens;
@@ -114,14 +140,22 @@ pub fn extract_block(
             }
         }
     }
-    if out.error.is_some() {
-        return out;
-    }
-    let mut notes = extract::parse(&out.reply);
-    extract::verify(&mut notes, &out.input);
+    out
+}
+
+/// Las notas de `reply`, controladas contra lo que se leyó (`input`) y con sus vectores.
+pub fn finish(
+    reply: &str,
+    input: &str,
+    block: &Block,
+    origin: &Origin,
+    embed: Embed,
+) -> Vec<NewNote> {
+    let mut notes = extract::parse(reply);
+    extract::verify(&mut notes, input);
     let at = block.first_at().to_owned();
     let offset = block.messages.first().map_or(0, |m| m.offset);
-    out.notes = notes
+    notes
         .into_iter()
         .map(|note| with_vectors(note, embed))
         .map(|(note, vector, line_vectors)| NewNote {
@@ -134,8 +168,7 @@ pub fn extract_block(
             vector,
             line_vectors,
         })
-        .collect();
-    out
+        .collect()
 }
 
 /// Tokens pedidos y disponibles si `llama-server` rechazó el pedido por no entrar en el

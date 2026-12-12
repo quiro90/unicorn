@@ -2,8 +2,11 @@ mod copies;
 mod sources;
 
 use super::*;
+use crate::memory::sessions::cloud::Reply;
+use crate::memory::sessions::engine::LOCAL;
 use crate::memory::sessions::llm::tests::{completion, fake_server};
 use crate::memory::sessions::pace;
+use crate::system::Power;
 use crate::test_util::TempPath;
 use serde_json::json;
 
@@ -49,12 +52,13 @@ fn deps<'a>(home: &'a Path, start: &'a dyn Fn(&Sessions, &Path) -> Result<Backen
         home,
         env: &|_| None,
         embed: &|_, _| None,
+        cloud: None,
         start,
         save_args: &|_| panic!("no tenía que cambiar los flags"),
         // una hora después: la sesión de prueba ya está quieta
         now: crate::walk::unix_now() + 3600,
         clock: &|| Duration::ZERO,
-        free_ram: None,
+        free_ram: &|| None,
         signals: &here,
     }
 }
@@ -292,6 +296,126 @@ fn a_failed_block_ends_the_run_even_while_away() {
     assert_eq!(starts.get(), 1);
 }
 
+/// Un cloud que responde «nothing» las primeras `times` veces y después no puede.
+fn cloud_for(times: usize) -> impl Fn(&str, &str) -> Option<Reply> {
+    let asked = std::cell::Cell::new(0);
+    move |_, _| {
+        asked.set(asked.get() + 1);
+        (asked.get() <= times).then(|| Reply {
+            provider: "cloudflare",
+            text: "nothing".into(),
+        })
+    }
+}
+
+fn engines(summary: &Summary) -> Vec<(&str, usize)> {
+    let engines = summary.engines.iter();
+    engines.map(|(by, blocks)| (by.as_str(), *blocks)).collect()
+}
+
+#[test]
+fn with_a_healthy_cloud_the_local_model_is_never_started() {
+    let tmp = TempPath::new("sess-run-cloud");
+    long_history(&tmp, "larga", 12);
+    let home = tmp.join("home");
+    let cloud = cloud_for(usize::MAX);
+    let mut d = deps(&home, &never);
+    d.cloud = Some(&cloud);
+    // ni la RAM ni la batería del modelo local importan
+    d.free_ram = &|| Some(0);
+    let summary = run(&tmp.join("memory"), &config(&tmp), &d).unwrap();
+    assert_eq!(summary.status, RunStatus::Done);
+    assert!(summary.blocks >= 2 && summary.pending == 0, "{summary:?}");
+    assert_eq!(engines(&summary), [("cloudflare", summary.blocks)]);
+    assert_eq!(summary.load_ms, 0);
+
+    // apagada, no se le pide nada a nadie
+    let off = run(&tmp.join("otra"), &Sessions::default(), &d).unwrap();
+    assert_eq!(off.status, RunStatus::Off);
+}
+
+#[test]
+fn cloud_notes_are_saved_and_checked_like_the_local_ones() {
+    let tmp = TempPath::new("sess-run-cloud-notes");
+    history(&tmp);
+    let home = tmp.join("home");
+    let dir = tmp.join("memory");
+    let cloud = |_: &str, input: &str| {
+        assert!(input.contains("[secret]") && !input.contains("sk-abcdef"));
+        Some(Reply {
+            provider: "groq",
+            text: "# Base\n- Se eligió `SQLite`.".into(),
+        })
+    };
+    let mut d = deps(&home, &never);
+    d.cloud = Some(&cloud);
+    let summary = run(&dir, &config(&tmp), &d).unwrap();
+    assert_eq!((summary.blocks, summary.notes), (1, 1));
+    // guardado una vez: la próxima corrida no tiene nada que pedir
+    assert_eq!(
+        run(&dir, &config(&tmp), &d).unwrap().status,
+        RunStatus::Idle
+    );
+}
+
+#[test]
+fn when_the_cloud_gives_up_the_same_block_goes_to_the_local_model() {
+    let tmp = TempPath::new("sess-run-cloud-local");
+    long_history(&tmp, "larga", 12);
+    let home = tmp.join("home");
+    let (base, requests) = fake_server(vec![completion("nothing"); 20]);
+    let starts = std::cell::Cell::new(0);
+    let start = counting_start(base, &starts);
+    let cloud = cloud_for(1);
+    let mut d = deps(&home, &start);
+    d.cloud = Some(&cloud);
+    let summary = run(&tmp.join("memory"), &config(&tmp), &d).unwrap();
+    assert!(summary.blocks >= 3 && summary.pending == 0, "{summary:?}");
+    assert_eq!(
+        engines(&summary),
+        [("cloudflare", 1), (LOCAL, summary.blocks - 1)]
+    );
+    assert_eq!(starts.get(), 1);
+    assert_eq!(requests.lock().unwrap().len(), summary.blocks - 1);
+}
+
+#[test]
+fn without_room_for_the_local_model_what_the_cloud_did_stays() {
+    let tmp = TempPath::new("sess-run-cloud-ram");
+    long_history(&tmp, "larga", 12);
+    let home = tmp.join("home");
+    let dir = tmp.join("memory");
+    let cloud = cloud_for(1);
+    let mut d = deps(&home, &never);
+    d.cloud = Some(&cloud);
+    d.free_ram = &|| Some(0);
+    let summary = run(&dir, &config(&tmp), &d).unwrap();
+    assert_eq!(
+        (summary.status, summary.blocks, summary.failed),
+        (RunStatus::Done, 1, 0)
+    );
+    assert_eq!(summary.reason.as_deref(), Some("not enough free RAM"));
+    assert!(summary.pending > 0);
+    // lo que quedó sigue en la próxima corrida, sin repetir lo hecho
+    let rest = cloud_for(usize::MAX);
+    d.cloud = Some(&rest);
+    assert_eq!(
+        run(&dir, &config(&tmp), &d).unwrap().blocks,
+        summary.pending
+    );
+}
+
+#[test]
+fn a_local_model_that_does_not_start_leaves_the_reason() {
+    let tmp = TempPath::new("sess-run-no-start");
+    history(&tmp);
+    let home = tmp.join("home");
+    let start = |_: &Sessions, _: &Path| -> Result<Backend> { anyhow::bail!("sin GPU") };
+    let summary = run(&tmp.join("memory"), &config(&tmp), &deps(&home, &start)).unwrap();
+    assert_eq!((summary.status, summary.pending), (RunStatus::Skipped, 1));
+    assert!(summary.reason.unwrap().contains("sin GPU"));
+}
+
 #[cfg(feature = "dev-log")]
 #[test]
 fn with_dev_log_the_run_leaves_its_timeline() {
@@ -327,7 +451,7 @@ fn the_base_round_stops_at_its_minutes() {
     let cfg = config(&tmp);
     let starts = std::cell::Cell::new(0);
     let start = counting_start("http://127.0.0.1:9".into(), &starts);
-    // en el borde: ya pasaron los minutos de la tanda base apenas levantado el modelo
+    // en el borde: ya pasaron los minutos de la tanda base; el modelo ni se levanta
     let limit = Duration::from_secs(cfg.max_minutes * 60);
     let clock = move || limit;
     let mut d = deps(&home, &start);
@@ -335,7 +459,7 @@ fn the_base_round_stops_at_its_minutes() {
     let summary = run(&tmp.join("memory"), &cfg, &d).unwrap();
     assert_eq!((summary.blocks, summary.failed), (0, 0));
     assert!(summary.pending > 0);
-    assert_eq!(starts.get(), 1);
+    assert_eq!(starts.get(), 0);
 }
 
 #[test]

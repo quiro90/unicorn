@@ -4,22 +4,18 @@
   // si está configurado. El modelo y la URL (apis.toml) se eligen en la misma ventana: lo
   // recomendado, la alternativa que ofrece unicorn o uno personalizado.
   import { Browser } from '@wailsio/runtime'
-  import { app, monogram, type Choice } from '../lib/app.svelte'
+  import { app, type Choice } from '../lib/app.svelte'
   import { attempt } from '../lib/actions'
+  import { PauseClock, pauseText } from '../lib/pause.svelte'
+  import { moveItem } from '../lib/reorder'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { ProviderState } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Modal from './Modal.svelte'
   import ConfirmDialog, { type Confirmation } from './ConfirmDialog.svelte'
   import Icon from './Icon.svelte'
+  import ReorderList from './ReorderList.svelte'
 
-  import { onMount } from 'svelte'
-
-  let dragging = $state<ProviderState | null>(null)
-  let now = $state(Date.now())
-  onMount(() => {
-    const timer = setInterval(() => now = Date.now(), 1000)
-    return () => clearInterval(timer)
-  })
+  const pauses = new PauseClock()
 
   function active(p: ProviderState) {
     return app.draft.providers.has(p.name) && !app.state?.apisError && !p.problem
@@ -32,13 +28,8 @@
   }
 
   function move(source: ProviderState, target: ProviderState) {
-    if (source.stage !== target.stage || source.name === target.name ||
-        !active(source) || !active(target)) return
-    const order = [...app.draft.priority]
-    const index = order.indexOf(target.name)
-    order.splice(order.indexOf(source.name), 1)
-    order.splice(index, 0, source.name)
-    app.draft.priority = order
+    const order = app.draft.priority
+    app.draft.priority = moveItem(order, order.indexOf(source.name), order.indexOf(target.name))
   }
 
   type Option = 'recommended' | 'alternative' | 'custom'
@@ -53,7 +44,6 @@
   let confirm = $state<Confirmation | null>(null)
 
   const providers = $derived(app.state?.providers ?? [])
-  const initials = (label: string) => monogram(label)
   // los modelos los informa unicorn: antes de instalar no hay nada que elegir, solo la clave
   const catalog = $derived(providers.some((p) => p.recommended !== ''))
   const selectable = $derived(catalog && !app.state?.apisError)
@@ -168,38 +158,21 @@
 </script>
 
 {#snippet rows(stage: string)}
-  <div class="list">
-    {#each groupRows(stage) as p (p.name)}
+  <ReorderList rows={groupRows(stage)} movable={active} onmove={move}>
+    {#snippet row(p)}
       {@const s = status(p)}
-      <div class="listrow" role="group"
-        ondragover={(e) => { if (dragging?.stage === stage && active(p)) e.preventDefault() }}
-        ondrop={(e) => { e.preventDefault(); if (dragging) move(dragging, p); dragging = null }}>
-        {#if active(p)}
-          <button type="button" class="grip" draggable="true" aria-label={app.t('Mover ' + p.label, 'Move ' + p.label)}
-            ondragstart={(e) => { dragging = p; e.dataTransfer?.setData('text/plain', p.name) }}
-            ondragend={() => dragging = null}
-            onkeydown={(e) => {
-              if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
-              e.preventDefault()
-              const movable = groupRows(stage).filter(active)
-              const target = movable[movable.indexOf(p) + (e.key === 'ArrowUp' ? -1 : 1)]
-              if (target) move(p, target)
-            }}>⠿</button>
+      <div class="body">
+        <div class="provider-name"><h3>{p.label}</h3><span class="tag" class:neutral={s.neutral} class:warn={s.warn}>{s.text}</span></div>
+        {#if app.draft.providers.has(p.name) && pauses.active(p.pauseUntil)}
+          <small>{pauseText(p.pauseReason, p.pauseUntil)}</small>
         {/if}
-        <span class="tile-icon">{initials(p.label)}</span>
-        <div class="body">
-          <div class="provider-name"><h3>{p.label}</h3><span class="tag" class:neutral={s.neutral} class:warn={s.warn}>{s.text}</span></div>
-          {#if app.draft.providers.has(p.name) && p.pauseUntil * 1000 > now}
-            <small>{app.t('En pausa hasta', 'Paused until')} {new Date(p.pauseUntil * 1000).toLocaleString(app.lang)} · {p.pauseReason}</small>
-          {/if}
-          <button type="button" class="mutedlink" onclick={() => Browser.OpenURL(p.keyUrl)}>{app.t('Obtener clave', 'Get a key')}<Icon name="external" /></button>
-        </div>
-        <button type="button" class="btn small" onclick={() => open(p)}>
-          {app.draft.providers.has(p.name) ? app.t('Editar', 'Edit') : app.t('Añadir', 'Add')}
-        </button>
+        <button type="button" class="mutedlink" onclick={() => Browser.OpenURL(p.keyUrl)}>{app.t('Obtener clave', 'Get a key')}<Icon name="external" /></button>
       </div>
-    {/each}
-  </div>
+      <button type="button" class="btn small" onclick={() => open(p)}>
+        {app.draft.providers.has(p.name) ? app.t('Editar', 'Edit') : app.t('Añadir', 'Add')}
+      </button>
+    {/snippet}
+  </ReorderList>
 {/snippet}
 
 <div class="stack">
@@ -294,7 +267,5 @@
 <ConfirmDialog bind:request={confirm} />
 
 <style>
-  .grip { flex: none; cursor: grab; padding: 4px; color: inherit; background: transparent; border: 0 }
-  .grip:active { cursor: grabbing }
   .problem { margin: 12px 0 0 }
 </style>

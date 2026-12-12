@@ -13,13 +13,28 @@
     { "os": "darwin", "arch": "arm64", "accel": "metal", "name": "llama-b12999-bin-macos-arm64.tar.gz", "size": 17070694, "sha256": "15f79fa2a8f1e88c6f4ab19be99bcf185d43038391e7343afc720bb951c61049" },
     { "os": "darwin", "arch": "amd64", "accel": "cpu", "name": "llama-b12999-bin-macos-x64.tar.gz", "size": 12786797, "sha256": "55e49237ec441fa3594b1cd4d47da9ee531ab181d29ccafcc36dba4c01fbfb4f" }
   ],
-  "model": {
-    "name": "gemma-4-e4b",
-    "repo": "unsloth/gemma-4-E4B-it-GGUF",
-    "revision": "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
-    "license": "apache-2.0",
-    "files": [
-      { "name": "gemma-4-E4B-it-Q5_K_M.gguf", "size": 5481798784, "sha256": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36" }
-    ]
-  }
+  "models": [
+    {
+      "name": "gemma-4-e4b",
+      "title": "Gemma 4 E4B",
+      "memory_gb": 8,
+      "repo": "unsloth/gemma-4-E4B-it-GGUF",
+      "revision": "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
+      "license": "apache-2.0",
+      "files": [
+        { "name": "gemma-4-E4B-it-Q5_K_M.gguf", "size": 5481798784, "sha256": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36" }
+      ]
+    },
+    {
+      "name": "gemma-4-12b",
+      "title": "Gemma 4 12B",
+      "memory_gb": 10,
+      "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+      "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+      "license": "apache-2.0",
+      "files": [
+        { "name": "gemma-4-12b-it-qat-q4_0.gguf", "size": 6975879296, "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b" }
+      ]
+    }
+  ]
 }

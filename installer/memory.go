@@ -137,6 +137,11 @@ func cliJSON(env environment, out any, args ...string) error {
 	if err != nil {
 		return err
 	}
+	return decodeJSON(data, out)
+}
+
+// decodeJSON lee la salida de un comando en out (nil: se descarta).
+func decodeJSON(data []byte, out any) error {
 	if out == nil {
 		return nil
 	}

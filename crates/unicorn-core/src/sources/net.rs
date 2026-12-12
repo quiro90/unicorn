@@ -18,6 +18,7 @@ use ureq::http::Uri;
 use ureq::unversioned::transport::DefaultConnector;
 
 use super::guard::{self, GuardedResolver};
+use super::penalty::{Classifier, Failure, Penalties};
 use super::robots::Robots;
 use super::store::{Cached, Store};
 use crate::config::WebLimits as Limits;
@@ -53,14 +54,42 @@ pub enum NetError {
         reason: &'static str,
     },
     Timeout,
-    /// 429/503 sostenido; `wait` es lo que pidió el servidor (o el backoff calculado).
+    /// 429/503 sostenido; `wait` es lo que pidió el servidor, si lo dijo.
     RateLimited {
-        wait: Duration,
+        code: u16,
+        wait: Option<Duration>,
+        detail: Detail,
     },
-    Status(u16),
+    Status {
+        code: u16,
+        detail: Detail,
+    },
     /// La respuesta no es texto (imagen, binario, comprimido…): es una descarga.
     NotText(String),
     Other(String),
+}
+
+/// Comienzo del cuerpo de un error: dice si fue el cupo o el límite del minuto. Puede repetir lo
+/// que se envió (una pregunta, una conversación), así que nunca se muestra ni se registra.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Detail(String);
+
+impl Detail {
+    const MAX_CHARS: usize = 2048;
+
+    pub fn new(body: &str) -> Self {
+        Self(body.chars().take(Self::MAX_CHARS).collect())
+    }
+
+    pub fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Detail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
 }
 
 impl fmt::Display for NetError {
@@ -68,10 +97,11 @@ impl fmt::Display for NetError {
         match self {
             Self::Blocked { url, reason } => write!(f, "not downloaded {url}: {reason}"),
             Self::Timeout => f.write_str("timed out"),
-            Self::RateLimited { wait } => {
-                write!(f, "rate limited (retry in {}s)", wait.as_secs())
-            }
-            Self::Status(code) => write!(f, "HTTP {code}"),
+            Self::RateLimited {
+                wait: Some(wait), ..
+            } => write!(f, "rate limited (retry in {}s)", wait.as_secs()),
+            Self::RateLimited { .. } => f.write_str("rate limited"),
+            Self::Status { code, .. } => write!(f, "HTTP {code}"),
             Self::NotText(mime) => write!(f, "not text ({mime})"),
             Self::Other(msg) => f.write_str(msg),
         }
@@ -112,6 +142,8 @@ pub struct Policy {
     /// Peticiones simultáneas.
     pub max_parallel: usize,
     pub connect_timeout: Duration,
+    /// Lo que puede tardar el servidor en empezar a responder; `None`: solo vale el total.
+    pub response_timeout: Option<Duration>,
     /// Tiempo total de una petición, cuerpo incluido.
     pub read_timeout: Duration,
     /// Bytes máximos del cuerpo; el resto se descarta y se marca `truncated`.
@@ -135,6 +167,7 @@ impl Policy {
             min_interval: Duration::ZERO,
             max_parallel: 4,
             connect_timeout: Duration::from_secs(3).min(limits.timeout),
+            response_timeout: None,
             read_timeout: limits.timeout,
             max_bytes: limits.page_bytes,
             backoff: Duration::from_secs(5),
@@ -338,30 +371,46 @@ impl SourceClient {
                 .discard_response(&self.name, &request_key(url, body), &page.body);
     }
 
+    /// La pausa vigente de esta API: motivo y vencimiento.
+    pub(crate) fn paused(&self) -> Result<Option<(String, i64)>> {
+        self.client.0.store.api_penalty(&self.name)
+    }
+
+    /// Deja esta API en pausa lo que corresponda a `failure`.
+    pub(crate) fn pause(&self, failure: Failure, penalties: &Penalties) -> Result<()> {
+        let duration = penalties.duration(failure);
+        crate::dev_log!(
+            net,
+            api_paused {
+                source: self.name,
+                reason: failure.code(),
+                secs: duration.as_secs(),
+            }
+        );
+        self.client
+            .0
+            .store
+            .pause_api(&self.name, failure.code(), duration)
+    }
+
+    /// Levanta la pausa de esta API.
+    pub(crate) fn resume(&self) -> Result<()> {
+        self.client.0.store.resume_api(&self.name)
+    }
+
+    /// Un pedido a una API con pausas: en pausa no se pide; si falla, queda en pausa.
     pub(super) fn api_attempt<T>(
         &self,
-        minutes: usize,
+        penalties: &Penalties,
+        classifier: Option<Classifier>,
         request: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let store = &self.client.0.store;
-        if let Some((reason, until)) = store.api_penalty(&self.name)? {
+        if let Some((reason, until)) = self.paused()? {
             anyhow::bail!("{} paused until {until}: {reason}", self.name);
         }
         let result = request();
         if let Err(error) = &result {
-            let mut duration = Duration::from_secs(minutes as u64 * 60);
-            let reason = match error.downcast_ref::<NetError>() {
-                Some(NetError::Timeout) => "timeout",
-                Some(NetError::Status(401 | 403)) => "invalid key",
-                Some(NetError::Status(402 | 432)) => "quota exhausted",
-                Some(NetError::RateLimited { wait }) => {
-                    duration = duration.max(*wait);
-                    "rate limited or unavailable"
-                }
-                Some(_) => "request failed",
-                None => "invalid or empty response",
-            };
-            store.pause_api(&self.name, reason, duration)?;
+            self.pause(Failure::of(error, classifier), penalties)?;
         }
         result
     }
@@ -508,7 +557,12 @@ impl SourceClient {
                 code if RETRY_STATUS.contains(&code) => {
                     let wait = raw.retry_after.unwrap_or(backoff);
                     if attempt == self.policy.retries || wait > self.policy.max_wait {
-                        return Err(NetError::RateLimited { wait }.into());
+                        return Err(NetError::RateLimited {
+                            code,
+                            wait: raw.retry_after,
+                            detail: Detail::new(&raw.page.text()),
+                        }
+                        .into());
                     }
                     crate::dev_log!(
                         net,
@@ -524,7 +578,10 @@ impl SourceClient {
                     backoff *= 2;
                 }
                 200..400 => return raw.page.ensure_textual(url),
-                code => return Err(NetError::Status(code).into()),
+                code => {
+                    let detail = Detail::new(&raw.page.text());
+                    return Err(NetError::Status { code, detail }.into());
+                }
             }
         }
         unreachable!("el último intento devuelve siempre")
@@ -550,7 +607,10 @@ impl SourceClient {
             }
             // un POST no se repite en otro destino
             if body.is_some() {
-                return Err(NetError::Status(status));
+                return Err(NetError::Status {
+                    code: status,
+                    detail: Detail::default(),
+                });
             }
             let location = response
                 .headers()
@@ -609,6 +669,7 @@ impl SourceClient {
                 request
                     .config()
                     .timeout_connect(connect)
+                    .timeout_recv_response(self.policy.response_timeout)
                     .timeout_global(global)
                     .build()
                     .send(body)?

@@ -69,6 +69,9 @@
     'search.exclude': ['Exclusiones', 'Exclusions', 'Rutas que nunca se muestran, una por línea, con la sintaxis de .gitignore (dist/, *.min.js). Leer un archivo por nombre no se filtra.', 'Paths that are never shown, one per line, with .gitignore syntax (dist/, *.min.js). Reading a file by name is not filtered.'],
     'recall.topics': ['Temas por consulta', 'Topics per query', 'Cuántos temas devuelve unicorn recall.', 'How many topics unicorn recall returns.'],
     'recall.tokens': ['Tope de una consulta', 'Query limit', 'Tokens de la respuesta de unicorn recall, repartidos entre los temas.', 'Tokens of the unicorn recall answer, shared among the topics.'],
+    'sessions_cloud.response_secs': ['Espera por proveedor', 'Wait per provider', 'Segundos que puede tardar un proveedor en empezar a responder. Si se pasa, sigue el próximo.', 'Seconds a provider may take to start answering. Past that, the next one is used.'],
+    'sessions_cloud.penalty_minutes': ['Pausa tras un fallo', 'Pause after a failure', 'Minutos sin usar un proveedor después de un fallo ocasional o una demora.', 'Minutes without using a provider after an occasional failure or a delay.'],
+    'sessions_cloud.quota_hours': ['Pausa sin cupo', 'Out-of-quota pause', 'Horas sin usar un proveedor que se quedó sin cupo o rechazó la clave. Si dice cuándo se renueva, vale eso.', 'Hours without using a provider that ran out of quota or rejected the key. If it says when it renews, that wins.'],
     'run.max_lines': ['Líneas que se analizan', 'Lines that are analyzed', 'Cuántas líneas de la salida de rg, find o ls analiza Unicorn antes de ordenar. No es lo que recibe el agente: eso lo deciden los topes de Salida. Si se pasa, avisa para acotar la búsqueda.', 'How many lines of the rg, find or ls output Unicorn analyzes before ranking. It is not what the agent gets: the Output limits decide that. Past it, it asks to narrow the search.'],
     'run.timeout_secs': ['Tiempo de la herramienta', 'Tool time limit', 'Segundos que puede tardar rg, find o ls antes de cortarse; se usa lo leído hasta ahí.', 'Seconds rg, find or ls may take before being cut; what was read so far is used.'],
     'strikes.empty': ['Búsquedas vacías antes de parar', 'Empty searches before stopping', 'Búsquedas parecidas sin resultados antes de pedirle al agente que cambie de enfoque.', 'Similar searches without results before asking the agent to change approach.'],
@@ -85,7 +88,8 @@
     'web.answer_suggestions': ['Fuentes en una línea', 'One-line sources', 'Con respuesta de API: resultados extra solo con título y enlace.', 'With an API answer: extra results with title and link only.'],
     'web.answer_content_tokens': ['Extractos junto a la API', 'Excerpts next to the API', 'Con respuesta de API: tokens de los extractos de las fuentes.', 'With an API answer: tokens of the source excerpts.'],
     'web.candidates': ['Candidatos por fuente', 'Candidates per source', 'Cuántos resultados se piden a cada fuente web antes de ordenarlos.', 'How many results are requested from each web source before ranking.'],
-    'web.api_penalty_minutes': ['Pausa tras fallo de API', 'API failure pause', 'Minutos antes de volver a consultar el proveedor.', 'Minutes before trying the provider again.'],
+    'web.api_penalty_minutes': ['Pausa tras fallo de API', 'API failure pause', 'Minutos antes de volver a consultar el proveedor después de un fallo ocasional o una demora.', 'Minutes before trying the provider again after an occasional failure or a delay.'],
+    'web.api_quota_hours': ['Pausa sin cupo', 'Out-of-quota pause', 'Horas en pausa si la API se quedó sin cupo o rechazó la clave. Si el proveedor dice cuándo se renueva, vale eso. Guardar otra clave la levanta.', 'Hours paused when the API is out of quota or rejected the key. If the provider says when it renews, that wins. Saving another key lifts it.'],
     'web.timeout_secs': ['Tiempo por fuente', 'Time per source', 'Segundos que se espera a cada fuente web.', 'Seconds to wait for each web source.'],
     'web.page_bytes': ['Tamaño de una página', 'Page size', 'Cuánto se descarga de una página como mucho.', 'How much of a page is downloaded at most.'],
   }
@@ -105,7 +109,7 @@
 
   const units: Record<string, [string, string]> = {
     tokens: ['tokens', 'tokens'], results: ['resultados', 'results'], files: ['archivos', 'files'], lines: ['líneas', 'lines'],
-    secs: ['s', 's'], minutes: ['min', 'min'], bytes: ['KB', 'KB'], mb: ['MB', 'MB'], searches: ['búsquedas', 'searches'], weight: ['', ''], times: ['×', '×'],
+    secs: ['s', 's'], minutes: ['min', 'min'], hours: ['h', 'h'], bytes: ['KB', 'KB'], mb: ['MB', 'MB'], searches: ['búsquedas', 'searches'], weight: ['', ''], times: ['×', '×'],
   }
 
   // los bytes se muestran en KB: 1048576 es más difícil de leer que 1024
@@ -390,6 +394,14 @@
           ['Si la PC lleva 10 minutos sin uso y está enchufada, sigue con lo pendiente sin esperar a la próxima corrida. Al volver, termina el bloque en curso y se detiene.',
             'If the PC has been unused for 10 minutes and is plugged in, it keeps going with what is pending instead of waiting for the next run. When you are back, it finishes the current block and stops.'])}
         {#each memoryGroup('recall') as s (s.key)}{@render row(s, !sessionsOn)}{/each}
+      </div>
+    </section>
+
+    <section class="glass card" class:off={!sessionsOn}>
+      <h2><Icon name="globe" />{app.t('Sesiones Cloud', 'Cloud Sessions')}</h2>
+      <p class="lead">{app.t('Los proveedores gratuitos que procesan antes que el modelo local. Se activan en Memorias › Sesiones Cloud.', 'The free providers that work before the local model. They are turned on in Memories › Cloud Sessions.')}</p>
+      <div class="list">
+        {#each memoryGroup('cloud') as s (s.key)}{@render row(s, !sessionsOn)}{/each}
       </div>
     </section>
 

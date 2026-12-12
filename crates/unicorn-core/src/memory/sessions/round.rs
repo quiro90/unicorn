@@ -1,11 +1,13 @@
 //! Una tanda: los bloques listos en el orden de `plan`, mientras `pace` deje empezar otro. La
 //! decisión se toma entre bloques: el que está en curso siempre termina y se guarda.
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::Result;
 
 use super::block::Block;
-use super::model::{Model, timed};
+use super::engine::{Engine, Served};
+use super::model::timed;
 use super::pace::{self, Round};
 use super::plan::plan;
 use super::ready::{BLOCK_WORDS, Ready, ReadyBlock, pending_key, record, shape};
@@ -26,31 +28,37 @@ pub(super) struct Tally {
     pub failed: usize,
     /// Bloques que ya se habían procesado desde otra fuente: no llegaron al modelo.
     pub known: usize,
+    /// Bloques guardados por quien respondió.
+    pub engines: BTreeMap<&'static str, usize>,
+    /// Por qué no se pudo levantar el modelo local cuando hizo falta.
+    pub no_local: Option<String>,
     /// Tiempo dentro de bloques.
     pub busy: Duration,
 }
 
 /// Cómo terminó un bloque.
 enum Outcome {
-    /// Guardado, con sus notas.
-    Saved(usize),
+    /// Guardado, con sus notas y quién respondió.
+    Saved(usize, &'static str),
     /// Todo estaba ya procesado: solo se anotó de dónde viene y el avance.
     Known,
     /// El pedido falló: el resto de su historial espera (el offset avanza en orden).
     Failed,
     /// `llama-server` se cayó y no hay escalón más bajo: la tanda termina.
     Down,
+    /// Nadie pudo intentarlo: sigue pendiente y la tanda termina.
+    NoLocal(String),
 }
 
-/// Procesa una tanda con `model` sobre lo que hay en `ready` a la hora `now`.
+/// Procesa una tanda con `engine` sobre lo que hay en `ready` a la hora `now`.
 pub(super) fn process(
     store: &mut Store,
-    model: &mut Model,
+    engine: &mut Engine,
     ready: &[Ready],
     now: u64,
     round: Round,
 ) -> Result<Tally> {
-    let order = plan(&shape(ready), now, model.cfg.max_blocks);
+    let order = plan(&shape(ready), now, engine.cfg.max_blocks);
     let mut tally = Tally::default();
     let mut progress = Progress::new(ready.len());
     for (index, count) in order {
@@ -58,15 +66,16 @@ pub(super) fn process(
             if progress.stalled(index) {
                 break;
             }
-            if !may_start(model, round) {
+            if !may_start(engine, round) {
                 return Ok(tally);
             }
             let i = progress.next(index);
-            let (outcome, busy) = block(store, model, &ready[index], i, now, round)?;
+            let (outcome, busy) = block(store, engine, &ready[index], i, now, round)?;
             tally.busy += busy;
             match outcome {
-                Outcome::Saved(notes) => {
+                Outcome::Saved(notes, by) => {
                     tally.blocks += 1;
+                    *tally.engines.entry(by).or_default() += 1;
                     tally.notes += notes;
                     progress.ok();
                 }
@@ -81,6 +90,10 @@ pub(super) fn process(
                     tally.failed += 1;
                     return Ok(tally);
                 }
+                Outcome::NoLocal(reason) => {
+                    tally.no_local = Some(reason);
+                    return Ok(tally);
+                }
             }
         }
     }
@@ -89,10 +102,10 @@ pub(super) fn process(
 
 /// Si la tanda puede empezar otro bloque (`pace::may_start`). Si para decidir leyó las señales,
 /// las deja en el registro de diagnóstico (`dev-log`).
-pub(super) fn may_start(model: &Model, round: Round) -> bool {
-    let deps = model.deps;
+pub(super) fn may_start(engine: &Engine, round: Round) -> bool {
+    let deps = engine.deps;
     let mut read = None;
-    let start = pace::may_start(round, (deps.clock)(), &model.cfg, || {
+    let start = pace::may_start(round, (deps.clock)(), engine.cfg, || {
         *read.insert((deps.signals)())
     });
     if let Some(signals) = read {
@@ -101,40 +114,50 @@ pub(super) fn may_start(model: &Model, round: Round) -> bool {
     start
 }
 
-/// Extrae y guarda el bloque `i` de `r`; devuelve cómo terminó y cuánto tardó.
+/// Extrae y guarda el bloque `i` de `r`; devuelve cómo terminó y cuánto tardó, sin contar lo que
+/// tardó en levantarse el modelo.
 fn block(
     store: &mut Store,
-    model: &mut Model,
+    engine: &mut Engine,
     r: &Ready,
     i: usize,
     now: u64,
     round: Round,
 ) -> Result<(Outcome, Duration)> {
-    let clock = model.deps.clock;
+    let clock = engine.deps.clock;
     let origin = r.origin();
     let unseen = unseen(store, r, &r.blocks[i])?;
     if unseen.messages.is_empty() {
         commit(store, r, i, None, now)?;
         return Ok((Outcome::Known, Duration::ZERO));
     }
-    let (extracted, busy) = timed(clock, || model.extract(&unseen, &origin, store));
-    let extracted = extracted?;
+    let loaded = engine.load();
+    let (served, took) = timed(clock, || engine.extract(&unseen, &origin, store));
+    let served = served?;
+    let busy = took.saturating_sub(engine.load() - loaded);
     crate::dev_log!(
         sessions,
         block {
             round,
             ms: busy.as_millis() as u64,
-            ok: extracted.as_ref().is_some_and(|e| e.error.is_none()),
-            notes: extracted.as_ref().map_or(0, |e| e.notes.len()),
+            by: match &served {
+                Served::Notes(_, by) => Some(*by),
+                _ => None,
+            },
+            notes: match &served {
+                Served::Notes(notes, _) => notes.len(),
+                _ => 0,
+            },
         }
     );
-    let outcome = match extracted {
-        None => Outcome::Down,
-        Some(e) if e.error.is_some() => Outcome::Failed,
-        Some(e) => {
-            let notes = e.notes.len();
-            commit(store, r, i, Some(e.notes), now)?;
-            Outcome::Saved(notes)
+    let outcome = match served {
+        Served::Down => Outcome::Down,
+        Served::Failed => Outcome::Failed,
+        Served::NoLocal(reason) => Outcome::NoLocal(reason),
+        Served::Notes(notes, by) => {
+            let count = notes.len();
+            commit(store, r, i, Some(notes), now)?;
+            Outcome::Saved(count, by)
         }
     };
     Ok((outcome, busy))

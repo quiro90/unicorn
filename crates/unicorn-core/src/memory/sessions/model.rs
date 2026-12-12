@@ -1,14 +1,13 @@
-//! El modelo durante una corrida: levanta `llama-server` una vez y extrae bloques; si se cae,
+//! El modelo local durante una corrida: levanta `llama-server` una vez y responde bloques; si se cae,
 //! baja un escalón de la calibración y reintenta, sin que quien lo usa vea el cambio.
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
 
-use super::block::Block;
 use super::calibrate;
 use super::llm::Chat;
-use super::pipeline::{self, Extracted, Origin};
+use super::pipeline::{self, Extracted, Prepared};
 use super::run::Deps;
 use super::server::{Launch, Server};
 use super::store::{self, Store};
@@ -53,10 +52,10 @@ pub fn start_llama(cfg: &Sessions, dir: &Path) -> Result<Backend> {
 
 /// El modelo de una corrida.
 pub(super) struct Model<'r, 'd> {
-    pub dir: &'r Path,
-    pub deps: &'r Deps<'d>,
+    dir: &'r Path,
+    deps: &'r Deps<'d>,
     /// La configuración con los flags vigentes (cambian al bajar de escalón).
-    pub cfg: Sessions,
+    cfg: Sessions,
     backend: Backend,
     /// Lo que tardó en levantarse, sumando los escalones.
     pub load: Duration,
@@ -77,13 +76,8 @@ impl<'r, 'd> Model<'r, 'd> {
         })
     }
 
-    /// Lo que sale de `block`; `None` si `llama-server` se cayó y no hay escalón más bajo.
-    pub fn extract(
-        &mut self,
-        block: &Block,
-        origin: &Origin,
-        store: &mut Store,
-    ) -> Result<Option<Extracted>> {
+    /// Lo que responde a `prepared`; `None` si `llama-server` se cayó y no hay escalón más bajo.
+    pub fn ask(&mut self, prepared: &Prepared, store: &mut Store) -> Result<Option<Extracted>> {
         loop {
             let chat = Chat::new(
                 &self.backend.base,
@@ -91,7 +85,7 @@ impl<'r, 'd> Model<'r, 'd> {
                 pipeline::MAX_TOKENS,
                 pipeline::TIMEOUT,
             );
-            let extracted = pipeline::extract_block(block, origin, &chat, self.deps.embed, true);
+            let extracted = pipeline::ask(prepared, &chat);
             if extracted.error.is_none() || !self.backend.crashed() {
                 return Ok(Some(extracted));
             }

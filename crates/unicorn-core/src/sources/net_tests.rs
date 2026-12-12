@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::Penalties;
 use super::Store;
-use super::net::{Client, NetError, Policy, user_agent};
+use super::net::{Client, Detail, NetError, Policy, user_agent};
 use crate::config::WebLimits as Limits;
 
 /// Respuesta que da el servidor de prueba.
@@ -186,22 +187,22 @@ fn api_failure_penalty_uses_configured_minutes_or_longer_retry_after() {
         crate::config::Config::parse(Some("[web]\napi_penalty_minutes = 3"), None, None).unwrap();
     let store = store();
     let client = Client::with_loopback(Arc::clone(&store), true);
-    let minutes = config.web.limits.api_penalty_minutes;
-    let default = crate::config::WebConfig::default()
-        .limits
-        .api_penalty_minutes;
-    assert_eq!(default, 20);
-    for (name, minutes, wait, expected) in [
+    let custom = Penalties::from(&config.web.limits);
+    let default = Penalties::from(&Limits::default());
+    assert_eq!(default, Penalties::new(20, 24));
+    for (name, penalties, wait, expected) in [
         ("default", default, 1, 1200),
-        ("custom", minutes, 1, 180),
-        ("limited", minutes, 600, 600),
+        ("custom", custom, 1, 180),
+        ("limited", custom, 600, 600),
     ] {
         let src = client.source(name, policy());
         let start = crate::walk::unix_now() as i64;
-        src.api_attempt(minutes, || {
+        src.api_attempt(&penalties, None, || {
             Err::<(), _>(
                 NetError::RateLimited {
-                    wait: Duration::from_secs(wait),
+                    code: 429,
+                    wait: Some(Duration::from_secs(wait)),
+                    detail: Detail::default(),
                 }
                 .into(),
             )
@@ -220,9 +221,15 @@ fn absolute_retry_after_pauses_only_the_failed_api() {
     let store = store();
     let client = Client::with_loopback(Arc::clone(&store), true);
     let src = client.source("limited", policy());
-    assert!(src.api_attempt(20, || src.get(&server.url("/x"))).is_err());
+    let penalties = Penalties::from(&Limits::default());
+    let start = crate::walk::unix_now() as i64;
+    assert!(
+        src.api_attempt(&penalties, None, || src.get(&server.url("/x")))
+            .is_err()
+    );
     let (_, until) = store.api_penalty("limited").unwrap().unwrap();
-    let expected = crate::calendar::parse_date("2100-01-01").unwrap() * crate::calendar::DAY_SECS;
+    // un vencimiento absurdo vale una semana, como mucho
+    let expected = start + 7 * crate::calendar::DAY_SECS;
     assert!((expected..=expected + 2).contains(&until));
     assert!(store.api_penalty("other").unwrap().is_none());
 }
@@ -254,7 +261,7 @@ fn gives_up_when_the_requested_wait_is_too_long() {
 
     let err = src.get(&server.url("/x")).unwrap_err();
     let wait = Duration::from_secs(100);
-    assert_eq!(*net_error(&err), NetError::RateLimited { wait });
+    assert!(matches!(net_error(&err), NetError::RateLimited { wait: Some(w), .. } if *w == wait));
     assert_eq!(server.count("/x"), 1);
 }
 
@@ -300,7 +307,12 @@ fn rejects_http_errors_and_foreign_schemes() {
     let src = client().source("t", policy());
 
     let err = src.get(&server.url("/roto")).unwrap_err();
-    assert_eq!(*net_error(&err), NetError::Status(500));
+    assert!(matches!(
+        net_error(&err),
+        NetError::Status { code: 500, .. }
+    ));
+    // el cuerpo sirve para clasificar, pero no se muestra
+    assert!(!format!("{err:?}").contains("boom"));
     // lo que lee el agente, en inglés
     assert_eq!(net_error(&err).to_string(), "HTTP 500");
     assert!(src.get("ftp://127.0.0.1/x").is_err());

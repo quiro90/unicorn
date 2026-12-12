@@ -13,9 +13,11 @@ mod merge;
 mod net;
 #[cfg(test)]
 mod net_tests;
+mod penalty;
 mod rank;
 mod registry;
 mod robots;
+mod sse;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -25,12 +27,15 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-pub(crate) use keys::default_store;
-pub use keys::{KeyStore, MemoryKeyStore};
+pub(crate) use keys::Auth;
+pub use keys::{KeyStore, MemoryKeyStore, default_store};
 pub(crate) use local::LocalSource;
 pub use net::Client;
 pub(crate) use net::{NetError, Policy, SourceClient};
+pub(crate) use penalty::google as google_failure;
+pub use penalty::{Classifier, Failure, Penalties};
 pub use registry::Registry;
+pub(crate) use sse::read_chat;
 pub use store::Store;
 pub(crate) use store::definition_hash;
 pub use web::{

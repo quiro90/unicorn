@@ -103,6 +103,28 @@ func TestApplyAndReloadActivePriority(t *testing.T) {
 	}
 }
 
+func TestANewKeyResumesOnlyItsApi(t *testing.T) {
+	s, _, _ := apisService(t)
+	run := s.env.cli.run
+	var resumed []string
+	s.env.cli.run = func(home string, args ...string) ([]byte, error) {
+		if len(args) == 3 && args[1] == "--resume" {
+			resumed = append(resumed, args[2])
+			return nil, nil
+		}
+		return run(home, args...)
+	}
+	if err := storeKey("UNICORN_KEY_OPENAI", "o-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyProviders(t, s, ProviderRequest{Name: "openai"}, ProviderRequest{Name: "gemini", Key: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(resumed, ",") != "gemini" {
+		t.Fatal(resumed)
+	}
+}
+
 func TestApplyWritesOnlyWhatIsNotRecommended(t *testing.T) {
 	s, path, checked := apisService(t)
 	err := applyProviders(t, s,

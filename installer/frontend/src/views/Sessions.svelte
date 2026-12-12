@@ -1,7 +1,7 @@
 <script lang="ts">
-  // Memoria de sesiones: un LLM local (Gemma 4 E4B con llama-server) destila los historiales de
-  // los agentes en notas por tema. Acá se activa (descarga, calibración y tarea programada), se
-  // ajusta y se revisa lo guardado. Los flags de llama-server están en Avanzado (LlamaArgs.svelte).
+  // Memoria de sesiones: un LLM local (Gemma 4 con llama-server) destila los historiales de los
+  // agentes en notas por tema; antes puede intentarlo un proveedor (SessionsCloud.svelte). Acá se
+  // activa (descarga, calibración y tarea programada), se ajusta y se revisa lo guardado. Los flags de llama-server están en Avanzado (LlamaArgs.svelte).
   // Todo pasa por el servicio; acá no se abre la base.
   import { onDestroy, untrack } from 'svelte'
   import { app, fmt } from '../lib/app.svelte'
@@ -10,7 +10,7 @@
   import { errorText } from '../lib/errors'
   import { ProjectListing } from '../lib/listing.svelte'
   import { Poller } from '../lib/poll'
-  import { SESSION_INTERVALS } from '../lib/sessions'
+  import { SESSION_INTERVALS, engineNames, skipReason } from '../lib/sessions'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { SessionsPlan, SessionsStatus, SessionsTopicView } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Metric from '../components/Metric.svelte'
@@ -20,6 +20,7 @@
   import Pager from '../components/Pager.svelte'
   import SpaceCard from '../components/SpaceCard.svelte'
   import AdvancedLink from '../components/AdvancedLink.svelte'
+  import ModelChoice from '../components/ModelChoice.svelte'
   import SessionsDuplicates from '../components/SessionsDuplicates.svelte'
   import SessionsTopic from '../components/SessionsTopic.svelte'
   import OperationInline from '../components/OperationInline.svelte'
@@ -30,6 +31,8 @@
   let plan = $state<SessionsPlan | null>(null)
   let choice = $state('') // ruta de un llama-server instalado, o '' para descargar la build
   let recommended = $state<string | null>(null) // la opción que propone el plan
+  let model = $state('') // nombre en el catálogo del modelo elegido
+  let changing = $state(false) // la ventana para cambiar el modelo con la memoria activa
   let interval = $state(15)
   let projectQuery = $state('')
   let topic = $state<SessionsTopicView | null>(null)
@@ -54,14 +57,15 @@
   // la corrida registra todo proyecto con historiales; se muestran los que tienen temas o están excluidos
   const projects = $derived((status?.projects ?? []).filter((p) => p.topics > 0 || p.excluded))
   const shownProjects = $derived(projects.filter((p) => matches(p.root, projectQuery)))
-  const download = $derived.by(() => {
-    if (!plan) return 0
-    return (choice === '' ? plan.build?.size ?? 0 : 0) + (plan.model.present ? 0 : plan.model.size)
-  })
+  const models = $derived(plan?.models ?? [])
+  const chosen = $derived(models.find((m) => m.name === model))
+  const download = $derived((choice === '' ? plan?.build?.size ?? 0 : 0) + (chosen && !chosen.present ? chosen.size : 0))
+  const blockMinutes = $derived(((status?.block_seconds ?? 0) / 60).toFixed(0))
 
   async function refresh() {
     await attempt(async () => {
       status = await ManagerService.SessionsStatus()
+      if (app.state) app.state.sessionsOn = status.enabled
       interval = status.interval || 15
       if (!status.enabled && !plan) await loadPlan()
     })
@@ -79,6 +83,7 @@
     // un llama-server al día que ya está instalado se usa; si no, se propone la build
     choice = plan.found?.find((s) => !s.old)?.path ?? ''
     recommended = choice === '' && !plan.build ? null : choice
+    model = plan.models?.find((m) => m.in_use)?.name ?? plan.recommended.model
   }
 
   async function call(action: () => Promise<unknown>, done?: string) {
@@ -93,17 +98,32 @@
   function enable() {
     const parts = []
     if (choice === '' && plan?.build) parts.push(`llama.cpp ${plan.build.tag} (${plan.build.accel}): ${fmt.mb(plan.build.size)}`)
-    if (plan && !plan.model.present) parts.push(`${plan.model.name}: ${fmt.mb(plan.model.size)}`)
+    if (chosen && !chosen.present) parts.push(`${chosen.file}: ${fmt.mb(chosen.size)}`)
     const text = (parts.length
       ? app.t(`Se descarga, con versión fija y verificación sha256: ${parts.join(' · ')}. `, `This downloads, pinned and sha256-verified: ${parts.join(' · ')}. `)
       : '') + app.t('Después se calibra llama-server en tu equipo (unos minutos) y se programa la tarea.', 'Then llama-server is calibrated on your machine (a few minutes) and the task is scheduled.')
-    ask(app.t('¿Activar la memoria de sesiones?', 'Turn session memory on?'), text, app.t('Activar', 'Turn on'), async () => {
-      if (await app.run(app.t('Activando la memoria de sesiones', 'Turning session memory on'), () => ManagerService.SessionsEnable(choice, interval), 'memory')) {
+    // la nube quedó encendida de antes: al volver la memoria, vuelve a enviar
+    const cloud = app.state?.cloudOn ? app.t(' Sesiones Cloud quedó activado: volverá a enviar fragmentos a tus proveedores.', ' Cloud Sessions was left on: it will send fragments to your providers again.') : ''
+    ask(app.t('¿Activar la memoria de sesiones?', 'Turn session memory on?'), text + cloud, app.t('Activar', 'Turn on'), async () => {
+      if (await app.run(app.t('Activando la memoria de sesiones', 'Turning session memory on'), () => ManagerService.SessionsEnable(choice, model, interval), 'memory')) {
         plan = null
         app.op = null // ya activa: la tarjeta pasa a mostrar su estado
       }
       await refresh()
     }, false)
+  }
+
+  async function openModels() {
+    await attempt(loadPlan)
+    changing = true
+  }
+
+  // el anterior sigue en uso hasta que el nuevo esté descargado y calibrado
+  async function changeModel() {
+    changing = false
+    const title = chosen?.title ?? ''
+    if (await app.run(app.t(`Cambiando a ${title}`, `Switching to ${title}`), () => ManagerService.SessionsSetModel(model), 'memory')) app.op = null
+    await refresh()
   }
 
   // ---- repetidos ----
@@ -160,8 +180,8 @@
     const r = status?.last_run
     if (!r) return app.t('Todavía no corrió', 'Has not run yet')
     const when = fmt.date(r.finished || r.started)
-    if (r.reason) return `${when} · ${r.reason}`
-    return `${when} · ${r.blocks} ${app.t('bloques', 'blocks')} · ${r.notes} ${app.t('notas', 'notes')}${r.pending ? ` · ${r.pending} ${app.t('pendientes', 'pending')}` : ''}${r.failed ? ` · ${r.failed} ${app.t('fallidos', 'failed')}` : ''}`
+    if (r.reason && !r.blocks) return `${when} · ${skipReason(r.reason)}`
+    return `${when} · ${r.blocks} ${app.t('bloques', 'blocks')} · ${r.notes} ${app.t('notas', 'notes')}${r.pending ? ` · ${r.pending} ${app.t('pendientes', 'pending')}` : ''}${r.failed ? ` · ${r.failed} ${app.t('fallidos', 'failed')}` : ''}${engineNames(r.engines)}${r.reason ? ` · ${skipReason(r.reason)}` : ''}`
   }
 </script>
 
@@ -172,7 +192,7 @@
 {#if !enabled}
   <div class="glass card">
     <h2>{app.t('Activar la memoria de sesiones', 'Turn session memory on')}</h2>
-    <p>{app.t('Un modelo local (Gemma 4 E4B) lee los historiales de tus agentes en segundo plano y guarda lo que se decidió, propuso o quedó pendiente, por tema. Tu agente lo consulta con unicorn recall. Nada sale de tu equipo; usa memoria y procesador mientras corre, con prioridad baja.', 'A local model (Gemma 4 E4B) reads your agents’ histories in the background and saves what was decided, proposed or left pending, by topic. Your agent looks it up with unicorn recall. Nothing leaves your machine; it uses memory and CPU while it runs, at low priority.')}</p>
+    <p>{app.t('Un modelo local (Gemma 4) lee los historiales de tus agentes en segundo plano y guarda lo que se decidió, propuso o quedó pendiente, por tema. Tu agente lo consulta con unicorn recall. Por defecto, nada sale de tu equipo. Usa memoria y procesador mientras corre, con prioridad baja.', 'A local model (Gemma 4) reads your agents’ histories in the background and saves what was decided, proposed or left pending, by topic. Your agent looks it up with unicorn recall. By default, nothing leaves your machine. It uses memory and CPU while it runs, at low priority.')}</p>
     {#if plan}
       <h3 class="step"><span>1</span>{app.t('Motor', 'Engine')}: llama-server</h3>
       <div class="list">
@@ -193,7 +213,7 @@
       </div>
       <p class="meta"><button type="button" class="link" onclick={() => app.go('installed', 'programs')}>{app.t('Gestionar en Instalados', 'Manage in Installed')}</button></p>
       <h3 class="step"><span>2</span>{app.t('Modelo', 'Model')}</h3>
-      <p class="mono">{plan.model.name} · {fmt.mb(plan.model.size)} · {plan.model.present ? app.t('ya descargado', 'already downloaded') : app.t('se descarga', 'will be downloaded')}</p>
+      <ModelChoice {models} recommended={plan.recommended} bind:value={model} />
       <h3 class="step"><span>3</span>{app.t('Frecuencia', 'Frequency')}</h3>
       <div class="listrow">
         <span class="tile-icon"><Icon name="clock" /></span>
@@ -214,12 +234,18 @@
   <div class="glass card strip">
     <span class="dot" class:off={!status?.scheduled}></span>
     <div class="body">
-      <h3>{app.t('Activa', 'On')} · {status?.engine ? engineLabel(status.engine) : 'llama-server'} · Gemma 4 E4B · {app.t('cada', 'every')} {status?.interval} min</h3>
+      <h3>{app.t('Activa', 'On')} · {status?.engine ? engineLabel(status.engine) : 'llama-server'} · {status?.model_title || app.t('modelo propio', 'custom model')} · {app.t('cada', 'every')} {status?.interval} min</h3>
       <p class="mono meta">{status?.engine ? `${status.engine.path} · ${originName(status.engine.origin)}` : status?.server}{status?.scheduled ? '' : ` · ${app.t('la tarea programada no está', 'the scheduled task is missing')}`}</p>
     </div>
-    <button type="button" class="btn small" onclick={() => app.go('installed', 'programs')}>{app.t('Cambiar', 'Change')}</button>
+    <button type="button" class="btn small" disabled={running || app.busy} onclick={openModels}>{app.t('Cambiar modelo', 'Change model')}</button>
+    <button type="button" class="btn small" onclick={() => app.go('installed', 'programs')}>{app.t('Cambiar motor', 'Change engine')}</button>
     <button type="button" class="btn small" disabled={running} onclick={() => call(() => ManagerService.SessionsDisable(), app.t('Memoria de sesiones desactivada', 'Session memory turned off'))}>{app.t('Desactivar', 'Turn off')}</button>
   </div>
+  <OperationInline place="memory" />
+  {#if status?.lighter_model}
+    <div class="notice gap"><Icon name="info" /><span>{app.t(`En tu equipo, ${status?.model_title} tarda unos ${blockMinutes} minutos por bloque de conversación. ${status.lighter_model} va bastante más rápido.`, `On your machine, ${status?.model_title} takes about ${blockMinutes} minutes per conversation block. ${status.lighter_model} is much faster.`)}
+      <button type="button" class="link" disabled={running || app.busy} onclick={openModels}>{app.t('Cambiar modelo', 'Change model')}</button></span></div>
+  {/if}
 
   <div class="grid four">
     <Metric label={app.t('Temas', 'Topics')} value={fmt.num(totals.topics)} sub={`${fmt.num(status?.projects?.length ?? 0)} ${app.t('proyectos', 'projects')}`} icon="brain" />
@@ -231,7 +257,7 @@
   <div class="grid two">
     <div class="glass card">
       <h2>{app.t('Procesar', 'Process')}</h2>
-      <p>{app.t('Corre sola en segundo plano: primero lo de hoy y ayer, después lo más viejo. Puede tardar según tu CPU y la cantidad de conversaciones. Se salta con batería baja o poca memoria libre.', "It runs on its own in the background: today's and yesterday's first, then the oldest. It may take a while depending on your CPU and how many conversations there are. It skips on low battery or little free memory.")}</p>
+      <p>{app.t('Corre sola en segundo plano: primero lo de hoy y ayer, después lo más viejo. Puede tardar según tu CPU y la cantidad de conversaciones. El modelo local se salta con batería baja o poca memoria libre.', "It runs on its own in the background: today's and yesterday's first, then the oldest. It may take a while depending on your CPU and how many conversations there are. The local model is skipped on low battery or little free memory.")}</p>
       {#if running}<div class="progress-track"><div class="progress-fill busy"></div></div>{/if}
       <p class="meta">{app.t('Cada', 'Every')} {status?.interval} min ·
         <AdvancedLink /></p>
@@ -331,6 +357,18 @@
 {/if}
 
 
+{#if changing && plan}
+  <Modal title={app.t('Modelo local', 'Local model')} onclose={() => (changing = false)}>
+    <ModelChoice {models} recommended={plan.recommended} bind:value={model} />
+    <p class="meta plain">{app.t('Se calibra en tu equipo (unos minutos). Si algo falla, sigue el modelo actual. El archivo anterior se conserva: se borra desde Instalados.', 'It is calibrated on your machine (a few minutes). If something fails, the current model stays. The previous file is kept: delete it from Installed.')}</p>
+    {#snippet actions()}
+      {#if chosen && !chosen.present}<small>{app.t('Descarga', 'Download')}: {fmt.mb(chosen.size)} · huggingface.co</small>{/if}
+      <button type="button" class="btn" onclick={() => (changing = false)}>{app.t('Cancelar', 'Cancel')}</button>
+      <button type="button" class="btn primary" disabled={!chosen || chosen.in_use || app.busy} onclick={changeModel}>{chosen && !chosen.present ? app.t('Descargar y usar', 'Download and use') : app.t('Usar', 'Use')}</button>
+    {/snippet}
+  </Modal>
+{/if}
+
 {#if topic}
   <SessionsTopic view={topic} {busy} onsave={correct} onforget={(note) => forget('note', String(note))} onclose={() => (topic = null)} />
 {/if}
@@ -350,6 +388,8 @@
   .strip { display: flex; align-items: center; gap: 12px }
   .strip .body { flex: 1; min-width: 0 }
   .strip .dot { width: 10px; height: 10px; border-radius: 50%; background: #2fb589; flex: none }
+  .notice.gap { margin-top: 14px }
+  .plain { word-break: normal; margin-top: 12px }
   .strip .dot.off { background: #d99a2b }
   .subhead.first { margin-top: 0 }
   .process { flex-wrap: wrap; justify-content: flex-start }

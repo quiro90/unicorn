@@ -12,8 +12,8 @@ use crate::run::strikes::{self, Status};
 use crate::sources::apis::Apis;
 use crate::sources::web::json::json_fields;
 use crate::sources::{
-    Client, Document, LocalSource, NetError, Registry, Store, WebReader, answers, default_store,
-    register_web,
+    Client, Document, LocalSource, NetError, Penalties, Registry, Store, WebReader, answers,
+    default_store, register_web,
 };
 use crate::tokenize::{fold, fold_tokens};
 use crate::tokens::{chars_for, estimate_tokens};
@@ -686,7 +686,7 @@ fn answer_or_wsm(q: &str, cwd: &Path, config: &Config, apis: &Apis) -> Result<St
                 q,
                 limits.answer_tokens,
                 &config.output,
-                limits.api_penalty_minutes,
+                &Penalties::from(limits),
             )
         });
         let gathered = gather(q, reads, config, apis);

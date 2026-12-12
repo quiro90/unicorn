@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::apis::{Apis, PERPLEXITY_EFFORTS};
 use super::keys::Auth;
+use super::penalty::{self, Classifier, Penalties};
 use super::{Client, KeyStore, Policy, SourceClient};
 use crate::config::Output;
 use crate::tokens::{chars_for, tokens_for};
@@ -38,6 +39,8 @@ pub struct Provider {
     request: fn(&str, &str, usize) -> (String, Value),
     /// Texto y citas de la respuesta.
     parse: fn(&str) -> Result<Answer>,
+    /// Lectura propia de sus errores (ver [`super::penalty`]).
+    classifier: Option<Classifier>,
 }
 
 /// Las API inteligentes, en el orden en que se prueban.
@@ -55,6 +58,7 @@ pub static PROVIDERS: [Provider; 5] = [
         },
         request: brave_request,
         parse: brave_parse,
+        classifier: None,
     },
     Provider {
         name: "gemini",
@@ -69,6 +73,7 @@ pub static PROVIDERS: [Provider; 5] = [
         },
         request: gemini_request,
         parse: gemini_parse,
+        classifier: Some(penalty::google),
     },
     Provider {
         name: "perplexity",
@@ -83,6 +88,7 @@ pub static PROVIDERS: [Provider; 5] = [
         },
         request: perplexity_request,
         parse: responses_parse,
+        classifier: None,
     },
     Provider {
         name: "openai",
@@ -97,6 +103,7 @@ pub static PROVIDERS: [Provider; 5] = [
         },
         request: openai_request,
         parse: responses_parse,
+        classifier: None,
     },
     Provider {
         name: "grok",
@@ -111,6 +118,7 @@ pub static PROVIDERS: [Provider; 5] = [
         },
         request: grok_request,
         parse: responses_parse,
+        classifier: None,
     },
 ];
 
@@ -153,23 +161,10 @@ fn brave_request(q: &str, model: &str, max: usize) -> (String, Value) {
     ("/res/v1/chat/completions".into(), body)
 }
 
-/// SSE: líneas `data: {json}` con `choices[0].delta.content`; las citas vienen como
+/// Streaming de chat (ver [`super::sse`]); las citas vienen como
 /// `<citation>{json}</citation>` dentro del texto y el uso como `<usage>…</usage>`.
 fn brave_parse(body: &str) -> Result<Answer> {
-    let mut raw = String::new();
-    for line in body.lines() {
-        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-            continue;
-        };
-        if data == "[DONE]" {
-            break;
-        }
-        if let Ok(v) = serde_json::from_str::<Value>(data)
-            && let Some(piece) = v["choices"][0]["delta"]["content"].as_str()
-        {
-            raw.push_str(piece);
-        }
-    }
+    let raw = super::read_chat(body).text;
     let mut answer = Answer::default();
     let mut text = String::new();
     let mut rest = raw.as_str();
@@ -450,9 +445,7 @@ pub fn first_answer(
         question,
         max_tokens,
         output,
-        crate::config::WebConfig::default()
-            .limits
-            .api_penalty_minutes,
+        &Penalties::from(&crate::config::WebLimits::default()),
     )
 }
 
@@ -461,11 +454,13 @@ pub(crate) fn first_answer_with_penalty(
     question: &str,
     max_tokens: usize,
     output: &Output,
-    minutes: usize,
+    penalties: &Penalties,
 ) -> Option<Answer> {
     chain.iter().find_map(|c| {
         c.client
-            .api_attempt(minutes, || c.ask(question, max_tokens, output))
+            .api_attempt(penalties, c.provider.classifier, || {
+                c.ask(question, max_tokens, output)
+            })
             .ok()
     })
 }

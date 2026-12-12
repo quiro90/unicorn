@@ -56,7 +56,16 @@ El recomendado es el modelo más liviano y reciente que busca bien; la alternati
 
 Las dos cadenas se ejecutan en paralelo con las fuentes nativas disponibles. En `~/.unicorn/apis.toml`, la tabla opcional `[priority]` admite, por ejemplo, `answers = ["gemini", "brave-answers"]` y `search = ["tavily", "brave"]`. Cada lista ordena solo su grupo. Los proveedores omitidos siguen en orden predeterminado. Solo participan los habilitados con clave. Una lista inválida usa el orden predeterminado de su grupo.
 
-Un fallo de la API, un timeout o una respuesta inteligente vacía deja al proveedor en pausa y se prueba el siguiente. `[web] api_penalty_minutes` en `unicorn.toml` admite de 1 a 1440 minutos (20 por defecto). Una espera mayor indicada por el servidor prevalece. El vencimiento se guarda por proveedor en `tmp/sources.db`. Una búsqueda válida sin coincidencias pasa al siguiente motor sin pausa. La lectura de páginas y la salud de los motores nativos son independientes.
+Un fallo de la API, un timeout o una respuesta inteligente vacía deja al proveedor en pausa y se prueba el siguiente. `sources/penalty.rs` decide el motivo y la duración, también para [Sesiones Cloud](memoria.md#sesiones-cloud-cloud):
+
+| Motivo guardado | Señal | Pausa en la web |
+|---|---|---|
+| `timeout`, `failed`, `too_large` | demora, red, 5xx, respuesta vacía o ilegible, otro 4xx | `[web] api_penalty_minutes`: 20 (1 a 1440) |
+| `busy` | 429 o 503 | la misma, o la que pida el servidor si es mayor |
+| `quota` | 402, 432 o un cuerpo que nombra el cupo agotado | `[web] api_quota_hours`: 24 (1 a 168), o hasta que el servidor diga que se renueva |
+| `invalid_key` | 401 o 403 | `api_quota_hours`, hasta guardar otra clave |
+
+Lo que informa el servidor vale hasta 7 días, y un fallo corto no acorta una pausa más larga. Un proveedor puede mirar primero el cuerpo del error (`Classifier`); un texto que no reconoce cae en la tabla. El cuerpo no se muestra ni se registra: puede repetir lo enviado. `unicorn apis --resume NOMBRE` levanta la pausa; el Manager lo llama al guardar una clave nueva. El vencimiento se guarda por proveedor en `tmp/sources.db`. Una búsqueda válida sin coincidencias pasa al siguiente motor sin pausa. La lectura de páginas y la salud de los motores nativos son independientes.
 
 ## Modelo y URL de cada API (`sources/apis.rs`, `~/.unicorn/apis.toml`)
 
@@ -95,6 +104,8 @@ url = "https://mi-proxy.dev/brave"
 | `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL y salud de cada fuente: las API guardan el vencimiento de su pausa; las nativas vuelven tras 1 h por desafío anti-bot o varios timeouts seguidos |
 | `keys.rs` | claves del almacén seguro; `Auth` (cabecera, prefijo e id), compartida por motores y API |
 | `apis.rs` | `apis.toml`: modelo y URL elegidos, validados por sección |
+| `penalty.rs` | por qué falló una API y cuánto queda en pausa |
+| `sse.rs` | respuestas de chat por partes (Brave Answers y Sesiones Cloud) |
 | `local.rs` | `LocalSource`: la búsqueda local como una fuente más del registro |
 | `answers.rs` | la cadena de API inteligentes |
 | `extract.rs` | HTML → Markdown liviano con las anclas (`id`) de los títulos y de la `section`, `article` o `div` que los encierra; una página sin prosa, solo títulos y `pre` (los RFC viejos), lee sus `pre` como párrafos; código con su lenguaje aunque esté en contenedores desconocidos (pestañas); cuenta imágenes y junta los enlaces. Una página armada con JavaScript usa su JSON embebido (`ld+json`, `__NEXT_DATA__`) y, por último, `og:description` |
@@ -106,7 +117,7 @@ Con `dev-log` ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir
 
 - `keys::Auth::key` resuelve el id fijo de cada proveedor con `keys::resolve(store, id)`: primero la variable de entorno `id` y después el almacén del SO (`keyring`); un error equivale a "sin clave". Rust solo lee; escribe el instalador (`go-keyring Set("unicorn", id, clave)`).
 - Cada proveedor tiene su id (tablas de arriba). El instalador guarda cada clave bajo ese id; reutilizar la de la otra etapa de la misma cuenta (Brave, Perplexity) es copiarla.
-- Un motor o una API sin clave ni aparece; un 401/403 pone en pausa al proveedor. La clave no entra en la URL, la caché, `robots.txt`, `sources.db`, los logs ni la salida.
+- Un motor o una API sin clave ni aparece; un 401/403 pone en pausa al proveedor. Las claves de Sesiones Cloud tienen otros ids y nunca se comparten con la web, aunque la cuenta sea la misma. La clave no entra en la URL, la caché, `robots.txt`, `sources.db`, los logs ni la salida.
 
 ## Seguridad
 

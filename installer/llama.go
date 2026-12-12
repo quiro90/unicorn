@@ -16,9 +16,9 @@ import (
 	"time"
 )
 
-// La memoria de sesiones usa `llama-server` (llama.cpp) con un único modelo: Gemma 4 E4B
-// Q5_K_M (elegido en el paso 00 del spec de memoria de sesiones). El catálogo fija la versión
-// de llama.cpp, cada build con su tamaño y sha256, y la revisión del modelo en Hugging Face.
+// La memoria de sesiones usa `llama-server` (llama.cpp) con uno de los modelos del catálogo: Gemma 4
+// E4B, el predeterminado, o 12B, más pesado. El catálogo fija la versión de llama.cpp, cada build con
+// su tamaño y sha256, y la revisión de cada modelo en Hugging Face.
 
 const githubURL = "https://github.com"
 
@@ -29,7 +29,38 @@ type llamaCatalog struct {
 	Tag    string       `json:"tag"`
 	Build  int          `json:"build"`
 	Builds []llamaBuild `json:"builds"`
-	Model  model        `json:"model"`
+	// Models va del más liviano (el predeterminado) al más pesado.
+	Models []llamaModel `json:"models"`
+}
+
+// llamaModel es un modelo de la memoria de sesiones, de un solo archivo GGUF.
+type llamaModel struct {
+	model
+	// Title es su nombre visible y MemoryGB, lo que ocupa en uso, aproximado.
+	Title    string `json:"title"`
+	MemoryGB int    `json:"memory_gb"`
+}
+
+func (m llamaModel) path(home string) string { return filepath.Join(m.dir(home), m.Files[0].Name) }
+
+// modelNamed es el modelo name del catálogo.
+func (c llamaCatalog) modelNamed(name string) (llamaModel, bool) {
+	for _, m := range c.Models {
+		if m.Name == name {
+			return m, true
+		}
+	}
+	return llamaModel{}, false
+}
+
+// modelAt es el modelo del catálogo que está en path (el de [sessions] model).
+func (c llamaCatalog) modelAt(home, path string) (llamaModel, bool) {
+	for _, m := range c.Models {
+		if path != "" && filepath.Dir(path) == m.dir(home) {
+			return m, true
+		}
+	}
+	return llamaModel{}, false
 }
 
 // llamaBuild es un archivo de los releases de ggml-org/llama.cpp para un sistema.
@@ -58,6 +89,8 @@ type llamaSystem struct {
 	// hasVulkan dice si hay un controlador Vulkan (sirve para NVIDIA, AMD e Intel).
 	hasVulkan func() bool
 	lookPath  func(string) (string, error)
+	// hardware es la memoria del equipo, para recomendar el modelo.
+	hardware func() hardware
 	// build es el número de build que informa `llama-server --version` (0 si no se sabe).
 	build func(bin string) int
 	// githubHost y hfHost son de donde se descarga; los tests los apuntan a 127.0.0.1.
@@ -69,7 +102,7 @@ func defaultLlamaSystem(getenv func(string) string) llamaSystem {
 	// el catálogo viene embebido y un test comprueba que se lee
 	catalog, _ := loadLlamaCatalog()
 	return llamaSystem{catalog: catalog, goos: runtime.GOOS, goarch: runtime.GOARCH, hasVulkan: func() bool { return vulkanPresent(getenv) },
-		lookPath: exec.LookPath, build: cachedBuild(serverBuild), githubHost: githubURL, hfHost: huggingFaceURL,
+		hardware: detectHardware, lookPath: exec.LookPath, build: cachedBuild(serverBuild), githubHost: githubURL, hfHost: huggingFaceURL,
 		client: http.DefaultClient}
 }
 

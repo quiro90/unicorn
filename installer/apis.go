@@ -122,6 +122,16 @@ func writeApis(plan Plan, env environment, ui UI) error {
 	return saveApis(env, cfg)
 }
 
+// resumeApis levanta la pausa de las API con clave nueva: la anterior pudo quedar rechazada. Si el
+// CLI no responde, la pausa vence sola.
+func resumeApis(plan Plan, env environment) {
+	for _, c := range plan.Providers {
+		if c.key != "" {
+			_, _ = env.cli.run(env.home, "apis", "--resume", c.provider.name)
+		}
+	}
+}
+
 // entry es la sección de apis.toml de una elección; vacía si quedó lo recomendado.
 func (c choice) entry() map[string]any {
 	entry := map[string]any{}

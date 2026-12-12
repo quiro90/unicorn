@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,11 +13,13 @@ import (
 // UninstallKeep es lo que la persona marcó para conservar al desinstalar. Lo demás se borra;
 // binarios, PATH, tarea programada, accesos directos, skills y hooks se quitan siempre.
 type UninstallKeep struct {
-	Stats  bool `json:"stats"`
-	Keys   bool `json:"keys"`
-	Memory bool `json:"memory"`
-	Models bool `json:"models"`
-	Config bool `json:"config"`
+	Stats bool `json:"stats"`
+	// Keys son las claves de Servicios API; SessionKeys, las de Sesiones Cloud.
+	Keys        bool `json:"keys"`
+	SessionKeys bool `json:"sessionKeys"`
+	Memory      bool `json:"memory"`
+	Models      bool `json:"models"`
+	Config      bool `json:"config"`
 }
 
 // Grupos de <home> (ver dataGroup); always es lo que se borra siempre.
@@ -48,14 +51,28 @@ func (keep UninstallKeep) keeps(group string) bool {
 	return false
 }
 
+// discardedKeys son los ids de las claves que no se conservan, estén o no guardadas: así se
+// borran aunque el almacén no se haya podido leer.
+func (keep UninstallKeep) discardedKeys() []string {
+	var ids []string
+	if !keep.Keys {
+		ids = append(ids, apiKeyIDs()...)
+	}
+	if !keep.SessionKeys {
+		ids = append(ids, sessionKeyIDs()...)
+	}
+	return ids
+}
+
 // UninstallPreview es lo que se borra al desinstalar, para mostrarlo antes de confirmar.
 type UninstallPreview struct {
 	// Items son skills, hooks y accesos directos (registro más escaneo de todos los perfiles).
 	Items []installation `json:"items"`
-	// Keys son los ids que hay en el almacén; KeysError, por qué no se pudo leer (igual se
-	// intentan borrar todas).
-	Keys      []string `json:"keys"`
-	KeysError string   `json:"keysError"`
+	// Keys y SessionKeys son los ids que hay en el almacén (Servicios API y Sesiones Cloud);
+	// KeysError, por qué no se pudo leer (igual se intentan borrar las que no se conservan).
+	Keys        []string `json:"keys"`
+	SessionKeys []string `json:"sessionKeys"`
+	KeysError   string   `json:"keysError"`
 	// Path es la carpeta que sale del PATH ("" si no estaba); Schedule, si hay tarea programada.
 	Path     string `json:"path"`
 	Schedule bool   `json:"schedule"`
@@ -80,14 +97,11 @@ func previewUninstall(env environment) (UninstallPreview, error) {
 		return UninstallPreview{}, err
 	}
 	preview := UninstallPreview{Items: items, Home: env.home, Schedule: env.schedule.installed(), Running: runningMemory(env)}
-	stored, err := storedProviders()
-	if err != nil {
+	var apiErr, sessionErr error
+	preview.Keys, apiErr = storedIDs(apiKeyIDs())
+	preview.SessionKeys, sessionErr = storedIDs(sessionKeyIDs())
+	if err := cmp.Or(apiErr, sessionErr); err != nil {
 		preview.KeysError = err.Error()
-	}
-	for _, p := range providers {
-		if stored[p.name] {
-			preview.Keys = append(preview.Keys, p.keyID)
-		}
 	}
 	if env.path.Contains(binDir(env.home)) {
 		preview.Path = binDir(env.home)
@@ -195,6 +209,17 @@ func runningMemory(env environment) []int {
 	return out
 }
 
+// stopProcesses termina lo que corre de unicorn: una exploración o una corrida de sesiones
+// abiertas bloquean el borrado de <home> en Windows.
+func stopProcesses(env environment, ui UI) {
+	for _, pid := range runningMemory(env) {
+		if err := env.cli.kill(pid); err != nil {
+			ui.Warn(fmt.Sprintf(ui.Lang().text("no se pudo terminar el proceso %d: %v", "could not stop process %d: %v"), pid, err))
+		}
+	}
+	env.stopEngine(env.home)
+}
+
 // uninstall quita lo que unicorn instaló salvo lo que keep conserva (la ventana ya mostró la
 // vista previa y pidió confirmación). Si algo no se puede quitar, sigue con lo demás e informa
 // qué quedó.
@@ -224,23 +249,14 @@ func uninstall(env environment, keep UninstallKeep, ui UI) error {
 		}
 		ui.Info(fmt.Sprintf(text("Quitado: %s", "Removed: %s"), item.File))
 	}
-	// todas, aunque el almacén no se haya podido leer: borrar una que no está no es un error
-	if !keep.Keys {
-		for _, p := range providers {
-			fail(deleteKey(p.keyID, ui.Lang()))
-		}
+	for _, id := range keep.discardedKeys() {
+		fail(deleteKey(id, ui.Lang()))
 	}
 	if _, _, err := env.path.Remove(binDir(env.home)); err != nil {
 		fail(fmt.Errorf(text("no se pudo quitar %s del PATH: %w", "could not remove %s from the PATH: %w"), binDir(env.home), err))
 	}
 	fail(env.schedule.remove())
-	// una exploración o una corrida de sesiones abiertas bloquean el borrado de <home> en Windows
-	for _, pid := range runningMemory(env) {
-		if err := env.cli.kill(pid); err != nil {
-			ui.Warn(fmt.Sprintf(text("no se pudo terminar el proceso %d: %v", "could not stop process %d: %v"), pid, err))
-		}
-	}
-	env.stopEngine(env.home)
+	stopProcesses(env, ui)
 	if err := removeHome(env, keep); err != nil {
 		fail(fmt.Errorf(text("no se pudo borrar %s: %w (cierra los clientes que usan unicorn y vuelve a desinstalar)",
 			"could not delete %s: %w (close the clients that use unicorn and uninstall again)"), env.home, err))
@@ -250,8 +266,8 @@ func uninstall(env environment, keep UninstallKeep, ui UI) error {
 		return errors.New(text("quedaron cosas sin desinstalar", "some things were left installed"))
 	}
 	if kept := keptNames(keep, ui.Lang()); len(kept) > 0 {
-		ui.Info(fmt.Sprintf(text("Unicorn se desinstaló. Se conservó en %s: %s.", "Unicorn was uninstalled. Kept in %s: %s."),
-			env.home, strings.Join(kept, ", ")))
+		ui.Info(fmt.Sprintf(text("Unicorn se desinstaló. Se conservó: %s.", "Unicorn was uninstalled. Kept: %s."),
+			strings.Join(kept, ", ")))
 		return nil
 	}
 	ui.Info(text("Unicorn se desinstaló por completo.", "Unicorn was fully uninstalled."))
@@ -265,7 +281,8 @@ func keptNames(keep UninstallKeep, lang language) []string {
 		on     bool
 		es, en string
 	}{
-		{keep.Stats, "métricas", "metrics"}, {keep.Keys, "claves API", "API keys"}, {keep.Memory, "memoria", "memory"},
+		{keep.Stats, "métricas", "metrics"}, {keep.Keys, "claves de Servicios API", "API Services keys"},
+		{keep.SessionKeys, "claves de Sesiones Cloud", "Cloud Sessions keys"}, {keep.Memory, "memoria", "memory"},
 		{keep.Models, "modelos", "models"}, {keep.Config, "configuración", "configuration"},
 	} {
 		if k.on {

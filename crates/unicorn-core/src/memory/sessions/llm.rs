@@ -51,17 +51,8 @@ impl Chat {
 
     /// Un pedido con instrucciones y mensaje.
     pub fn ask(&self, system: &str, user: &str) -> Result<Reply> {
-        let body = json!({
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            // extraer no es crear: poca temperatura, como recomiendan los modelos chicos
-            "temperature": 0.1,
-            "max_tokens": self.max_tokens,
-            "chat_template_kwargs": {"enable_thinking": false},
-        });
+        let mut body = chat_body(&self.model, system, user, self.max_tokens);
+        body["chat_template_kwargs"] = json!({"enable_thinking": false});
         let url = format!("{}/v1/chat/completions", self.base);
         let started = Instant::now();
         let response = self
@@ -87,6 +78,20 @@ impl Chat {
         reply.elapsed = started.elapsed();
         Ok(reply)
     }
+}
+
+/// Lo común de un pedido de extracción, local o cloud; cada uno le agrega lo suyo.
+pub(super) fn chat_body(model: &str, system: &str, user: &str, max_tokens: usize) -> Value {
+    json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        // extraer no es crear: poca temperatura, como recomiendan los modelos chicos
+        "temperature": 0.1,
+        "max_tokens": max_tokens,
+    })
 }
 
 fn parse_reply(text: &str) -> Result<Reply> {

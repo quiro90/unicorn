@@ -15,8 +15,8 @@
   let previewError = $state('')
   const s = $derived(app.state)
 
-  // keep es lo marcado para conservar; todo desmarcado por defecto
-  let keep = $state<UninstallKeep>(noKeep())
+  // keep es lo marcado para conservar; todo marcado por defecto: borrar datos es lo que se elige
+  let keep = $state<UninstallKeep>(keepAll())
 
   // casillas de conservar: el grupo de datos de UninstallPreview (uninstall.go dataGroup), o
   // ninguno para las claves, que están en el almacén seguro
@@ -25,25 +25,31 @@
     { key: 'config', group: 'config', title: ['Configuración', 'Configuration'], text: ['unicorn.toml (opciones avanzadas), apis.toml, intervalo y calibración de la memoria de sesiones.', 'unicorn.toml (advanced options), apis.toml, session memory interval and calibration.'] },
     { key: 'models', group: 'models', title: ['Modelos', 'Models'], text: ['Blink, Gemma y los llama-server descargados por Unicorn.', 'Blink, Gemma and the llama-server builds downloaded by Unicorn.'] },
     { key: 'stats', group: 'stats', title: ['Métricas', 'Metrics'], text: ['Estadísticas de uso por proyecto.', 'Usage statistics per project.'] },
-    { key: 'keys', group: '', title: ['Claves API', 'API keys'], text: ['Quedan en el almacén seguro del sistema.', 'They stay in the system secure store.'] },
+    { key: 'keys', group: '', title: ['Claves de Servicios API', 'API Services keys'], text: ['Quedan en el almacén seguro del sistema.', 'They stay in the system secure store.'] },
+    { key: 'sessionKeys', group: '', title: ['Claves de memoria (Sesiones Cloud)', 'Memory keys (Cloud Sessions)'], text: ['Quedan en el almacén seguro del sistema.', 'They stay in the system secure store.'] },
   ]
 
-  function noKeep(): UninstallKeep {
-    return { stats: false, keys: false, memory: false, models: false, config: false }
+  function keepAll(): UninstallKeep {
+    return { stats: true, keys: true, sessionKeys: true, memory: true, models: true, config: true }
+  }
+
+  // las de memoria se ofrecen solo si hay alguna, o si no se pudo saber
+  function offered(p: UninstallPreview, key: keyof UninstallKeep): boolean {
+    return key !== 'sessionKeys' || !!p.keysError || !!p.sessionKeys?.length
   }
 
   function groupBytes(p: UninstallPreview, group: string): number {
     return p.data?.find((g) => g.name === group)?.bytes ?? 0
   }
 
-  function keysText(p: UninstallPreview): string {
-    if (p.keysError) return `${app.t('No se pudo leer el almacén; si no se conservan, se intenta borrar todas las de Unicorn', 'Could not read the store; if not kept, every Unicorn key is attempted')} (${p.keysError})`
-    return p.keys?.length ? p.keys.join(', ') : app.t('Ninguna guardada', 'None stored')
+  function keysText(p: UninstallPreview, ids: string[] | null): string {
+    if (p.keysError) return `${app.t('No se pudo leer el almacén; si no se conservan, se intenta borrarlas todas', 'Could not read the store; if not kept, all of them are attempted')} (${p.keysError})`
+    return ids?.length ? ids.join(', ') : app.t('Ninguna guardada', 'None stored')
   }
 
   async function askUninstall() {
     confirmUninstall = true
-    keep = noKeep()
+    keep = keepAll()
     preview = null
     previewError = ''
     try {
@@ -59,7 +65,8 @@
 
   async function uninstall() {
     confirmUninstall = false
-    if (await app.run(app.t('Desinstalando Unicorn', 'Uninstalling Unicorn'), () => ManagerService.Uninstall({ ...keep }), 'settings')) {
+    const chosen = { ...keep, sessionKeys: keep.sessionKeys && (!preview || offered(preview, 'sessionKeys')) }
+    if (await app.run(app.t('Desinstalando Unicorn', 'Uninstalling Unicorn'), () => ManagerService.Uninstall(chosen), 'settings')) {
       app.uninstalled = true
     }
   }
@@ -98,7 +105,7 @@
       </button>
     </div>
     <div class="section-title"><h2 class="danger-title">{app.t('Desinstalar Unicorn', 'Uninstall Unicorn')}</h2></div>
-    <p>{app.t('Quita programas, PATH, accesos directos, la tarea programada, skills y hooks. Antes de confirmar elegís si conservar memoria, configuración, modelos, métricas o claves API.', 'Removes programs, PATH, shortcuts, the scheduled task, skills and hooks. Before confirming you choose whether to keep memory, configuration, models, metrics or API keys.')}</p>
+    <p>{app.t('Quita programas, PATH, accesos directos, la tarea programada, skills y hooks. Antes de confirmar elegís si conservar memoria, configuración, modelos, métricas y claves; viene todo marcado.', 'Removes programs, PATH, shortcuts, the scheduled task, skills and hooks. Before confirming you choose whether to keep memory, configuration, models, metrics and keys; everything starts checked.')}</p>
     <div class="foot"><button type="button" class="btn danger" disabled={app.busy} onclick={askUninstall}><Icon name="trash" />{app.t('Desinstalar', 'Uninstall')}</button></div>
     <OperationInline place="settings" />
   </div>
@@ -112,16 +119,16 @@
       <p>{app.t('Revisando qué hay instalado…', 'Checking what is installed…')}</p>
     {:else}
       {@const p = preview}
-      <p>{app.t('Lo marcado queda en', 'What is checked stays in')} <span class="mono">{p.home}</span> {app.t('tal cual y una nueva instalación lo usa; lo demás se borra. No se puede deshacer.', 'as is and a new installation uses it; the rest is removed. It cannot be undone.')}</p>
+      <p>{app.t('Lo marcado queda en', 'What is checked stays in')} <span class="mono">{p.home}</span> {app.t('(las claves, en el almacén seguro) y una nueva instalación lo usa; lo demás se borra. No se puede deshacer.', '(keys, in the secure store) and a new installation uses it; the rest is removed. It cannot be undone.')}</p>
       <h3 class="group-title">{app.t('Conservar', 'Keep')}</h3>
       <div class="list">
-        {#each keepRows as row (row.key)}
+        {#each keepRows.filter((row) => offered(p, row.key)) as row (row.key)}
           <label class="listrow keep">
             <input type="checkbox" bind:checked={keep[row.key]} />
             <div class="body">
               <h3>{app.t(...row.title)}{#if row.group} · {fmt.mb(groupBytes(p, row.group))}{/if}</h3>
               <p>{app.t(...row.text)}</p>
-              {#if row.key === 'keys'}<p class="mono">{keysText(p)}</p>{/if}
+              {#if row.key === 'keys' || row.key === 'sessionKeys'}<p class="mono">{keysText(p, p[row.key])}</p>{/if}
             </div>
           </label>
         {/each}

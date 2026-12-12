@@ -1,15 +1,18 @@
 //! `unicorn memory …` (oculto): las memorias de archivos y de sesiones para el Manager y la
 //! tarea programada. Responde en JSON; el Manager nunca abre una base, así el formato es solo
 //! de `unicorn-core`.
+use std::cell::RefCell;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use serde_json::json;
 use unicorn_core::memory::sessions::{
-    self, calibrate, duplicates, edit, run as sessions_run, topics,
+    self, calibrate, cloud, duplicates, edit, run as sessions_run, topics,
 };
 use unicorn_core::memory::{self, explore, store};
+use unicorn_core::sources::{self, default_store};
 
 #[derive(clap::Args)]
 pub struct MemoryArgs {
@@ -108,6 +111,18 @@ enum MemoryCommand {
         project: String,
         #[arg(long)]
         undo: bool,
+    },
+    /// Proveedores cloud de la memoria de sesiones: orden, modelo, qué les falta y sus pausas.
+    SessionsCloud,
+    /// Un pedido real con un texto fijo a un proveedor cloud, con la clave del almacén seguro.
+    SessionsCloudTest {
+        #[arg(long)]
+        provider: String,
+    },
+    /// Levanta la pausa de un proveedor cloud.
+    SessionsCloudResume {
+        #[arg(long)]
+        provider: String,
     },
     /// Prueba configuraciones de `llama-server` y devuelve la más rápida que anda (lenta).
     SessionsCalibrate {
@@ -209,6 +224,20 @@ pub fn run(args: MemoryArgs) -> Result<String> {
             s.write(|c| sessions::store::set_excluded(c, &project, !undo))?;
             json!({"excluded": !undo})
         }
+        MemoryCommand::SessionsCloud => {
+            let cfg = config().sessions_cloud;
+            let rows = cloud::status(
+                &cfg,
+                default_store().as_ref(),
+                &sources::Store::open_default()?,
+            );
+            json!({"enabled": cfg.enabled, "providers": rows})
+        }
+        MemoryCommand::SessionsCloudTest { provider } => check_cloud(&provider)?,
+        MemoryCommand::SessionsCloudResume { provider } => {
+            cloud::resume(&provider, &sources::Store::open_default()?)?;
+            json!({"resumed": true})
+        }
         MemoryCommand::SessionsCalibrate { server, model } => serde_json::to_value(
             calibrate::calibrate(&server, &model, &calibrate::log_dir(&dir))?,
         )?,
@@ -307,18 +336,51 @@ fn run_sessions(dir: &Path) -> Result<sessions_run::Summary> {
         idle: system::idle_seconds(),
         power: system::power(),
     };
+    let config = config();
+    // apagados, ni se leen las claves ni se abre la base de las fuentes
+    let chain = if config.sessions.enabled && config.sessions_cloud.enabled {
+        Some(RefCell::new(cloud::Chain::new(
+            &config.sessions_cloud,
+            &sources::Client::new(sources_store()?),
+            default_store().as_ref(),
+            &clock,
+            &std::thread::sleep,
+        )))
+    } else {
+        None
+    };
+    let ask = |system: &str, user: &str| chain.as_ref()?.borrow_mut().ask(system, user);
     let deps = sessions_run::Deps {
         home: &home,
         env: &sessions_run::real_env,
         embed: &embed_text,
+        cloud: chain.is_some().then_some(&ask),
         start: &sessions_run::start_llama,
         save_args: &unicorn_core::config::save_sessions_args,
         now: unicorn_core::walk::unix_now(),
         clock: &clock,
-        free_ram: system::free_ram(),
+        free_ram: &system::free_ram,
         signals: &signals,
     };
-    sessions_run::run(dir, &sessions_config(), &deps)
+    sessions_run::run(dir, &config.sessions, &deps)
+}
+
+/// `sources.db`, donde quedan las pausas de los proveedores.
+fn sources_store() -> Result<Arc<sources::Store>> {
+    Ok(Arc::new(sources::Store::open_default()?))
+}
+
+/// Cómo le fue a la prueba de `provider`: si anduvo, cuánto tardó y, si no, por qué.
+fn check_cloud(provider: &str) -> Result<serde_json::Value> {
+    let client = sources::Client::new(sources_store()?);
+    let started = std::time::Instant::now();
+    let cfg = config().sessions_cloud;
+    let result = cloud::check(provider, &cfg, &client, default_store().as_ref())?;
+    Ok(json!({
+        "ok": result.is_ok(),
+        "ms": started.elapsed().as_millis() as u64,
+        "failure": result.err().map_or("", |f| f.code()),
+    }))
 }
 
 /// Blink multilingüe: el que usan la corrida y las correcciones de la memoria de sesiones.
@@ -357,11 +419,14 @@ fn not_while_processing(dir: &Path) -> Result<()> {
 
 /// `[sessions]` del usuario.
 pub fn sessions_config() -> unicorn_core::config::Sessions {
+    config().sessions
+}
+
+fn config() -> unicorn_core::config::Config {
     std::env::current_dir()
         .ok()
         .and_then(|cwd| unicorn_core::config::Config::load(&cwd).ok())
         .unwrap_or_default()
-        .sessions
 }
 
 /// Tope de la configuración del usuario.

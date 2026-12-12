@@ -4,9 +4,9 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le 
 
 - **Explorar el proyecto.** Lee también documentos de Office/ODF (como Markdown) y comprimidos (como carpetas). Unicorn ejecuta la herramienta, selecciona candidatos con el ranking léxico y usa Blink para ordenar por significado. Una búsqueda puede sugerir archivos que cambian o se usan juntos en `-- often used with:`. [Búsqueda](busqueda.md) · [Semántica](semantica.md) · [CLI](cli.md)
 - **Consultar la web.** El buscador reúne fuentes y el lector selecciona pasajes con su texto y orden originales. Si hay una API de respuestas configurada, recibe la consulta web y aporta una respuesta con fuentes. [Fuentes](fuentes.md) · [Reducción](reduccion.md)
-- **Retomar un tema.** La memoria de sesiones opcional procesa las conversaciones de los agentes (Claude Code, Codex y otros [quince](memoria.md#agentes)) en segundo plano con Gemma 4 E4B y `llama-server` local. El agente consulta las notas con `unicorn recall "tema"`. Al iniciar una sesión, el hook puede señalar temas pendientes del proyecto. [Memorias](memoria.md)
+- **Retomar un tema.** La memoria de sesiones opcional procesa las conversaciones de los agentes (Claude Code, Codex y otros [quince](memoria.md#agentes)) en segundo plano con Gemma 4 y `llama-server` local o, si la persona lo activa, con proveedores gratuitos antes. El agente consulta las notas con `unicorn recall "tema"`. Al iniciar una sesión, el hook puede señalar temas pendientes del proyecto. [Memorias](memoria.md)
 
-**Qué usa LLM:** nada en la búsqueda, el ranking, la reducción de páginas ni la memoria de archivos (léxico, tree-sitter, TextRank y Blink); un LLM local solo en la memoria de sesiones (Gemma 4 E4B con `llama-server`, en segundo plano); LLM de terceros solo en las API inteligentes de la web, opcionales y con clave.
+**Qué usa LLM:** nada en la búsqueda, el ranking, la reducción de páginas ni la memoria de archivos (léxico, tree-sitter, TextRank y Blink); un LLM local solo en la memoria de sesiones (Gemma 4 con `llama-server`, en segundo plano); LLM de terceros solo en las API inteligentes de la web y en Sesiones Cloud, opcionales, apagadas por defecto y con clave.
 
 **Recorrido:** el Manager instala binario, modelos, claves, skill y hooks ([instalador](instalador.md)) → al iniciar la sesión, el hook da la guía y los temas abiertos; antes de cada comando, lo reescribe a `unicorn <comando>` ([hook](hook.md), [cli](cli.md)) → Unicorn corre la herramienta, ordena ([busqueda](busqueda.md), [semantica](semantica.md)), suma `-- often used with:` de la memoria de archivos y entrega por etapas; `unicorn web` hace lo mismo con la red ([fuentes](fuentes.md), [reduccion](reduccion.md)) → en segundo plano, la memoria de sesiones convierte las conversaciones en notas que el agente consulta con `unicorn recall` ([memoria](memoria.md)).
 
@@ -18,7 +18,7 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le 
 | [semantica.md](semantica.md) | Blink: cuándo corre, dos modelos, daemon `unicorn engine`, caché y `[semantic]`. |
 | [fuentes.md](fuentes.md) | Web: `unicorn web`, motor propio (WSM), API inteligentes, `curl`/`iwr`, claves y seguridad. |
 | [reduccion.md](reduccion.md) | `distill/`: cómo se reduce una página (limpieza, puntaje, selección, contexto, presupuesto). |
-| [memoria.md](memoria.md) | Memoria de archivos (exploración, eventos, línea `often used with`) y de sesiones (LLM local en segundo plano, temas, `recall`). |
+| [memoria.md](memoria.md) | Memoria de archivos (exploración, eventos, línea `often used with`) y de sesiones (LLM local en segundo plano, Sesiones Cloud, temas, `recall`). |
 | [instalador.md](instalador.md) | Unicorn Manager: flujo de instalación, servicio, clientes y hooks, claves, registro, desinstalación, opciones avanzadas. |
 | [estado.md](estado.md) | Cada archivo que deja Unicorn (en `~/.unicorn`, el proyecto y los clientes), quién lo escribe y quién lo lee. |
 | [benchmarks.md](benchmarks.md) | La suite con y sin Unicorn (`bench/general/`), cómo correrla y qué se concluyó. |
@@ -42,7 +42,8 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 - **`defs` para docs:** dónde se define cada identificador que nombra un doc entregado (para código lo cubre `-- related:`).
 - **Binarios, documentos y web** (en espera de medir el ahorro real): extensiones como sinónimos, metadatos en `find`/`ls`, aviso de binarios en texto, PDF con `pdftotext`/`rga`, `alt`/`figcaption` y `/llms.txt` en la web.
 - **Gemma para documentos largos:** comparar con el extractor si el LLM local de la memoria de sesiones resume mejor páginas y documentos, y a qué costo de tiempo.
-- **Otros motores para la memoria de sesiones:** un proveedor online u otros modelos locales además de Gemma con `llama-server`.
+- **Sesiones Cloud y Gemma 4 12B:** una corrida real con cada proveedor y el 12B con la build fijada ([memoria.md](memoria.md#sin-verificar), [spec archivado](../archived/2612120249-sesiones-cloud/spec.md)).
+- **Groq en las respuestas web:** falta una respuesta real de `browser_search` para saber dónde vienen las fuentes ([spec](../archived/2612120249-sesiones-cloud/06-groq-web.md)).
 - **Prueba a mano en Windows** del Manager y de los hooks en cada cliente (ver "Sin verificar" en cada nota). Incluye activar y desmarcar Zed, DAEX y Pi en la ventana, que comparten `~/.agents/skills`, y los perfiles de Hermes Agent y OpenClaw ([instalador.md](instalador.md), [spec](../archived/2612081400-agentes-zed-daex-pi/spec.md)).
 - **Hook de Claude con la ruta del binario:** después de reinstalar, ver `"…/unicorn.exe" hook …` en `~/.claude/settings.json` y que una sesión abierta sin `unicorn` en el PATH no muestre «command not found» ([hook.md](hook.md), [spec archivado](../archived/2612101355-recall-y-ruta-del-hook/spec.md)).
 - **Versión nueva desde la barra del Manager:** el relevo nativo de dos ventanas en Windows, macOS y Linux con paquetes locales, y el tiempo de la consulta al abrir ([instalador.md](instalador.md), [spec archivado](../archived/2612111400-manager-release-updates/spec.md)).

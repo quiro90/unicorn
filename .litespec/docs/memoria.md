@@ -61,7 +61,7 @@ El Manager no abre la base: usa `unicorn memory status|list|forget|exclude` (JSO
 
 # Memoria de sesiones
 
-El Manager activa `[sessions] enabled` en la configuración del usuario. **Gemma 4 E4B** (`Q5_K_M`) se ejecuta localmente con `llama-server` (llama.cpp) y redacta notas en Markdown a partir de bloques de conversación. Unicorn agrupa las notas por tema con Blink y etiquetas, y guarda su fecha y sesión de origen. `unicorn recall "tema"` busca en esa base sin ejecutar Gemma. Todo queda en el equipo: `llama-server` escucha solo en 127.0.0.1, en un puerto libre.
+El Manager activa `[sessions] enabled` en la configuración del usuario. Un modelo local, **Gemma 4 E4B** (`Q5_K_M`, el predeterminado) o **12B** (`q4_0` QAT), se ejecuta con `llama-server` (llama.cpp) y redacta notas en Markdown a partir de bloques de conversación. Unicorn agrupa las notas por tema con Blink y etiquetas, y guarda su fecha y sesión de origen. `unicorn recall "tema"` busca en esa base sin ejecutar Gemma. Por defecto todo queda en el equipo: `llama-server` escucha solo en 127.0.0.1, en un puerto libre. Si la persona activa [Sesiones Cloud](#sesiones-cloud-cloud), los bloques se envían antes a proveedores externos y el modelo local queda de última opción.
 
 ## Agentes
 
@@ -113,15 +113,16 @@ MiniMax, OpenCode, Claude Code y Codex se probaron con datos reales (2026-12-07)
 
 - `ready.rs`: qué hay listo (pasos 1 y 2);
 - `plan.rs`: el lote (paso 3);
+- `engine.rs`: quién procesa cada bloque, la nube o el modelo local;
 - `model.rs`: el modelo y la escalera;
 - `round.rs`: una tanda y el guardado (pasos 4 y 5);
 - `pace.rs`: si empieza otro bloque.
 
 Con `dev-log`, cada corrida deja sus pasos en `logs/dev.jsonl` (área `sessions`: `unreadable`, `start`, `loaded`, `check`, `block`, `round`, `stop`; [benchmarks.md](benchmarks.md#features-de-compilación-para-medir)).
 
-Hay una corrida a la vez (`sessions.lock` con PID; el Manager lo lee de `sessions-status` para Cancelar y Desinstalar, y termina la corrida junto con su `llama-server`). Sale enseguida si está apagada, si faltan `server` o `model` (`disabled`), con batería < 30 % (`system::power`) o RAM libre < modelo + 1 GB (`skipped`), o si no hay nada listo (`idle`, < 1 s).
+Hay una corrida a la vez (`sessions.lock` con PID; el Manager lo lee de `sessions-status` para Cancelar y Desinstalar, y termina la corrida junto con su `llama-server`). Sale enseguida si está apagada, si faltan `server` o `model` (`disabled`, también con la nube activa: el modelo local es obligatorio), o si no hay nada listo (`idle`, < 1 s). La batería < 30 % (`system::power`) o la RAM libre < modelo + 1 GB frenan **solo al modelo local**, y se miran al momento de levantarlo: sin nube la corrida queda `skipped`; con la nube, lo que resolvió queda guardado.
 
-**Tandas** (`run::rounds`; cada una es `round::process` y decide `pace::may_start`). El modelo se levanta una vez por corrida (`model::Model`) y procesa:
+**Tandas** (`run::rounds`; cada una es `round::process` y decide `pace::may_start`). El modelo se levanta cuando un bloque lo necesita, a lo sumo una vez por corrida (`engine::Engine`), y sirve a todas las tandas. Si no puede arrancar, el bloque espera a la próxima corrida sin contar como fallido, y `last_run.reason` dice por qué:
 
 - **La tanda base:** el lote de abajo, hasta `max_blocks` o `max_minutes`.
 - **Tandas extra:** si `[sessions] while_away` está activo (por defecto) y la persona no está, vuelve a explorar y sigue con otro lote **sin cerrar el modelo**. Lo que más demora la primera carga es el tiempo muerto entre corridas (esperar el próximo disparo y recargar 5,5 GB), no cada bloque.
@@ -137,15 +138,48 @@ Hay una corrida a la vez (`sessions.lock` con PID; el Manager lo lee de `session
   - falla un bloque (lo reintenta la próxima corrida);
   - pasan 2 h desde el inicio (`AWAY_BUDGET`; la tarea de Windows corta a las 3 h).
 
-  `last_run` deja `status` (`off`, `disabled`, `idle`, `skipped` o `done`), `extra_rounds`, `load_ms` y `blocks_ms`; con `started` y `finished` separan carga, inferencia y espera. Medido en una GPU integrada (histórico: `bench/archive/dev/sesiones.md` en `a5e8afe`): ~24 bloques/h con la PC inactiva, contra ~16 con solo la tarea programada. Al volver la persona, la corrida termina con el bloque en curso. Decisiones en el [spec archivado](../archived/2612072245-sesiones-inactividad/spec.md).
+  `last_run` deja `status` (`off`, `disabled`, `idle`, `skipped` o `done`), `extra_rounds`, `engines` (bloques que resolvió cada proveedor y `local`), `load_ms` (0 si el modelo no se levantó) y `blocks_ms`; con `started` y `finished` separan carga, inferencia y espera. Medido en una GPU integrada (histórico: `bench/archive/dev/sesiones.md` en `a5e8afe`): ~24 bloques/h con la PC inactiva, contra ~16 con solo la tarea programada. Al volver la persona, la corrida termina con el bloque en curso. Decisiones en el [spec archivado](../archived/2612072245-sesiones-inactividad/spec.md).
 
 La prioridad no cambia: Below Normal en Windows; en Linux, `nice` 19 efectivo (`Nice=10` del servicio más `nice -n 10`), que sin privilegios no se puede volver a subir. **`llama-server` muere con su corrida** aunque esta termine de golpe (`server.rs` `tether`): en Windows, un job object con `KILL_ON_JOB_CLOSE`; en Linux, `PR_SET_PDEATHSIG`. En macOS no hay equivalente simple: queda solo el cierre normal y el del Manager.
 
-1. **Explorar** (`readers::discover`, `readers::read`): por historial, tamaño, fecha y hash del comienzo; se lee desde el offset guardado. Un historial reescrito se relee desde el comienzo, y sigue en relectura (`sources.reread`) hasta terminarlo; lo ya procesado se reconoce por la [identidad de cada mensaje](#identidad-de-los-mensajes-identityrs) y no vuelve al modelo. El proyecto se decide por intercambio: los que no tienen carpeta o son de un proyecto excluido se omiten y el resto de la fuente se procesa. Se quitan herramientas, razonamiento, bloques `<system-reminder>` y similares, y el resumen de compactación de Claude Code (`isCompactSummary`: repite en inglés lo que sigue en el historial). **Secretos** (`redact.rs`): antes de armar bloques, cada intervención pasa por `redact`, que reemplaza por `[secret]` claves privadas, prefijos de claves conocidas (`sk-`, `ghp_`, `github_pat_`, `glpat-`, `xox?-`, `AKIA`, `AIza`, `hf_`), `Bearer …` y asignaciones a algo llamado `key`, `token`, `secret` o `password`. Prefiere tapar de más: ni el modelo ni la base ven el secreto.
+1. **Explorar** (`readers::discover`, `readers::read`): por historial, tamaño, fecha y hash del comienzo; se lee desde el offset guardado. Un historial reescrito se relee desde el comienzo, y sigue en relectura (`sources.reread`) hasta terminarlo; lo ya procesado se reconoce por la [identidad de cada mensaje](#identidad-de-los-mensajes-identityrs) y no vuelve al modelo. El proyecto se decide por intercambio: los que no tienen carpeta o son de un proyecto excluido se omiten y el resto de la fuente se procesa. Se quitan herramientas, razonamiento, bloques `<system-reminder>` y similares, y el resumen de compactación de Claude Code (`isCompactSummary`: repite en inglés lo que sigue en el historial). **Secretos** (`redact.rs`): antes de armar bloques, cada intervención pasa por `redact`, que reemplaza por `[secret]` claves privadas, prefijos de claves conocidas (`sk-`, `ghp_`, `github_pat_`, `glpat-`, `xox?-`, `AKIA`, `AIza`, `hf_`, `gsk_`, `nvapi-`), JWT, la contraseña de una URL, `Bearer …` y asignaciones a algo llamado `key`, `token`, `secret` o `password`. Prefiere tapar de más: ni el modelo ni la base ven el secreto.
 2. **Bloques** (`block.rs`): unas 5.000 palabras, de un solo proyecto, cortadas entre intercambios (un mensaje del usuario con sus respuestas no se parte), así que el tamaño es aproximado. Un bloque está listo si la sesión lleva 10 min quieta, si junta 5.000 palabras (solo bloques completos) o si lo pendiente tiene más de 4 h.
-3. **Lote** (`plan::plan`, uno por tanda): hasta `max_blocks` (20) bloques; en la tanda base, también hasta `max_minutes` (30). Los historiales tocados en las últimas 48 h van primero, del más nuevo, con hasta tres cuartos del cupo (15): es lo que se retoma. El resto es atraso y va del **más viejo**, con un cuarto reservado (5), porque los agentes borran sus historiales (Claude Code y Gemini CLI a los 30 días por defecto). Lo que un grupo no usa pasa al otro; dentro de un historial, siempre en orden. `llama-server` se levanta una vez por corrida (sirve a todas sus tandas) con prioridad baja (`server.rs`: `BELOW_NORMAL` en Windows, `nice` en Unix), `-c 16384`, `-np 1` y los `args` calibrados.
+3. **Lote** (`plan::plan`, uno por tanda): hasta `max_blocks` (20) bloques; en la tanda base, también hasta `max_minutes` (30). Los historiales tocados en las últimas 48 h van primero, del más nuevo, con hasta tres cuartos del cupo (15): es lo que se retoma. El resto es atraso y va del **más viejo**, con un cuarto reservado (5), porque los agentes borran sus historiales (Claude Code y Gemini CLI a los 30 días por defecto). Lo que un grupo no usa pasa al otro; dentro de un historial, siempre en orden. `llama-server` corre con prioridad baja (`server.rs`: `BELOW_NORMAL` en Windows, `nice` en Unix), `-c 16384`, `-np 1` y los `args` calibrados.
 4. **Extraer** (`pipeline.rs`, `extract.rs`): las respuestas largas de la IA (> 300 palabras) se acortan con `distill` (el mismo extractor que la web): comienzo y cierre enteros y, del medio, lo relevante al mensaje del usuario. El texto del usuario no se acorta. El prompt nombra el idioma de las notas (`extract::prompt`): español o inglés según las palabras frecuentes de los mensajes del usuario; si no lo reconoce, pide el de los mensajes del usuario. El modelo responde `# tema`, `- idea` (una línea por idea central con su estado: decidida, hecha, descartada o pendiente; solo hechos concretos) y `Tags:`, o `nothing`; los bloques de código de la respuesta no cuentan como ideas. Los fragmentos entre backticks se comprueban contra la entrada: los que no aparecen quedan marcados `unverified`. Un reintento si el pedido falla. Si `llama-server` responde que el pedido no entra en el contexto (`-c 16384`; pasa con bloques de mucho código), cada mensaje se achica en la proporción que falta, con margen, conservando su comienzo (`pipeline::fit`, hasta 2 veces): un bloque así no traba el resto de su historial. Si `llama-server` se cayó (el proceso terminó), la corrida baja al siguiente escalón de la calibración (`calibrate::below`: `-ub 256 → 128 → 64 → CPU`), lo guarda en `[sessions] args` del usuario y en el estado `stepped_down` (también `stepped_down` en la última corrida) y reintenta el bloque; unos flags elegidos a mano no se tocan. Sin escalón más bajo, o con dos bloques fallidos seguidos, lo que queda espera a la próxima corrida.
 5. **Guardar** (`round::commit` y `topics.rs`, una transacción por bloque: mensajes, procedencias, notas y avance). La nota lleva la primera fecha conocida de su bloque; sin ninguna, queda desconocida. Se une al tema del proyecto con puntaje 0,7·coseno Blink + 0,3·tags compartidos ≥ 0,6 (medido: las uniones correctas dan 0,60–0,77, las de conversaciones distintas 0,53–0,57); si no, tema nuevo. Todas las líneas se conservan como historia consultable; ninguna se oculta ni se borra por similitud con otra. Se avanza el offset solo con el bloque guardado.
+
+## Sesiones Cloud (`cloud/`)
+
+Opcional y apagada por defecto. Solo trabaja con la memoria de sesiones activa; apagar la memoria conserva la configuración y las claves. Por cada bloque, `Chain::ask` prueba los proveedores activos en el orden elegido, de a uno y sin reintentos; si ninguno puede, procesa el modelo local. `pipeline::prepare` y `finish` son los mismos para los dos caminos: mismo bloque, mismo prompt y mismo control de las notas.
+
+```toml
+[sessions_cloud]                     # solo en el archivo del usuario: en un proyecto es un error
+enabled = true
+providers = ["cloudflare", "groq"]   # los activos, en orden de uso
+response_secs = 10                   # 3 a 60
+penalty_minutes = 60                 # 1 a 1440
+quota_hours = 24                     # 1 a 168
+cloudflare_account = "…"             # 32 hexadecimales; no es un secreto
+cloudflare_model = "gpt-oss"         # ausente = el recomendado
+```
+
+| Proveedor | Modelo | Razonamiento | Entre pedidos | Tope por pedido |
+|---|---|---|---|---|
+| `cloudflare` | `@cf/google/gemma-4-26b-a4b-it`, o GPT-OSS 20B | apagado; GPT-OSS, bajo | — | — |
+| `groq` | `openai/gpt-oss-20b` | bajo | 60 s | 8.000 tokens |
+| `zai` | `glm-4.7-flash` | apagado | — | — |
+| `google` | `gemma-4-26b-a4b-it` | mínimo | 30 s | 16.000 tokens |
+| `openrouter` | `google/gemma-4-26b-a4b-it:free` | apagado | 3 s | — |
+| `nvidia` | `nvidia/nemotron-3.5-lightning-30b-a3b` | apagado | 2 s | — |
+
+- **Solo modelos gratuitos.** Unicorn no puede saber si la cuenta tiene facturación: con una paga, el proveedor podría cobrar. La ventana lo avisa.
+- **Claves:** `UNICORN_KEY_SESSIONS_<PROVEEDOR>` en el almacén seguro, distintas de las de la web. Sin clave (o Cloudflare sin cuenta) el proveedor no participa.
+- **Tiempos:** `response_secs` corre hasta que el proveedor empieza a responder; la respuesta entera tiene 120 s. Un servidor que manda las cabeceras antes de escribir solo queda limitado por los 120 s.
+- **Descanso y pausa:** el intervalo entre pedidos y un límite de hasta 90 s no son fallos: el proveedor descansa y sigue el próximo. Si todos los que quedan descansan 90 s o menos, la corrida espera en vez de cargar el modelo local. Un fallo o una demora pausan `penalty_minutes`; quedarse sin cupo o una clave rechazada, `quota_hours` o hasta el vencimiento que informe el servidor. Un pedido que no entra pasa al siguiente sin castigo. La [clasificación](fuentes.md#prioridad-y-pausas-de-las-api) es la de la web, con pausas aparte (`sessions:<nombre>`).
+- **Respuesta cortada, vacía o solo con razonamiento:** es un fallo. Guardarla avanzaría el historial y perdería el bloque.
+- **Privacidad:** los fragmentos salen con los [secretos reconocidos](#corrida-unicorn-memory-sessions-la-lanza-la-tarea-programada) tapados, y nada garantiza que se reconozcan todos. No se guardan en `sources.db` (sin caché). Con `dev-log` solo queda proveedor, resultado, ms y tokens estimados. Los proyectos excluidos no se envían; no hay una exclusión solo para la nube.
+
+`unicorn memory sessions-cloud` informa el estado; `sessions-cloud-test --provider N` hace un pedido con un texto fijo (nunca una conversación), levanta la pausa si anda y no castiga si falla; `sessions-cloud-resume --provider N` levanta la pausa.
 
 ## Base (`memory/sessions.db`, `store.rs`)
 
@@ -220,7 +254,7 @@ La línea que queda de un grupo comprobado puede estar también en uno posible. 
 
 ## Manager y medición
 
-El Manager usa `unicorn memory sessions-status|sessions-list|sessions-topic|sessions-edit|sessions-duplicates|sessions-combine|sessions-forget|sessions-exclude|sessions-calibrate` (JSON); activación, calibración y tarea programada en [instalador.md](instalador.md). `unicorn admin sessions-eval` corre el mismo `pipeline.rs` sobre sesiones reales y deja `notes.md`, `grading.csv`, `blocks.jsonl` y `report.md` en `tmp/sessions-eval/<label>/`.
+El Manager usa `unicorn memory sessions-status|sessions-list|sessions-topic|sessions-edit|sessions-duplicates|sessions-combine|sessions-forget|sessions-exclude|sessions-calibrate|sessions-cloud|sessions-cloud-test|sessions-cloud-resume` (JSON); activación, calibración y tarea programada en [instalador.md](instalador.md). `unicorn admin sessions-eval` corre el mismo `pipeline.rs` sobre sesiones reales y deja `notes.md`, `grading.csv`, `blocks.jsonl` y `report.md` en `tmp/sessions-eval/<label>/`.
 
 ## Mejoras posibles
 
@@ -231,13 +265,15 @@ La calidad está aceptada para la primera versión: útil, no perfecta. Medicion
 - **Identidad sin medir:** copias omitidas y no detectadas, inferencias evitadas, y el tiempo, la memoria y el espacio que suman `messages` y `appearances` (no cuentan para el tope de espacio y solo se van al vaciar la memoria).
 - **Umbrales y limpieza sin medir tras retirar reemplazos:** pesos y vida media del interés, tamaño de lote, cuánto ocupan las líneas casi iguales dentro del cupo de 5 líneas por tema en `recall` y cuántos temas completos se borran al limpiar por tope de espacio.
 - **Mínimo de `recall` (0,39):** medido con una muestra chica (25 consultas sobre un proyecto real más el fixture del bench) y con poco margen. Conviene ampliar la muestra con otras memorias. Una consulta en otro idioma que la nota (`batch size` contra «lotes») sigue sin salir: la similitud multilingüe da 0,18.
-- **Recursos:** `llama-server` usa ~7,4 GB de RAM en una Iris Xe (la placa integrada toma la RAM del sistema). La reducción es de 11–14× en sesiones cortas.
-- **Motores:** CUDA y MLX descartados por ahora (Vulkan cubre NVIDIA, CUDA pesa 230–600 MB más, macOS usa Metal). Otros proveedores o modelos, en [index.md](index.md#pendientes-abiertos).
+- **Recursos:** `llama-server` usa ~7,4 GB de RAM en una Iris Xe (la placa integrada toma la RAM del sistema) con E4B. El 12B ocuparía 9–10 GB: es una estimación, y falta comprobar que el margen de «modelo + 1 GB» le alcance. La reducción es de 11–14× en sesiones cortas.
+- **Motores:** CUDA y MLX descartados por ahora (Vulkan cubre NVIDIA, CUDA pesa 230–600 MB más, macOS usa Metal). `sessions-eval` mide solo el modelo local.
 - **Agentes:** Devin Local no se lee. Según un [relevamiento de terceros](https://github.com/Icaro0310/devin-internals-spec), la CLI guarda en `sessions.db` y la aplicación de escritorio en `acp-messages/*.db`, dos formatos distintos; falta una muestra o documentación oficial del cliente que integra el Manager. Tampoco se leen los `.pb` cifrados de Antigravity.
 - **Fuentes nuevas sin medir:** cobertura con sesiones reales, atribuciones incorrectas, omisiones y duplicados, duración y memoria de una pasada (estos clientes se releen enteros al cambiar) y cuánto suma `ruzstd` al binario.
 
 ## Sin verificar
 
+- **Sesiones Cloud con conversaciones reales:** los seis proveedores se configuraron con claves reales sin errores (2026-12-12), pero falta una corrida. Falta confirmar los textos de cupo de Groq, Google y OpenRouter, que Google baje el razonamiento de Gemma con `reasoning_effort: minimal`, y la calidad de las notas de cada modelo.
+- **Gemma 4 12B:** nunca se cargó. Su arquitectura (`gemma4`) es la de E4B y la build fijada la conoce; faltan calidad, memoria y velocidad.
 - Una semana de uso real: temas creados, rechazos por cita, tamaño de la base, cuántas veces sale la línea de inicio y la corrida sin cambios (< 1 s, en `sessions-status`).
 - `pipeline::fit` con un bloque real que no entra en el contexto (cubierto por test).
 - La tarea programada completa en Linux y macOS.

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Memorias: la de archivos (siempre activa: se explora, se controla y se vacía, no se apaga)
-  // y la de sesiones (opcional, en Sessions.svelte). Todo pasa por `unicorn memory …`; acá no se
-  // abre la base. Acá se ve y se actúa; los topes e intervalos se ajustan en Avanzado › Memoria.
+  // y la de sesiones (opcional, en Sessions.svelte, con sus proveedores en SessionsCloud.svelte).
+  // Todo pasa por `unicorn memory …`; acá no se abre la base. Acá se ve y se actúa; los topes e intervalos se ajustan en Avanzado › Memoria.
   import { onDestroy } from 'svelte'
   import { app, fmt } from '../lib/app.svelte'
   import { attempt } from '../lib/actions'
@@ -18,9 +18,10 @@
   import Pager from '../components/Pager.svelte'
   import SpaceCard from '../components/SpaceCard.svelte'
   import Sessions from './Sessions.svelte'
+  import SessionsCloud from './SessionsCloud.svelte'
   import { matches } from '../lib/filter'
 
-  let tab = $state(app.takeTab(['files', 'sessions'] as const, 'files'))
+  let tab = $state(app.takeTab(['files', 'sessions', 'cloud'] as const, 'files'))
   let status = $state<MemoryStatus | null>(null)
   let projectQuery = $state('')
   let confirm = $state<Confirmation | null>(null)
@@ -87,10 +88,13 @@
 <Tabs bind:value={tab} tabs={[
   { id: 'files', icon: 'folder', label: app.t('Relaciones de archivos', 'File relations') },
   { id: 'sessions', icon: 'brain', label: app.t('Sesiones', 'Sessions') },
+  { id: 'cloud', icon: 'globe', label: app.t('Sesiones Cloud', 'Cloud Sessions'), muted: !app.state?.sessionsOn },
 ]} />
 
 {#if tab === 'sessions'}
   <Sessions />
+{:else if tab === 'cloud'}
+  <SessionsCloud onsessions={() => (tab = 'sessions')} />
 {:else}
   <div class="grid four">
     <Metric label={app.t('Proyectos', 'Projects')} value={fmt.num(totals.projects)} sub={`${app.t('Última exploración', 'Last exploration')}: ${fmt.date(lastExplored)}`} icon="folder" />

@@ -11,7 +11,11 @@
   <div class="crumb">Unicorn<Icon name="chevron" />{label}</div>
   <div class="top-actions">
     {#if app.release.visible}<ReleaseButton />{/if}
-    <span class="pill"><Icon name="shield" />{app.t('Solo local', 'Local only')}</span>
+    {#if app.state?.sessionsOn && app.state.cloudOn}
+      <span class="pill" title={app.t('La memoria de sesiones envía fragmentos a los proveedores activos', 'Session memory sends fragments to the active providers')}><Icon name="globe" />{app.t('Sesiones Cloud', 'Cloud Sessions')}</span>
+    {:else}
+      <span class="pill"><Icon name="shield" />{app.t('Solo local', 'Local only')}</span>
+    {/if}
     {#if app.state?.managerVersion}<span class="pill" title={app.t('Versión de Unicorn Manager', 'Unicorn Manager version')}>{app.state.managerVersion}</span>{/if}
     <button type="button" class="windowbtn" onclick={() => app.toggleTheme()} aria-label={app.t('Cambiar tema', 'Toggle theme')} title={app.t('Cambiar tema', 'Toggle theme')}><Icon name={app.dark ? 'sun' : 'moon'} /></button>
     <span class="window-divider"></span>

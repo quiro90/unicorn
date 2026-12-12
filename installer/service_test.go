@@ -348,7 +348,7 @@ func TestDiagnoseListsTheSessionsModelOnlyWhenItIsOnDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	service.env.llama.catalog = catalog
-	gguf := filepath.Join(catalog.Model.dir(service.env.home), catalog.Model.Files[0].Name)
+	gguf := catalog.Models[0].path(service.env.home)
 	config := "[sessions]\nmodel = '" + filepath.ToSlash(gguf) + "'\n"
 	if err := os.WriteFile(unicornConfigPath(service.env.home), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
@@ -362,7 +362,7 @@ func TestDiagnoseListsTheSessionsModelOnlyWhenItIsOnDisk(t *testing.T) {
 		t.Fatalf("modelos: %+v", d.Models)
 	}
 	m := d.Models[2]
-	if !m.Sessions || !m.Present || m.Name != catalog.Model.Name || m.License != catalog.Model.License || m.Bytes != 4 {
+	if !m.Sessions || !m.Present || m.Name != catalog.Models[0].Name || m.License != catalog.Models[0].License || m.Bytes != 4 {
 		t.Errorf("modelo de sesiones: %+v", m)
 	}
 }

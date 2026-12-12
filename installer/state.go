@@ -39,6 +39,10 @@ type State struct {
 	ModelBytes int64 `json:"modelBytes"`
 	// Shortcuts es la elección de accesos directos guardada (los dos si no hay).
 	Shortcuts Shortcuts `json:"shortcuts"`
+	// SessionsOn y CloudOn: la memoria de sesiones y Sesiones Cloud están activas. Solo con las dos
+	// salen conversaciones del equipo.
+	SessionsOn bool `json:"sessionsOn"`
+	CloudOn    bool `json:"cloudOn"`
 }
 
 // ClientState es un agente: Hook, si recibe hook; Skill, si tiene carpeta de skills de usuario
@@ -96,6 +100,7 @@ func currentState(env environment) State {
 		FreeEngines: freeEngines,
 		Home:        env.home, Config: unicornConfigPath(env.home), Bin: binDir(env.home),
 		Models: filepath.Join(env.home, "models"), Shortcuts: shortcutChoice(env),
+		SessionsOn: readSessionsConfig(env.home).enabled, CloudOn: cloudEnabled(env.home),
 	}
 	if installed && isForeign(env) {
 		out.Foreign = true

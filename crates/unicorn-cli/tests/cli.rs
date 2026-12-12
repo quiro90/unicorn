@@ -624,3 +624,35 @@ fn without_dev_log_nothing_is_logged() {
     assert!(!home.0.join("logs").exists());
     assert!(!unicorn(&["--version"]).contains('+'));
 }
+
+#[test]
+fn the_cloud_catalog_lists_the_active_ones_first_and_never_a_key() {
+    let home = Home::new("cloud");
+    let config = "[sessions_cloud]\nenabled = true\nproviders = [\"nvidia\", \"groq\"]\n";
+    std::fs::write(home.0.join("unicorn.toml"), config).unwrap();
+    let report: Value =
+        serde_json::from_str(&home.run(&["memory", "sessions-cloud"])).expect("JSON");
+    assert_eq!(report["enabled"], true);
+    let rows = report["providers"].as_array().unwrap();
+    let names: Vec<_> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "nvidia",
+            "groq",
+            "cloudflare",
+            "zai",
+            "google",
+            "openrouter"
+        ]
+    );
+    assert_eq!(rows[0]["active"], true);
+    assert_eq!(rows[0]["missing"], "key");
+    assert_eq!(rows[2]["active"], false);
+    assert!(
+        rows[2]["alternative"]
+            .as_str()
+            .unwrap()
+            .contains("gpt-oss-20b")
+    );
+}

@@ -55,6 +55,7 @@ func install(plan Plan, env environment, ui UI) ([]NextStep, error) {
 	if err := writeApis(plan, env, ui); err != nil {
 		return nil, err
 	}
+	resumeApis(plan, env)
 	next, err := installIntegrations(plan, env, ui)
 	if err != nil {
 		return next, err
@@ -129,6 +130,7 @@ func applySelection(plan Plan, env environment, ui UI) ([]NextStep, error) {
 	if err := writeApis(plan, env, ui); err != nil {
 		return nil, err
 	}
+	resumeApis(plan, env)
 	return installIntegrations(plan, env, ui)
 }
 

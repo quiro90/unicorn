@@ -693,7 +693,7 @@ fn a_rejected_key_disables_brave_with_a_clear_reason() {
         let source = brave(&server, Arc::clone(&store), "bad-key");
         assert!(search(&source, "rust").is_err());
         let (reason, _) = store.api_penalty("brave").unwrap().unwrap();
-        assert_eq!(reason, "invalid key");
+        assert_eq!(reason, "invalid_key");
         assert!(search(&source, "different query").is_err());
         assert_eq!(server.requests().len(), 1);
     }

@@ -127,6 +127,36 @@ fn sessions_are_off_by_default_and_only_the_user_file_sets_them() {
 }
 
 #[test]
+fn cloud_providers_are_off_by_default_ordered_and_only_the_user_sets_them() {
+    let d = Config::default().sessions_cloud;
+    assert!(!d.enabled && d.providers.is_empty());
+    assert_eq!(
+        (d.response_secs, d.penalty_minutes, d.quota_hours),
+        (10, 60, 24)
+    );
+    let user = "[sessions_cloud]\nenabled = true\nproviders = [\"groq\", \"cloudflare\"]\n\
+                cloudflare_account = \"0123456789abcdef0123456789ABCDEF\"\ncloudflare_model = \"gpt-oss\"";
+    let cfg = Config::parse(Some(user), None, None).unwrap();
+    assert!(cfg.sessions_cloud.enabled);
+    assert_eq!(cfg.sessions_cloud.providers, ["groq", "cloudflare"]);
+    assert!(!cfg.sessions.enabled, "la nube no activa la memoria");
+    // un repo clonado no puede mandar conversaciones afuera
+    assert!(Config::parse(None, Some("[sessions_cloud]\nenabled = true"), None).is_err());
+    for bad in [
+        "providers = [\"otro\"]",
+        "providers = [\"groq\", \"groq\"]",
+        "cloudflare_account = \"abc\"",
+        "cloudflare_model = \"llama\"",
+        "response_secs = 2",
+        "quota_hours = 169",
+        "key = \"sk-1\"",
+    ] {
+        let text = format!("[sessions_cloud]\n{bad}");
+        assert!(Config::parse(Some(&text), None, None).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn saving_sessions_args_keeps_the_rest_of_the_user_file() {
     let dir = crate::test_util::TempPath::new("cfg-save-args");
     std::fs::create_dir_all(&*dir).unwrap();

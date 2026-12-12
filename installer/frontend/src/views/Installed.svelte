@@ -5,7 +5,7 @@
   // que no bajó Unicorn se puede usar, nunca borrar.
   import { app, fmt } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
-  import type { Diagnostics, LlamaInventory, LlamaServer, SessionsPlan, SessionsStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
+  import type { Diagnostics, LlamaInventory, LlamaServer, PlanModel, SessionsPlan, SessionsStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
   import { attempt, verifyModels } from '../lib/actions'
   import { accelName, originName } from '../lib/llama'
   import Heading from './Heading.svelte'
@@ -52,10 +52,10 @@
 
   const turnsOff = app.t(' La memoria de sesiones se desactiva; las notas guardadas se conservan.', ' Session memory is turned off; saved notes are kept.')
 
-  function removeModel() {
-    ask(app.t('¿Borrar Gemma 4 E4B?', 'Delete Gemma 4 E4B?'),
-      app.t(`Se borra ${plan?.model.name} (${fmt.mb(plan?.model.size ?? 0)}).`, `${plan?.model.name} (${fmt.mb(plan?.model.size ?? 0)}) is deleted.`) + (enabled ? turnsOff : ''),
-      app.t('Borrar', 'Delete'), () => attempt(() => ManagerService.SessionsRemoveModel(), app.t('Modelo borrado', 'Model deleted')))
+  function removeModel(m: PlanModel) {
+    ask(app.t(`¿Borrar ${m.title}?`, `Delete ${m.title}?`),
+      app.t(`Se borra ${m.file} (${fmt.mb(m.size)}).`, `${m.file} (${fmt.mb(m.size)}) is deleted.`) + (enabled && m.in_use ? turnsOff : ''),
+      app.t('Borrar', 'Delete'), () => attempt(() => ManagerService.SessionsRemoveModel(m.name), app.t('Modelo borrado', 'Model deleted')))
   }
 
   function use(s: LlamaServer) {
@@ -117,28 +117,28 @@
       </div>
     {/each}
 
-    {#if plan}
+    {#each plan?.models ?? [] as m (m.name)}
       <div class="glass card">
         <div class="chart-head"><span class="tile-icon"><Icon name="brain" /></span>
           <span class="tags">
-            {#if enabled}<span class="tag neutral">{app.t('En uso por la memoria de sesiones', 'Used by session memory')}</span>{/if}
-            <span class="tag" class:warn={!plan.model.present}>{plan.model.present ? app.t('Descargado', 'Downloaded') : app.t('No descargado', 'Not downloaded')}</span>
+            {#if enabled && m.in_use}<span class="tag neutral">{app.t('En uso por la memoria de sesiones', 'Used by session memory')}</span>{/if}
+            <span class="tag" class:neutral={!m.present}>{m.present ? app.t('Descargado', 'Downloaded') : app.t('No descargado', 'Not downloaded')}</span>
           </span></div>
-        <h2>Gemma 4 E4B</h2>
-        <p>{app.t('Notas de la memoria de sesiones', 'Session memory notes')} · {fmt.mb(plan.model.size)} · Apache-2.0</p>
+        <h2>{m.title}</h2>
+        <p>{app.t('Notas de la memoria de sesiones', 'Session memory notes')} · {fmt.mb(m.size)} · Apache-2.0</p>
         <div class="list details">
-          <div class="listrow"><div class="body"><h3>{app.t('Archivo', 'File')}</h3><p class="mono">{plan.model.path}</p></div></div>
-          <div class="listrow"><div class="body"><h3>{app.t('Integridad', 'Integrity')}</h3><p>SHA-256 · {app.t('se verifica al activar la memoria de sesiones', 'checked when session memory is turned on')}</p></div></div>
+          <div class="listrow"><div class="body"><h3>{app.t('Archivo', 'File')}</h3><p class="mono">{m.path}</p></div></div>
+          <div class="listrow"><div class="body"><h3>{app.t('Integridad', 'Integrity')}</h3><p>SHA-256 · {app.t('se verifica al descargarlo y al elegirlo', 'checked when downloaded and when chosen')}</p></div></div>
         </div>
         <div class="foot">
-          {#if plan.model.present}
-            <button type="button" class="btn danger" disabled={running} onclick={removeModel}><Icon name="trash" />{app.t('Borrar', 'Delete')}</button>
+          {#if m.present}
+            <button type="button" class="btn danger" disabled={running} onclick={() => removeModel(m)}><Icon name="trash" />{app.t('Borrar', 'Delete')}</button>
           {:else}
-            <button type="button" class="btn" onclick={() => app.go('memory', 'sessions')}><Icon name="arrow" />{app.t('Activar la memoria de sesiones', 'Turn session memory on')}</button>
+            <button type="button" class="btn" onclick={() => app.go('memory', 'sessions')}><Icon name="arrow" />{enabled ? app.t('Elegir en Sesiones', 'Choose in Sessions') : app.t('Activar la memoria de sesiones', 'Turn session memory on')}</button>
           {/if}
         </div>
       </div>
-    {/if}
+    {/each}
   </div>
 {:else}
   <Note>{app.t('llama-server (llama.cpp) corre Gemma para la memoria de sesiones. Se usa uno a la vez; los que no bajó Unicorn se pueden usar pero no se borran desde acá.', 'llama-server (llama.cpp) runs Gemma for session memory. One is used at a time; those Unicorn did not download can be used but are not deleted from here.')}</Note>

@@ -34,16 +34,18 @@ type SessionsProject struct {
 
 // SessionsRun es lo que dejó la última corrida (run.rs Summary).
 type SessionsRun struct {
-	Status   string  `json:"status"`
-	Reason   *string `json:"reason"`
-	Sources  int     `json:"sources"`
-	Blocks   int     `json:"blocks"`
-	Notes    int     `json:"notes"`
-	Failed   int     `json:"failed"`
-	Pending  int     `json:"pending"`
-	Cleaned  int     `json:"cleaned"`
-	Started  int64   `json:"started"`
-	Finished int64   `json:"finished"`
+	Status  string  `json:"status"`
+	Reason  *string `json:"reason"`
+	Sources int     `json:"sources"`
+	Blocks  int     `json:"blocks"`
+	// Engines son los bloques por quien respondió: un proveedor cloud (con su nombre visible) o "local".
+	Engines  map[string]int `json:"engines"`
+	Notes    int            `json:"notes"`
+	Failed   int            `json:"failed"`
+	Pending  int            `json:"pending"`
+	Cleaned  int            `json:"cleaned"`
+	Started  int64          `json:"started"`
+	Finished int64          `json:"finished"`
 }
 
 // CalibrationTrial es cómo le fue a una configuración de `llama-server` (calibrate.rs Trial).
@@ -59,6 +61,25 @@ type CalibrationTrial struct {
 type calibration struct {
 	Trials []CalibrationTrial `json:"trials"`
 	Chosen []string           `json:"chosen"`
+}
+
+// Lo que lee y escribe el modelo en un bloque típico (calibrate.rs BLOCK_IN y BLOCK_OUT).
+const (
+	blockReadTokens  = 6000
+	blockWriteTokens = 450
+)
+
+// slowBlockSeconds es desde cuánto por bloque se propone volver al modelo liviano.
+const slowBlockSeconds = 300
+
+// blockSeconds estima cuánto tarda un bloque con la configuración elegida; 0 si no se midió.
+func (c calibration) blockSeconds() float64 {
+	for _, t := range c.Trials {
+		if t.OK && slices.Equal(t.Args, c.Chosen) && valueOr(t.Read) > 0 && valueOr(t.Write) > 0 {
+			return blockReadTokens / *t.Read + blockWriteTokens / *t.Write
+		}
+	}
+	return 0
 }
 
 // sessionsSetup es lo que guarda el Manager aparte de unicorn.toml: el intervalo de la tarea
@@ -86,6 +107,12 @@ type SessionsStatus struct {
 	Calibrated []string           `json:"calibrated"`
 	Trials     []CalibrationTrial `json:"trials"`
 	Scheduled  bool               `json:"scheduled"`
+	// ModelTitle es el nombre del catálogo (vacío si el modelo se puso a mano); BlockSeconds, lo que
+	// tarda un bloque según la última calibración (0 si no se sabe), y LighterModel, el modelo al que
+	// conviene pasar porque ese tiempo es mucho (vacío si va bien).
+	ModelTitle   string  `json:"model_title"`
+	BlockSeconds float64 `json:"block_seconds"`
+	LighterModel string  `json:"lighter_model"`
 	// Engine es el `llama-server` de [sessions] (nil si no hay uno o ya no existe).
 	Engine *LlamaServer `json:"engine"`
 	// DisabledNow: el Manager la acaba de desactivar porque faltaba algo (dice qué en Missing).
@@ -98,7 +125,9 @@ type SessionsPlan struct {
 	Found []LlamaServer `json:"found"`
 	// Build es la build del catálogo para este equipo (nil si no hay para este sistema).
 	Build *PlanBuild `json:"build"`
-	Model PlanModel  `json:"model"`
+	// Models son los del catálogo, del más liviano al más pesado, y Recommended, cuál conviene acá.
+	Models      []PlanModel    `json:"models"`
+	Recommended Recommendation `json:"recommended"`
 }
 
 type PlanBuild struct {
@@ -109,10 +138,17 @@ type PlanBuild struct {
 }
 
 type PlanModel struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Size    int64  `json:"size"`
-	Present bool   `json:"present"`
+	// Name lo identifica en el catálogo; Title es su nombre visible.
+	Name  string `json:"name"`
+	Title string `json:"title"`
+	File  string `json:"file"`
+	Path  string `json:"path"`
+	Size  int64  `json:"size"`
+	// MemoryGB es lo que ocupa en uso, aproximado.
+	MemoryGB int  `json:"memory_gb"`
+	Present  bool `json:"present"`
+	// InUse: es el de [sessions] model.
+	InUse bool `json:"in_use"`
 }
 
 // ---- estado y plan ----
@@ -128,6 +164,16 @@ func (s *ManagerService) SessionsStatus() (SessionsStatus, error) {
 	status.Interval = setup.Interval
 	status.Calibrated = setup.Calibration.Chosen
 	status.Trials = setup.Calibration.Trials
+	status.BlockSeconds = setup.Calibration.blockSeconds()
+	if m, ok := s.env.llama.catalog.modelAt(s.env.home, valueOr(status.Model)); ok {
+		status.ModelTitle = m.Title
+		if light := s.env.llama.catalog.Models[0]; status.BlockSeconds > slowBlockSeconds && m.Name != light.Name {
+			status.LighterModel = light.Title
+		}
+	}
+	if status.LastRun != nil {
+		labelEngines(status.LastRun.Engines)
+	}
 	if status.Enabled && status.Missing != nil {
 		if err := disableSessions(s.env); err != nil {
 			return status, err
@@ -158,21 +204,35 @@ func (s *ManagerService) SessionsPlan() (SessionsPlan, error) {
 		}
 		slices.SortStableFunc(plan.Found, func(a, c LlamaServer) int { return rank(a) - rank(c) })
 	}
-	file := catalog.Model.Files[0]
-	path := filepath.Join(catalog.Model.dir(s.env.home), file.Name)
-	info, err := os.Stat(path)
-	plan.Model = PlanModel{Name: file.Name, Path: path, Size: file.Size,
-		Present: err == nil && info.Size() == file.Size}
+	current, _ := catalog.modelAt(s.env.home, readSessionsConfig(s.env.home).model)
+	for _, m := range catalog.Models {
+		file := m.Files[0]
+		info, err := os.Stat(m.path(s.env.home))
+		plan.Models = append(plan.Models, PlanModel{Name: m.Name, Title: m.Title, File: file.Name, Path: m.path(s.env.home),
+			Size: file.Size, MemoryGB: m.MemoryGB, Present: err == nil && info.Size() == file.Size, InUse: m.Name == current.Name})
+	}
+	if len(catalog.Models) > 0 {
+		light, big := catalog.Models[0].Name, catalog.Models[len(catalog.Models)-1].Name
+		accel := ""
+		if plan.Build != nil {
+			accel = plan.Build.Accel
+		}
+		plan.Recommended = recommend(light, big, accel, s.env.llama.hardware())
+	}
 	return plan, nil
 }
 
 // ---- activar y calibrar ----
 
 // SessionsEnable deja todo listo: `server` es un `llama-server` elegido ("" baja la build del
-// catálogo), verifica o descarga el modelo, calibra, escribe [sessions] y programa la tarea.
+// catálogo), verifica o descarga el modelo elegido, calibra, escribe [sessions] y programa la tarea.
 // La ventana ya mostró los tamaños y pidió confirmación.
-func (s *ManagerService) SessionsEnable(server string, interval int) error {
+func (s *ManagerService) SessionsEnable(server, modelName string, interval int) error {
 	if err := checkInterval(interval, initialLanguage(s.env)); err != nil {
+		return err
+	}
+	chosenModel, err := s.catalogModel(modelName)
+	if err != nil {
 		return err
 	}
 	return s.run(initialLanguage(s.env), func(ui UI) error {
@@ -189,12 +249,7 @@ func (s *ManagerService) SessionsEnable(server string, interval int) error {
 		} else if !fileExists(server) {
 			return fmt.Errorf(text("no existe %s", "%s does not exist"), server)
 		}
-		downloader := modelDownloader{host: s.env.llama.hfHost, client: s.env.llama.client}
-		if err := downloader.fetchModel(catalog.Model, s.env.home, ui); err != nil {
-			return err
-		}
-		model := filepath.Join(catalog.Model.dir(s.env.home), catalog.Model.Files[0].Name)
-		chosen, err := s.calibrateAndSave(server, model, ui)
+		model, chosen, err := s.prepareModel(server, chosenModel, ui)
 		if err != nil {
 			return err
 		}
@@ -212,6 +267,54 @@ func (s *ManagerService) SessionsEnable(server string, interval int) error {
 		ui.Info(fmt.Sprintf(text("Memoria de sesiones activada: corre cada %d minutos.", "Session memory is on: it runs every %d minutes."), interval))
 		return nil
 	})
+}
+
+// SessionsSetModel cambia el modelo con la memoria activa: lo baja y lo calibra primero, así un
+// corte a mitad de camino deja funcionando el anterior, que además se conserva en disco.
+func (s *ManagerService) SessionsSetModel(name string) error {
+	chosenModel, err := s.catalogModel(name)
+	if err != nil {
+		return err
+	}
+	return s.run(initialLanguage(s.env), func(ui UI) error {
+		cfg := readSessionsConfig(s.env.home)
+		if !cfg.enabled || cfg.server == "" {
+			return sessionsOffError(ui.Lang())
+		}
+		model, chosen, err := s.prepareModel(cfg.server, chosenModel, ui)
+		if err != nil {
+			return err
+		}
+		return writeSessions(s.env.home, func(t map[string]any) {
+			t["model"] = model
+			t["args"] = chosen
+		})
+	})
+}
+
+// sessionsOffError es el motivo de lo que no se puede hacer con la memoria de sesiones sin activar.
+func sessionsOffError(lang language) error {
+	return errors.New(lang.text("primero activá la memoria de sesiones", "turn session memory on first"))
+}
+
+func (s *ManagerService) catalogModel(name string) (llamaModel, error) {
+	m, ok := s.env.llama.catalog.modelNamed(name)
+	if !ok {
+		return m, fmt.Errorf(initialLanguage(s.env).text("modelo desconocido %q", "unknown model %q"), name)
+	}
+	return m, nil
+}
+
+// prepareModel deja el modelo en disco, verificado, y lo calibra con server; devuelve su ruta y los
+// flags elegidos. No cambia [sessions].
+func (s *ManagerService) prepareModel(server string, m llamaModel, ui UI) (string, []string, error) {
+	downloader := modelDownloader{host: s.env.llama.hfHost, client: s.env.llama.client}
+	if err := downloader.fetchModel(m.model, s.env.home, ui); err != nil {
+		return "", nil, err
+	}
+	path := m.path(s.env.home)
+	chosen, err := s.calibrateAndSave(server, path, ui)
+	return path, chosen, err
 }
 
 // catalogServer reutiliza la build ya bajada si está al día; si no, la descarga.
@@ -235,7 +338,7 @@ func (s *ManagerService) SessionsRecalibrate() error {
 	return s.run(initialLanguage(s.env), func(ui UI) error {
 		cfg := readSessionsConfig(s.env.home)
 		if cfg.server == "" || cfg.model == "" {
-			return errors.New(ui.Lang().text("primero activá la memoria de sesiones", "turn session memory on first"))
+			return sessionsOffError(ui.Lang())
 		}
 		chosen, err := s.calibrateAndSave(cfg.server, cfg.model, ui)
 		if err != nil {
@@ -277,6 +380,9 @@ func (s *ManagerService) calibrateAndSave(server, model string, ui UI) ([]string
 		return nil, err
 	}
 	ui.Info(fmt.Sprintf(text("Elegido: %s", "Chosen: %s"), strings.Join(c.Chosen, " ")))
+	if seconds := c.blockSeconds(); seconds > 0 {
+		ui.Info(fmt.Sprintf(text("Cada bloque de conversación tardaría unos %.1f minutos.", "Each conversation block would take about %.1f minutes."), seconds/60))
+	}
 	return c.Chosen, nil
 }
 
@@ -327,12 +433,20 @@ func restoreSessions(env environment, ui UI) error {
 	return nil
 }
 
-// SessionsRemoveModel desactiva la memoria de sesiones y borra el modelo; las notas quedan.
-func (s *ManagerService) SessionsRemoveModel() error {
-	if err := disableSessions(s.env, "model"); err != nil {
+// SessionsRemoveModel borra un modelo del catálogo. Si es el que está en uso, primero desactiva la
+// memoria de sesiones; las notas quedan.
+func (s *ManagerService) SessionsRemoveModel(name string) error {
+	m, err := s.catalogModel(name)
+	if err != nil {
 		return err
 	}
-	return os.RemoveAll(s.env.llama.catalog.Model.dir(s.env.home))
+	current, _ := s.env.llama.catalog.modelAt(s.env.home, readSessionsConfig(s.env.home).model)
+	if current.Name == m.Name {
+		if err := disableSessions(s.env, "model"); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(m.dir(s.env.home))
 }
 
 // SessionsSetInterval cambia cada cuántos minutos corre (si está activada, reprograma).

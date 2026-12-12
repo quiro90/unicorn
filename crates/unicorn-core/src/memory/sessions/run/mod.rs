@@ -1,8 +1,9 @@
 //! Una corrida de la memoria de sesiones (`unicorn memory sessions`, la lanza la tarea
-//! programada del Manager): verifica, explora los historiales (`ready`), y solo si hay bloques
-//! listos levanta el modelo una vez (`model`) y los procesa por tandas (`round`, con el ritmo de
-//! `pace`): la base y, si la persona no está, más tandas sin cerrar el modelo. Al terminar lo
-//! cierra: no queda nada residente.
+//! programada del Manager): verifica, explora los historiales (`ready`) y, si hay bloques listos,
+//! los procesa por tandas (`round`, con el ritmo de `pace`): la base y, si la persona no está, más.
+//! Quién responde cada bloque lo decide `engine`; el modelo local, si hizo falta, queda levantado
+//! hasta el final y se cierra ahí: no queda nada residente.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use super::super::batch;
 use super::super::explore::Lock;
 pub use super::super::history::real_env;
-use super::model::Model;
+use super::cloud;
+use super::engine::Engine;
 pub use super::model::{Backend, start_llama};
 use super::pace::{Round, Signals};
 use super::pipeline::Embed;
@@ -21,18 +23,12 @@ use super::round::{self, Tally, process};
 use super::store::{self, Store};
 use super::topics::{self, Event as TopicEvent};
 use crate::config::Sessions;
-use crate::system::Power;
 
 /// Archivos de la memoria de sesiones dentro de `memory/`.
 pub const DB: &str = "sessions.db";
 const LOCK: &str = "sessions.lock";
 /// Lo que mostró `recall` (solo agregar); la corrida lo integra y lo borra.
 pub const EVENTS: &str = "sessions-events.jsonl";
-
-/// Margen de RAM libre por encima del tamaño del modelo.
-const RAM_MARGIN: u64 = 1 << 30;
-/// Batería desde la que no se procesa (sin cargador).
-const LOW_BATTERY: u8 = 30;
 
 /// Cómo terminó una corrida (lo lee el Manager de `last_run`).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -55,10 +51,12 @@ pub enum RunStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Summary {
     pub status: RunStatus,
-    /// Por qué no procesó (`disabled` y `skipped`).
+    /// Por qué no procesó (`disabled` y `skipped`) o por qué se cortó (`done`).
     pub reason: Option<String>,
     pub sources: usize,
     pub blocks: usize,
+    /// Los mismos bloques por quien respondió: un proveedor cloud o `local`.
+    pub engines: BTreeMap<String, usize>,
     pub notes: usize,
     pub failed: usize,
     /// Bloques listos que quedaron para la próxima corrida.
@@ -69,7 +67,7 @@ pub struct Summary {
     pub stepped_down: Option<Vec<String>>,
     /// Tandas que siguieron a la base porque la persona no estaba (`pace`).
     pub extra_rounds: usize,
-    /// Milisegundos levantando el modelo (con los escalones) y procesando bloques: con
+    /// Milisegundos levantando el modelo local (0 si no hizo falta) y procesando bloques: con
     /// `started` y `finished` separan carga, inferencia y espera.
     pub load_ms: u64,
     pub blocks_ms: u64,
@@ -80,6 +78,9 @@ pub struct Summary {
 impl Summary {
     fn add(&mut self, tally: &Tally) {
         self.blocks += tally.blocks;
+        for (by, blocks) in &tally.engines {
+            *self.engines.entry(by.to_string()).or_default() += blocks;
+        }
         self.notes += tally.notes;
         self.failed += tally.failed;
         self.blocks_ms += tally.busy.as_millis() as u64;
@@ -91,6 +92,9 @@ impl Summary {
     }
 }
 
+/// `None` si ningún proveedor pudo.
+pub type Cloud<'a> = &'a dyn Fn(&str, &str) -> Option<cloud::Reply>;
+
 /// Lo que la corrida necesita de afuera (inyectado para probar sin red, modelo ni sistema).
 pub struct Deps<'a> {
     /// Carpeta de usuario donde guardan sus historiales los agentes.
@@ -98,6 +102,9 @@ pub struct Deps<'a> {
     /// Variables que mueven la carpeta de un agente (`real_env` en la corrida real).
     pub env: &'a dyn Fn(&str) -> Option<PathBuf>,
     pub embed: Embed<'a>,
+    /// Pide las instrucciones y la conversación a los proveedores cloud (`cloud::Chain`); `None`
+    /// si la persona no los activó.
+    pub cloud: Option<Cloud<'a>>,
     /// Levanta el modelo: la URL del servidor y, si es propio, el proceso a cerrar.
     pub start: &'a dyn Fn(&Sessions, &Path) -> Result<Backend>,
     /// Guarda los flags de un escalón más bajo en `[sessions] args` del usuario.
@@ -106,7 +113,8 @@ pub struct Deps<'a> {
     pub now: u64,
     /// Tiempo desde el inicio de la corrida (monótono).
     pub clock: &'a dyn Fn() -> Duration,
-    pub free_ram: Option<u64>,
+    /// RAM libre, leída en el momento de levantar el modelo.
+    pub free_ram: &'a dyn Fn() -> Option<u64>,
     /// Inactividad y alimentación, leídas en el momento.
     pub signals: &'a dyn Fn() -> Signals,
 }
@@ -144,10 +152,6 @@ pub fn run(dir: &Path, cfg: &Sessions, deps: &Deps) -> Result<Summary> {
         summary.stopped(RunStatus::Idle, None);
         return finish(&mut store, summary, deps.now);
     }
-    if let Some(reason) = no_resources(cfg, deps.free_ram, (deps.signals)().power) {
-        summary.stopped(RunStatus::Skipped, Some(reason));
-        return finish(&mut store, summary, deps.now);
-    }
     work(dir, cfg, deps, &mut store, ready, &mut summary)?;
     summary.cleaned = store.write(|c| topics::cleanup(c, cfg.budget_mb << 20))?;
     if summary.cleaned > 0 {
@@ -156,7 +160,7 @@ pub fn run(dir: &Path, cfg: &Sessions, deps: &Deps) -> Result<Summary> {
     finish(&mut store, summary, deps.now)
 }
 
-/// Levanta el modelo, corre las tandas y lo cierra; deja en `summary` lo que pasó.
+/// Corre las tandas y cierra el modelo, si se levantó; deja en `summary` lo que pasó.
 fn work(
     dir: &Path,
     cfg: &Sessions,
@@ -173,11 +177,11 @@ fn work(
             while_away: cfg.while_away,
         }
     );
-    let mut model = Model::start(dir, cfg, deps)?;
-    let stop = rounds(store, &mut model, ready, summary)?;
+    let mut engine = Engine::new(dir, cfg, deps);
+    let stop = rounds(store, &mut engine, ready, summary)?;
     crate::dev_log!(sessions, stop { reason: stop });
-    summary.stepped_down = model.stepped_down.take();
-    summary.load_ms = model.load.as_millis() as u64;
+    summary.stepped_down = engine.stepped_down();
+    summary.load_ms = engine.load().as_millis() as u64;
     Ok(())
 }
 
@@ -195,21 +199,23 @@ enum Stop {
     Paced,
     /// Falló un bloque: lo reintenta la próxima corrida.
     Failed,
+    /// Hizo falta el modelo local y no se pudo levantar.
+    NoLocal,
 }
 
-/// Las tandas con el modelo ya levantado: la base y, mientras `pace` lo permita, las extra, cada
+/// Las tandas: la base y, mientras `pace` lo permita, las extra, cada
 /// una con su exploración y su plan. `summary.pending` queda con lo que había listo en la última
 /// exploración menos lo que se hizo.
 fn rounds(
     store: &mut Store,
-    model: &mut Model,
+    engine: &mut Engine,
     mut ready: Vec<Ready>,
     summary: &mut Summary,
 ) -> Result<Stop> {
-    let deps = model.deps;
+    let deps = engine.deps;
     let mut round = Round::Base;
     loop {
-        let tally = process(store, model, &ready, deps.now(), round)?;
+        let tally = process(store, engine, &ready, deps.now(), round)?;
         crate::dev_log!(
             sessions,
             round {
@@ -219,11 +225,20 @@ fn rounds(
         );
         summary.pending = blocks_in(&ready) - tally.blocks - tally.failed - tally.known;
         summary.add(&tally);
+        if let Some(reason) = tally.no_local {
+            // sin nada hecho es «había trabajo pero no recursos»; si no, lo guardado queda
+            let status = match summary.blocks {
+                0 => RunStatus::Skipped,
+                _ => RunStatus::Done,
+            };
+            summary.stopped(status, Some(reason));
+            return Ok(Stop::NoLocal);
+        }
         // un bloque fallido espera a la próxima corrida: no se insiste con más tandas
         if tally.failed > 0 {
             return Ok(Stop::Failed);
         }
-        if !round::may_start(model, Round::Extra) {
+        if !round::may_start(engine, Round::Extra) {
             return Ok(if summary.pending == 0 {
                 Stop::Done
             } else {
@@ -315,22 +330,6 @@ fn missing(cfg: &Sessions) -> Option<String> {
     }
     if !exists(&cfg.model) {
         return Some("model not found".into());
-    }
-    None
-}
-
-/// Por qué no conviene levantar el modelo ahora; `None` si se puede.
-fn no_resources(cfg: &Sessions, free_ram: Option<u64>, power: Power) -> Option<String> {
-    if matches!(power, Power::Battery(b) if b < LOW_BATTERY) {
-        return Some("low battery".into());
-    }
-    let model = cfg
-        .model
-        .as_deref()
-        .and_then(|m| std::fs::metadata(m).ok())
-        .map_or(0, |m| m.len());
-    if free_ram.is_some_and(|free| free < model + RAM_MARGIN) {
-        return Some("not enough free RAM".into());
     }
     None
 }

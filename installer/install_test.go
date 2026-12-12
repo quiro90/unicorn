@@ -245,6 +245,43 @@ func TestReinstallUsesKeptConfiguration(t *testing.T) {
 	}
 }
 
+// TestReinstallKeepsKeysAndCloudSessions: conservando todo (lo que viene marcado), reinstalar con lo
+// que propone la ventana deja las claves, el modelo de cada API y Sesiones Cloud como estaban.
+func TestReinstallKeepsKeysAndCloudSessions(t *testing.T) {
+	all := UninstallKeep{Stats: true, Keys: true, SessionKeys: true, Memory: true, Models: true, Config: true}
+	keys := map[string]string{"UNICORN_KEY_GEMINI": "api-1", "UNICORN_KEY_SESSIONS_GROQ": "cloud-1", "UNICORN_KEY_SESSIONS_CLOUDFLARE": "cloud-2"}
+	env, _ := reinstallEnvironment(t, all, func(env environment) {
+		writeText(t, unicornConfigPath(env.home), "[sessions]\nenabled = true\n\n[sessions_cloud]\nenabled = true\nproviders = [\"groq\", \"cloudflare\"]\ncloudflare_account = \"cuenta\"\n")
+		writeText(t, apisPath(env.home), "[gemini]\nmodel = \"custom\"\n")
+		for id, value := range keys {
+			if err := storeKey(id, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}, `{"enabled": true, "missing": null}`)
+
+	reinstall(t, env, appliedRequest(currentState(env)))
+
+	for id, value := range keys {
+		if got := savedKey(t, id); got != value {
+			t.Errorf("%s no conservó su valor", id)
+		}
+	}
+	if got := readText(t, apisPath(env.home)); !strings.Contains(got, "custom") {
+		t.Errorf("apis.toml perdió el modelo elegido:\n%s", got)
+	}
+	cloud, err := cloudConfig(env.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cloudEnabled(env.home) || cloud["cloudflare_account"] != "cuenta" || !slices.Equal(cloudOrder(cloud), []string{"groq", "cloudflare"}) {
+		t.Errorf("Sesiones Cloud no quedó como estaba: %v", cloud)
+	}
+	if !env.schedule.installed() {
+		t.Error("la memoria de sesiones debía volver a programarse")
+	}
+}
+
 // TestReinstallRestoresSessionMemory: activada y con todo presente vuelve a programarse; si
 // falta algo, queda apagada y sin tarea.
 func TestReinstallRestoresSessionMemory(t *testing.T) {

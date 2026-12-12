@@ -161,6 +161,13 @@ impl Store {
         Ok(())
     }
 
+    /// Levanta la pausa de `source`: la persona corrigió la clave o comprobó que funciona.
+    pub fn resume_api(&self, source: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM api_penalty WHERE source = ?1", [source])?;
+        Ok(())
+    }
+
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -329,6 +336,15 @@ mod tests {
             .execute("UPDATE api_penalty SET expires = ?1", [now()])
             .unwrap();
         assert!(second.api_penalty("brave").unwrap().is_none());
+        // levantar una no toca a las demás
+        for name in ["brave", "exa"] {
+            store
+                .pause_api(name, "quota", Duration::from_secs(60))
+                .unwrap();
+        }
+        second.resume_api("brave").unwrap();
+        assert!(store.api_penalty("brave").unwrap().is_none());
+        assert!(store.api_penalty("exa").unwrap().is_some());
         drop(second);
         drop(store);
         std::fs::remove_file(path).unwrap();

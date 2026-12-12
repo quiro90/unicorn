@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/zalando/go-keyring"
 )
@@ -25,13 +26,46 @@ func readKey(id string) (string, error) {
 
 // storedProviders dice qué proveedores tienen su clave en el almacén.
 func storedProviders() (map[string]bool, error) {
+	stored, err := storedIDs(apiKeyIDs())
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]bool{}
 	for _, p := range providers {
-		value, err := readKey(p.keyID)
+		out[p.name] = slices.Contains(stored, p.keyID)
+	}
+	return out, nil
+}
+
+// apiKeyIDs son las claves de Servicios API que Unicorn puede tener en el almacén.
+func apiKeyIDs() []string {
+	var ids []string
+	for _, p := range providers {
+		ids = append(ids, p.keyID)
+	}
+	return ids
+}
+
+// sessionKeyIDs son las de Sesiones Cloud: se conservan o se borran aparte de las otras.
+func sessionKeyIDs() []string {
+	var ids []string
+	for _, p := range cloudProviders {
+		ids = append(ids, p.keyID)
+	}
+	return ids
+}
+
+// storedIDs son los ids que tienen una clave en el almacén.
+func storedIDs(ids []string) ([]string, error) {
+	var out []string
+	for _, id := range ids {
+		value, err := readKey(id)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
-		out[p.name] = value != ""
+		if value != "" {
+			out = append(out, id)
+		}
 	}
 	return out, nil
 }

@@ -9,6 +9,7 @@ use serde::Deserialize;
 use super::catalog::{bound, number_text, validate_exclude};
 use super::*;
 use crate::index::DIR_NAME;
+use crate::memory::sessions::cloud;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +69,7 @@ struct RawStrikes {
 #[serde(deny_unknown_fields)]
 struct RawWeb {
     api_penalty_minutes: Option<usize>,
+    api_quota_hours: Option<usize>,
     language: Option<String>,
     candidates: Option<usize>,
     timeout_secs: Option<f64>,
@@ -104,6 +106,18 @@ struct RawSessions {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawSessionsCloud {
+    enabled: Option<bool>,
+    providers: Option<Vec<String>>,
+    response_secs: Option<u64>,
+    penalty_minutes: Option<usize>,
+    quota_hours: Option<usize>,
+    cloudflare_account: Option<String>,
+    cloudflare_model: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawUi {
     language: Option<String>,
 }
@@ -132,6 +146,8 @@ struct Layer {
     memory: RawMemory,
     /// Solo en el archivo del usuario (ver [`Config::parse`]).
     sessions: Option<RawSessions>,
+    /// Solo en el archivo del usuario (ver [`Config::parse`]).
+    sessions_cloud: Option<RawSessionsCloud>,
 }
 
 /// El archivo del proyecto gana sobre el del usuario clave por clave: cada clave que el proyecto
@@ -175,6 +191,42 @@ fn sessions(raw: RawSessions, d: Sessions) -> Sessions {
     }
 }
 
+fn sessions_cloud(raw: RawSessionsCloud, d: SessionsCloud) -> SessionsCloud {
+    SessionsCloud {
+        enabled: raw.enabled.unwrap_or(d.enabled),
+        providers: raw.providers.unwrap_or(d.providers),
+        response_secs: raw.response_secs.unwrap_or(d.response_secs),
+        penalty_minutes: raw.penalty_minutes.unwrap_or(d.penalty_minutes),
+        quota_hours: raw.quota_hours.unwrap_or(d.quota_hours),
+        cloudflare_account: raw.cloudflare_account,
+        cloudflare_model: raw.cloudflare_model,
+    }
+}
+
+/// Nombres conocidos y sin repetir, y los datos de Cloudflare bien formados.
+fn validate_sessions_cloud(c: &SessionsCloud) -> Result<()> {
+    for (i, name) in c.providers.iter().enumerate() {
+        if cloud::provider(name).is_none() {
+            bail!("sessions_cloud.providers: unknown provider `{name}`");
+        }
+        if c.providers[..i].contains(name) {
+            bail!("sessions_cloud.providers: `{name}` is repeated");
+        }
+    }
+    let hex = |a: &String| a.len() == 32 && a.bytes().all(|b| b.is_ascii_hexdigit());
+    if !c.cloudflare_account.as_ref().is_none_or(hex) {
+        bail!("sessions_cloud.cloudflare_account must have 32 hexadecimal characters");
+    }
+    let model = c.cloudflare_model.as_deref();
+    if model.is_some_and(|m| m != cloud::GPT_OSS) {
+        bail!(
+            "sessions_cloud.cloudflare_model must be \"{}\"",
+            cloud::GPT_OSS
+        );
+    }
+    Ok(())
+}
+
 fn search(raw: RawSearch, d: Search) -> Search {
     Search {
         max_files: raw.max_files.unwrap_or(d.max_files),
@@ -214,6 +266,10 @@ impl Config {
         // `[sessions]` lanza un programa con sus flags: un repo clonado no puede elegirlo
         if project.contains_key("sessions") {
             bail!("[sessions] is only allowed in the user {FILE}");
+        }
+        // ni mandar las conversaciones a un proveedor
+        if project.contains_key("sessions_cloud") {
+            bail!("[sessions_cloud] is only allowed in the user {FILE}");
         }
         // el daemon de embeddings es uno para todos los proyectos
         if project.contains_key("semantic") {
@@ -265,6 +321,10 @@ impl Config {
                 recent_secs: raw.memory.recent_secs.unwrap_or(d.memory.recent_secs),
             },
             sessions: sessions(raw.sessions.unwrap_or_default(), d.sessions),
+            sessions_cloud: sessions_cloud(
+                raw.sessions_cloud.unwrap_or_default(),
+                d.sessions_cloud,
+            ),
             web: WebConfig {
                 language: raw
                     .web
@@ -276,6 +336,10 @@ impl Config {
                         .web
                         .api_penalty_minutes
                         .unwrap_or(d.web.limits.api_penalty_minutes),
+                    api_quota_hours: raw
+                        .web
+                        .api_quota_hours
+                        .unwrap_or(d.web.limits.api_quota_hours),
                     candidates: raw.web.candidates.unwrap_or(d.web.limits.candidates),
                     timeout: secs(
                         raw.web.timeout_secs,
@@ -335,7 +399,7 @@ impl Config {
         if s.max_blocks == 0 || s.max_minutes == 0 {
             bail!("sessions: max_blocks and max_minutes must be greater than 0");
         }
-        Ok(())
+        validate_sessions_cloud(&self.sessions_cloud)
     }
 
     /// Carga la config de usuario (`user_dir/unicorn.toml`) y la del proyecto más cercana a

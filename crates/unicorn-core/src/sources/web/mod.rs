@@ -27,6 +27,7 @@ use super::apis::Apis;
 use super::keys::Auth;
 
 use super::net::NetError;
+use super::penalty::Penalties;
 use super::{
     Client, KeyStore, Policy, Registry, Source, SourceClient, SourceKind, Store, TIMEOUT_GRACE,
 };
@@ -217,7 +218,7 @@ pub struct WebSource {
     /// Idioma primario del sistema o de `[web] language`.
     language: String,
     limit: usize,
-    api_penalty_minutes: usize,
+    penalties: Penalties,
     timeout: Duration,
     client: SourceClient,
     store: Arc<Store>,
@@ -250,7 +251,7 @@ impl WebSource {
             base: spec.base.to_owned(),
             language: language(&config.language),
             limit: config.limits.candidates,
-            api_penalty_minutes: config.limits.api_penalty_minutes,
+            penalties: Penalties::from(&config.limits),
             timeout: config.limits.timeout + TIMEOUT_GRACE,
             client: client.source(name, policy),
             store,
@@ -359,7 +360,7 @@ impl Source for WebSource {
         let ctx = Ctx::new(&self.base, &self.language, q.text.trim(), self.limit);
         let result = if self.spec.paid {
             self.client
-                .api_attempt(self.api_penalty_minutes, || self.hits(&ctx))
+                .api_attempt(&self.penalties, None, || self.hits(&ctx))
         } else {
             let result = self.hits(&ctx);
             self.record(&result);
@@ -467,7 +468,7 @@ fn net_error(e: &anyhow::Error) -> Option<&NetError> {
 }
 
 fn is_not_found(e: &anyhow::Error) -> bool {
-    matches!(net_error(e), Some(NetError::Status(404)))
+    matches!(net_error(e), Some(NetError::Status { code: 404, .. }))
 }
 
 fn is_connection_failure(e: &anyhow::Error) -> bool {

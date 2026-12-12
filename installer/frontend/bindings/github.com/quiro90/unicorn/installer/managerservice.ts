@@ -185,6 +185,57 @@ export function SessionsCancel(): $CancellablePromise<void> {
 }
 
 /**
+ * SessionsCloudEnable enciende o apaga la nube; la ventana ya mostró el aviso de privacidad.
+ */
+export function SessionsCloudEnable(on: boolean): $CancellablePromise<void> {
+    return $Call.ByID(593374251, on);
+}
+
+/**
+ * SessionsCloudOrder cambia el orden de los activos: tiene que traer a los mismos.
+ */
+export function SessionsCloudOrder(names: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(3502133060, names);
+}
+
+/**
+ * SessionsCloudRemoveKey borra la clave de un proveedor y lo desactiva. Si el almacén no responde,
+ * no cambia nada.
+ */
+export function SessionsCloudRemoveKey(name: string): $CancellablePromise<void> {
+    return $Call.ByID(2212961771, name);
+}
+
+/**
+ * SessionsCloudSave guarda la clave y lo elegido de un proveedor, y lo deja activo si no le falta
+ * nada. Con una clave nueva se levanta su pausa.
+ */
+export function SessionsCloudSave(req: $models.SessionsCloudRequest): $CancellablePromise<void> {
+    return $Call.ByID(233782281, req);
+}
+
+/**
+ * SessionsCloudSetActive suma un proveedor al final de los activos o lo saca; su clave queda.
+ */
+export function SessionsCloudSetActive(name: string, active: boolean): $CancellablePromise<void> {
+    return $Call.ByID(224851270, name, active);
+}
+
+/**
+ * SessionsCloudStatus une lo que informa unicorn con la ficha de cada proveedor.
+ */
+export function SessionsCloudStatus(): $CancellablePromise<$models.SessionsCloud> {
+    return $Call.ByID(2253884950);
+}
+
+/**
+ * SessionsCloudTest hace un pedido real con un texto fijo, nunca una conversación.
+ */
+export function SessionsCloudTest(name: string): $CancellablePromise<$models.SessionsCloudCheck> {
+    return $Call.ByID(2127562344, name);
+}
+
+/**
  * SessionsCombine combina los grupos elegidos y devuelve cuántas líneas se quitaron.
  */
 export function SessionsCombine(fingerprints: string[] | null): $CancellablePromise<number> {
@@ -214,11 +265,11 @@ export function SessionsEditNote(note: number, lines: $models.SessionsLineEdit[]
 
 /**
  * SessionsEnable deja todo listo: `server` es un `llama-server` elegido ("" baja la build del
- * catálogo), verifica o descarga el modelo, calibra, escribe [sessions] y programa la tarea.
+ * catálogo), verifica o descarga el modelo elegido, calibra, escribe [sessions] y programa la tarea.
  * La ventana ya mostró los tamaños y pidió confirmación.
  */
-export function SessionsEnable(server: string, interval: number): $CancellablePromise<void> {
-    return $Call.ByID(1112518808, server, interval);
+export function SessionsEnable(server: string, modelName: string, interval: number): $CancellablePromise<void> {
+    return $Call.ByID(1112518808, server, modelName, interval);
 }
 
 export function SessionsExclude(project: string, excluded: boolean): $CancellablePromise<void> {
@@ -252,10 +303,11 @@ export function SessionsRecalibrate(): $CancellablePromise<void> {
 }
 
 /**
- * SessionsRemoveModel desactiva la memoria de sesiones y borra el modelo; las notas quedan.
+ * SessionsRemoveModel borra un modelo del catálogo. Si es el que está en uso, primero desactiva la
+ * memoria de sesiones; las notas quedan.
  */
-export function SessionsRemoveModel(): $CancellablePromise<void> {
-    return $Call.ByID(2569572848);
+export function SessionsRemoveModel(name: string): $CancellablePromise<void> {
+    return $Call.ByID(2569572848, name);
 }
 
 /**
@@ -299,6 +351,14 @@ export function SessionsSetBudget(mb: number): $CancellablePromise<void> {
  */
 export function SessionsSetInterval(minutes: number): $CancellablePromise<void> {
     return $Call.ByID(444356424, minutes);
+}
+
+/**
+ * SessionsSetModel cambia el modelo con la memoria activa: lo baja y lo calibra primero, así un
+ * corte a mitad de camino deja funcionando el anterior, que además se conserva en disco.
+ */
+export function SessionsSetModel(name: string): $CancellablePromise<void> {
+    return $Call.ByID(2850996458, name);
 }
 
 /**
