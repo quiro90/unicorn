@@ -2,6 +2,28 @@
 
 [English](CHANGELOG.md) | Español
 
+## [0.5.15] - 2026-12-12
+
+### Añadido
+
+- **Sesiones Cloud** procesa la memoria de sesiones con API gratuitas de Cloudflare, Groq, Z.AI, Google AI Studio, OpenRouter y NVIDIA, en el orden que elijas. El modelo local queda como última opción. Es opcional y está apagado por defecto: al activarlo, fragmentos de tus conversaciones salen de tu equipo. Usá cuentas sin facturación, porque una paga podría cobrar.
+- La memoria de sesiones permite elegir entre Gemma 4 E4B y Gemma 4 12B, más pesado. El Manager recomienda uno según tu equipo.
+- La memoria de sesiones lee también las conversaciones de Pi, Cline, Hermes Agent, OpenClaw, Copilot Chat de VS Code, DAEX y Zed, y un segundo formato de historial de Cursor.
+- **Analizar duplicados** encuentra temas repetidos en la memoria de sesiones. Nada cambia hasta que aplicás la combinación, que conserva todas las fechas y orígenes.
+
+### Cambiado
+
+- La memoria de sesiones empieza de cero: la nueva versión no lee las notas guardadas por las anteriores.
+- Un mensaje ya procesado no se vuelve a procesar, aunque el agente reescriba el historial o lo copie en otra sesión.
+- `unicorn recall` muestra también las propuestas y decisiones que después cambiaron. Se quitó el flag `--history`.
+- La pausa de una API depende del fallo: 20 minutos por un error ocasional y 24 horas si se quedó sin cupo o rechazó la clave. Las dos se configuran en Avanzado.
+- Al desinstalar, todo viene marcado para conservar, y las claves de Sesiones Cloud se eligen aparte de las de Servicios API.
+- La memoria de sesiones oculta más secretos antes de procesar una conversación: claves de Groq y NVIDIA, tokens JWT y contraseñas dentro de una URL.
+
+### Corregido
+
+- Guardar una clave nueva levanta enseguida la pausa de esa API.
+
 ## [0.5.14] - 2026-12-11
 
 ### Añadido

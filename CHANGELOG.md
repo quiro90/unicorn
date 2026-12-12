@@ -2,6 +2,28 @@
 
 English | [Español](CHANGELOG.ES.md)
 
+## [0.5.15] - 2026-12-12
+
+### Added
+
+- **Cloud Sessions** processes session memory with free APIs from Cloudflare, Groq, Z.AI, Google AI Studio, OpenRouter and NVIDIA, in the order you choose. The local model is the last resort. It is optional and off by default: once on, fragments of your conversations leave your machine. Use accounts without billing, since a paid one could be charged.
+- Session memory lets you choose between Gemma 4 E4B and the heavier Gemma 4 12B. The Manager recommends one for your hardware.
+- Session memory also reads conversations from Pi, Cline, Hermes Agent, OpenClaw, VS Code Copilot Chat, DAEX and Zed, and a second Cursor history format.
+- **Analyze duplicates** finds repeated topics in session memory. Nothing changes until you apply the merge, which keeps every date and source.
+
+### Changed
+
+- Session memory starts from scratch: the new version does not read notes saved by earlier ones.
+- A message that was already processed is not processed again, even if the agent rewrites the history or copies it into another session.
+- `unicorn recall` also shows proposals and decisions that changed later. The `--history` flag is gone.
+- How long an API pauses depends on the failure: 20 minutes for an occasional error and 24 hours when it is out of quota or rejected the key. Both can be changed in Advanced.
+- On uninstall, everything starts checked to be kept, and Cloud Sessions keys are chosen separately from API Services keys.
+- Session memory hides more secrets before processing a conversation: Groq and NVIDIA keys, JWT tokens and passwords inside a URL.
+
+### Fixed
+
+- Saving a new key lifts that API's pause right away.
+
 ## [0.5.14] - 2026-12-11
 
 ### Added
