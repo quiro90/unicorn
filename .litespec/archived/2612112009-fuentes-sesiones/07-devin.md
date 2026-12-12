@@ -22,4 +22,6 @@
 - [ ] Aplicar la matriz del índice. Pasar de sesión en curso a transcripción terminada con un turno nuevo: el tramo común se extrae una vez y el turno posterior se conserva.
 - [ ] Sin el cliente instalado, los demás lectores y la exploración de archivos no cambian.
 
-**Continuación.** Bloqueado. Próxima acción: conseguir una muestra con autorización del usuario o documentación oficial.
+**Hallazgo** (12 de diciembre de 2026). El [relevamiento de terceros](https://github.com/Icaro0310/devin-internals-spec) describe dos almacenes: la CLI usa `cli/sessions.db` y la aplicación de escritorio `User/acp-messages/<id>.db`. La hipótesis de este paso solo cubre la CLI. No se implementó nada.
+
+**Cierre.** Excluido al archivar el spec; las tareas quedan sin hacer. Para retomarlo en un spec nuevo: conseguir una muestra con autorización del usuario o documentación oficial.

@@ -3,9 +3,11 @@
   // los agentes en notas por tema. Acá se activa (descarga, calibración y tarea programada), se
   // ajusta y se revisa lo guardado. Los flags de llama-server están en Avanzado (LlamaArgs.svelte).
   // Todo pasa por el servicio; acá no se abre la base.
-  import { onDestroy } from 'svelte'
+  import { onDestroy, untrack } from 'svelte'
   import { app, fmt } from '../lib/app.svelte'
   import { attempt } from '../lib/actions'
+  import { Duplicates } from '../lib/duplicates.svelte'
+  import { errorText } from '../lib/errors'
   import { ProjectListing } from '../lib/listing.svelte'
   import { Poller } from '../lib/poll'
   import { SESSION_INTERVALS } from '../lib/sessions'
@@ -18,6 +20,7 @@
   import Pager from '../components/Pager.svelte'
   import SpaceCard from '../components/SpaceCard.svelte'
   import AdvancedLink from '../components/AdvancedLink.svelte'
+  import SessionsDuplicates from '../components/SessionsDuplicates.svelte'
   import SessionsTopic from '../components/SessionsTopic.svelte'
   import OperationInline from '../components/OperationInline.svelte'
   import { accelName, engineLabel, originName } from '../lib/llama'
@@ -33,6 +36,12 @@
   let confirm = $state<Confirmation | null>(null)
   const listing = new ProjectListing((project, filter, offset, limit) => ManagerService.SessionsList(project, filter, offset, limit))
   const poll = new Poller(refresh, 3000)
+  const duplicates = new Duplicates({
+    analyze: () => ManagerService.SessionsDuplicates(),
+    combine: (fingerprints) => ManagerService.SessionsCombine(fingerprints),
+    fail: (err) => app.say(errorText(err), true),
+  })
+  let reviewing = $state(false) // la ventana con el detalle de los repetidos
 
   const running = $derived(status?.running != null)
   // con una corrida o un cambio esperando su Deshacer no se borra ni se edita: chocarían
@@ -59,7 +68,11 @@
     poll.keep(running)
   }
   $effect(() => { refresh() })
-  onDestroy(() => poll.stop())
+  $effect(() => { if (running) untrack(() => duplicates.expire()) })
+  onDestroy(() => {
+    poll.stop()
+    duplicates.discard()
+  })
 
   async function loadPlan() {
     plan = await ManagerService.SessionsPlan()
@@ -91,6 +104,19 @@
       }
       await refresh()
     }, false)
+  }
+
+  // ---- repetidos ----
+
+  async function combine() {
+    const removed = await duplicates.apply()
+    if (removed !== null) {
+      reviewing = false
+      app.say(app.t(`Combinado: ${fmt.num(removed)} líneas repetidas menos`, `Combined: ${fmt.num(removed)} fewer repeated lines`))
+      if (listing.project) await listing.load()
+    }
+    // también si falló: pudo haber empezado una corrida
+    await refresh()
   }
 
   // ---- explorar ----
@@ -209,17 +235,41 @@
       {#if running}<div class="progress-track"><div class="progress-fill busy"></div></div>{/if}
       <p class="meta">{app.t('Cada', 'Every')} {status?.interval} min ·
         <AdvancedLink /></p>
-      <div class="foot">
+      <div class="foot process">
         {#if running}
           <button type="button" class="btn" onclick={() => call(() => ManagerService.SessionsCancel())}><Icon name="close" />{app.t('Cancelar', 'Cancel')}</button>
         {:else}
-          <button type="button" class="btn primary" onclick={() => call(() => ManagerService.SessionsRunNow())}><Icon name="spark" />{app.t('Procesar ahora', 'Process now')}</button>
+          <button type="button" class="btn primary" disabled={duplicates.working !== null} onclick={() => call(() => ManagerService.SessionsRunNow())}><Icon name="spark" />{app.t('Procesar ahora', 'Process now')}</button>
+        {/if}
+        {#if duplicates.groups.length && !duplicates.expired}
+          <button type="button" class="btn" disabled={busy || !duplicates.applicable} onclick={combine}>{duplicates.working === 'combining' ? app.t('Combinando…', 'Combining…') : app.t('Aplicar combinación', 'Apply combination')}</button>
+        {:else}
+          <button type="button" class="btn" disabled={busy || duplicates.working !== null} onclick={() => duplicates.analyze()}><Icon name="search" />{duplicates.working === 'analyzing' ? app.t('Analizando…', 'Analyzing…') : app.t('Analizar duplicados', 'Analyze duplicates')}</button>
         {/if}
       </div>
+      {#if duplicates.analysis}
+        <div class="found" role="status">
+          {#if !duplicates.analysis.notes}
+            <p>{app.t('Todavía no hay notas para analizar.', 'There are no notes to analyze yet.')}</p>
+          {:else if !duplicates.groups.length}
+            <p>{app.t(`${fmt.num(duplicates.analysis.notes)} notas analizadas: ninguna línea repetida.`, `${fmt.num(duplicates.analysis.notes)} notes analyzed: no repeated lines.`)}</p>
+          {:else}
+            <button type="button" class="summary" onclick={() => (reviewing = true)}>
+              {app.t(`${fmt.num(duplicates.analysis.notes)} notas analizadas · ${fmt.num(duplicates.analysis.redundant)} líneas repetidas`, `${fmt.num(duplicates.analysis.notes)} notes analyzed · ${fmt.num(duplicates.analysis.redundant)} repeated lines`)}
+              <small>{app.t(`${fmt.num(duplicates.count('verified'))} grupos comprobados · ${fmt.num(duplicates.count('possible'))} posibles`, `${fmt.num(duplicates.count('verified'))} verified groups · ${fmt.num(duplicates.count('possible'))} possible`)}</small>
+            </button>
+            <p class="meta">
+              <button type="button" class="link" onclick={() => (reviewing = true)}>{app.t('Ver detalles', 'View details')}</button>
+              {#if duplicates.expired} · {app.t('La memoria cambió: analizá de nuevo.', 'The memory changed: analyze again.')}
+              {:else} · <button type="button" class="link" disabled={busy || duplicates.working !== null} onclick={() => duplicates.analyze()}>{app.t('Analizar de nuevo', 'Analyze again')}</button>{/if}
+            </p>
+          {/if}
+        </div>
+      {/if}
     </div>
 
     <SpaceCard size={status?.size_bytes ?? 0} budgetMb={status?.budget_mb ?? 0} disabled={busy} emptyLabel={app.t('Vaciar', 'Empty')}
-      text={app.t('Al pasar el 90 % del tope se olvidan primero las líneas reemplazadas y después los temas menos usados, hasta bajar al 75 %. Lo decidido o pendiente se conserva más.', 'Past 90% of the limit, replaced lines go first and then the least used topics, until it is back at 75%. What was decided or left pending is kept longer.')}
+      text={app.t('Al pasar el 90 % del tope se olvidan los temas menos usados hasta bajar al 75 %. Lo decidido o pendiente se conserva más.', 'Past 90% of the limit, the least used topics are forgotten until it is back at 75%. What was decided or left pending is kept longer.')}
       onempty={() => ask(
         app.t('¿Vaciar la memoria de sesiones?', 'Empty session memory?'),
         app.t('Se borran todos los temas y notas. Sigue activa y vuelve a procesar desde cero.', 'All topics and notes are deleted. It stays on and processes again from scratch.'),
@@ -267,7 +317,7 @@
           <div class="listrow">
             <div class="body">
               <h3>{t.title}</h3>
-              <p>{t.updated} · {t.notes} {app.t('notas', 'notes')}{t.tags?.length ? ` · ${t.tags.join(', ')}` : ''}</p>
+              <p>{t.updated || app.t('Sin fecha', 'No date')} · {t.notes} {app.t('notas', 'notes')}{t.tags?.length ? ` · ${t.tags.join(', ')}` : ''}</p>
             </div>
             <button type="button" class="btn small" onclick={() => show(t.id)}>{app.t('Abrir', 'Open')}</button>
             <button type="button" class="btn small danger" disabled={busy} aria-label={app.t('Borrar tema', 'Delete topic')} onclick={() => ask(
@@ -285,6 +335,10 @@
   <SessionsTopic view={topic} {busy} onsave={correct} onforget={(note) => forget('note', String(note))} onclose={() => (topic = null)} />
 {/if}
 
+{#if reviewing && duplicates.analysis}
+  <SessionsDuplicates {duplicates} disabled={busy} onapply={combine} onclose={() => (reviewing = false)} />
+{/if}
+
 <ConfirmDialog bind:request={confirm} />
 
 <style>
@@ -298,4 +352,8 @@
   .strip .dot { width: 10px; height: 10px; border-radius: 50%; background: #2fb589; flex: none }
   .strip .dot.off { background: #d99a2b }
   .subhead.first { margin-top: 0 }
+  .process { flex-wrap: wrap; justify-content: flex-start }
+  .found { margin-top: 12px }
+  .summary { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer }
+  .summary small { display: block; margin-top: 2px; color: var(--muted) }
 </style>

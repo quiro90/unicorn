@@ -13,68 +13,123 @@
 //! - Gemini CLI: `~/.gemini/tmp/<proyecto>/chats/session-*.jsonl`; `type` `user`/`gemini` y
 //!   `content`. La carpeta, en `tmp/<proyecto>/.project_root` o en `~/.gemini/projects.json`.
 //! - Cursor: `~/.cursor/projects/<carpeta>/agent-transcripts/*.jsonl`; `role` y
-//!   `message.content`. La carpeta sale del nombre del proyecto.
+//!   `message.content`. La carpeta sale del nombre del proyecto. Su otro almacén, en
+//!   `cursor.rs`.
 //! - Antigravity: `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`; la
 //!   carpeta, solo si la línea la trae.
+use std::io::Result;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
-use super::super::history::{Agent, Source};
-use super::transcript::{Parsed, Role, texts};
+use super::super::transcript::{Role, SessionInfo, Transcript};
+use super::json::{date, first_line, non_empty_str, texts};
+use super::jsonl::{self, Parsed};
+use super::{cursor::typed_in_cursor, file_stem, sqlite};
+use crate::memory::history::{Agent, Env, Source, collect};
+
+/// Los historiales de los agentes de este módulo y de Qoder, que usa el lector de Claude Code.
+pub fn sources(home: &Path, env: Env) -> Vec<Source> {
+    let mut out = Vec::new();
+    let root = |var: &str, default: &str| env(var).unwrap_or_else(|| home.join(default));
+    // Qoder guarda como Claude Code: `projects/<proyecto>/<sesión>.jsonl`
+    let qoder = root("QODER_CONFIG_DIR", ".qoder").join("projects");
+    collect(Agent::Qoder, &qoder, 1, &|_| true, &mut out);
+    let qwen = root("QWEN_HOME", ".qwen").join("projects");
+    collect(Agent::Qwen, &qwen, 2, &|p| parent_is(p, "chats"), &mut out);
+    // `session-state/<id>/events.jsonl`; antes, `session-state/<id>.jsonl`
+    let copilot = root("COPILOT_HOME", ".copilot").join("session-state");
+    let events = |p: &Path| p.ends_with("events.jsonl") || p.parent() == Some(copilot.as_path());
+    collect(Agent::Copilot, &copilot, 1, &events, &mut out);
+    let minimax = root("MINIMAX_DATA_DIR", ".minimax")
+        .join("v2")
+        .join("sessions");
+    let messages = |p: &Path| p.ends_with("messages.jsonl");
+    collect(Agent::MiniMax, &minimax, 4, &messages, &mut out);
+    // GEMINI_CLI_HOME es la carpeta que contiene `.gemini`
+    let gemini = env("GEMINI_CLI_HOME").unwrap_or_else(|| home.to_path_buf());
+    let session = |p: &Path| parent_is(p, "chats") && file_starts(p, "session-");
+    collect(
+        Agent::Gemini,
+        &gemini.join(".gemini").join("tmp"),
+        2,
+        &session,
+        &mut out,
+    );
+    let cursor = home.join(".cursor").join("projects");
+    let transcript = |p: &Path| p.components().any(|c| c.as_os_str() == "agent-transcripts");
+    collect(Agent::Cursor, &cursor, 3, &transcript, &mut out);
+    let brain = home.join(".gemini").join("antigravity").join("brain");
+    let log = |p: &Path| p.ends_with("logs/transcript.jsonl");
+    collect(Agent::Antigravity, &brain, 3, &log, &mut out);
+    out
+}
+
+pub fn read(agent: Agent, path: &Path, offset: u64) -> Result<Transcript> {
+    let (session, cwd) = (session(agent, path), start_cwd(agent, path));
+    jsonl::read(path, offset, session, cwd, |v| line(agent, v))
+}
+
+fn parent_is(path: &Path, name: &str) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|n| n == name)
+}
+
+fn file_starts(path: &Path, prefix: &str) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(prefix))
+}
 
 /// Lo que aporta una línea de un agente de este módulo.
-pub(super) fn line(agent: Agent, v: &Value) -> Parsed {
+fn line(agent: Agent, v: &Value) -> Parsed {
     match agent {
         Agent::MiniMax => minimax_line(v),
+        Agent::Copilot => copilot_line(v),
+        Agent::Gemini => gemini_line(v),
+        Agent::Qwen => qwen_line(v),
+        Agent::Cursor => cursor_line(v),
         _ => generic_line(v),
     }
 }
 
-/// Carpeta del proyecto de un historial cuyo formato no la anota en cada línea.
-pub(super) fn start_cwd(source: &Source) -> Option<PathBuf> {
-    match source.agent {
-        Agent::Copilot => copilot_cwd(&source.path),
-        Agent::MiniMax => minimax_cwd(&source.path),
-        Agent::Gemini => gemini_cwd(&source.path),
-        Agent::Qwen | Agent::Cursor => {
-            slug_after(&source.path, "projects").and_then(|s| unslug(&s))
+/// La sesión de un historial de este módulo.
+pub fn session(agent: Agent, path: &Path) -> SessionInfo {
+    let registered = match agent {
+        Agent::Copilot => copilot_dir(path)
+            .and_then(|dir| dir.file_name().map(|n| n.to_string_lossy().into_owned())),
+        Agent::MiniMax => minimax_session(path),
+        Agent::Gemini | Agent::Qwen => {
+            first_line(path).and_then(|v| non_empty_str(v.get("sessionId")))
         }
+        Agent::Antigravity => slug_after(path, "brain"),
+        _ => None,
+    };
+    registered.map_or_else(
+        || SessionInfo::unregistered(path_name(path), path),
+        SessionInfo::registered,
+    )
+}
+
+/// Nombre para una sesión sin ID registrado. MiniMax llama igual a todos sus archivos: ahí vale
+/// la carpeta.
+fn path_name(path: &Path) -> String {
+    if path.ends_with("messages.jsonl") {
+        path.parent().map(file_stem).unwrap_or_default()
+    } else {
+        file_stem(path)
+    }
+}
+
+/// Carpeta del proyecto de un historial cuyo formato no la anota en cada línea.
+fn start_cwd(agent: Agent, path: &Path) -> Option<PathBuf> {
+    match agent {
+        Agent::Copilot => copilot_cwd(path),
+        Agent::MiniMax => minimax_cwd(path),
+        Agent::Gemini => gemini_cwd(path),
+        Agent::Qwen | Agent::Cursor => slug_after(path, "projects").and_then(|s| unslug(&s)),
         _ => None,
     }
-}
-
-/// Fecha ISO de una línea: texto tal cual, o milisegundos (o segundos) Unix convertidos.
-pub(super) fn timestamp(v: &Value) -> String {
-    [
-        "/timestamp",
-        "/message/timestamp",
-        "/data/timestamp",
-        "/createdAt",
-    ]
-    .iter()
-    .filter_map(|p| v.pointer(p))
-    .find_map(date)
-    .unwrap_or_default()
-}
-
-/// Base SQLite de otro agente, en solo lectura: Unicorn nunca escribe en ella.
-pub(super) fn read_only(db: &Path) -> Option<Connection> {
-    if !db.is_file() {
-        return None;
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(db, flags).ok()?;
-    conn.busy_timeout(Duration::from_secs(2)).ok()?;
-    Some(conn)
-}
-
-pub(super) fn iso_from_millis(ms: u64) -> String {
-    use crate::calendar::{clock, date, day_of};
-    let secs = (ms / 1000) as i64;
-    format!("{}T{}.{:03}Z", date(day_of(secs)), clock(secs), ms % 1000)
 }
 
 // ---- líneas ----
@@ -90,6 +145,37 @@ fn generic_line(v: &Value) -> Parsed {
         cwd,
         message: generic_role(v).map(|role| (role, generic_text(v))),
         at: None,
+        ..Parsed::default()
+    }
+}
+
+fn copilot_line(v: &Value) -> Parsed {
+    Parsed {
+        msg_id: non_empty_str(v.get("id")),
+        ..generic_line(v)
+    }
+}
+
+fn cursor_line(v: &Value) -> Parsed {
+    let mut parsed = generic_line(v);
+    if let Some((Role::User, text)) = &mut parsed.message {
+        *text = typed_in_cursor(text);
+    }
+    parsed
+}
+
+fn gemini_line(v: &Value) -> Parsed {
+    Parsed {
+        msg_id: non_empty_str(v.get("id")),
+        ..generic_line(v)
+    }
+}
+
+fn qwen_line(v: &Value) -> Parsed {
+    Parsed {
+        msg_id: non_empty_str(v.get("uuid")),
+        origin_session: non_empty_str(v.get("sessionId")),
+        ..generic_line(v)
     }
 }
 
@@ -183,6 +269,8 @@ fn minimax_line(v: &Value) -> Parsed {
         cwd: None,
         message,
         at,
+        msg_id: non_empty_str(v.get("message_id")),
+        ..Parsed::default()
     }
 }
 
@@ -197,29 +285,20 @@ fn typed_range(text: &str, range: Option<&Value>) -> Option<String> {
     Some(String::from_utf16_lossy(units.get(start..end)?))
 }
 
-fn date(v: &Value) -> Option<String> {
-    if let Some(s) = v.as_str() {
-        return Some(s.to_owned());
-    }
-    let n = v.as_u64()?;
-    // más de 10^11 solo puede ser en milisegundos (en segundos sería el año 5138)
-    Some(iso_from_millis(if n > 100_000_000_000 {
-        n
-    } else {
-        n * 1000
-    }))
-}
-
 // ---- carpeta del proyecto ----
 
-fn copilot_cwd(path: &Path) -> Option<PathBuf> {
-    // `<id>/events.jsonl`, o el formato viejo `<id>.jsonl` con su carpeta `<id>/` al lado
-    let dir = if path.ends_with("events.jsonl") {
-        path.parent()?.to_path_buf()
+/// Carpeta de una sesión de Copilot, con su ID por nombre: `<id>/events.jsonl`, o el formato viejo
+/// `<id>.jsonl` con su carpeta `<id>/` al lado.
+fn copilot_dir(path: &Path) -> Option<PathBuf> {
+    if path.ends_with("events.jsonl") {
+        path.parent().map(Path::to_path_buf)
     } else {
-        path.with_extension("")
-    };
-    let text = std::fs::read_to_string(dir.join("workspace.yaml")).ok()?;
+        Some(path.with_extension(""))
+    }
+}
+
+fn copilot_cwd(path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(copilot_dir(path)?.join("workspace.yaml")).ok()?;
     ["cwd", "git_root"]
         .iter()
         .find_map(|k| yaml_value(&text, k))
@@ -234,17 +313,23 @@ fn yaml_value(text: &str, key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn minimax_cwd(path: &Path) -> Option<PathBuf> {
+/// El ID está en el `manifest.json` que acompaña a los mensajes.
+fn minimax_session(path: &Path) -> Option<String> {
     let manifest = std::fs::read_to_string(path.with_file_name("manifest.json")).ok()?;
     let manifest: Value = serde_json::from_str(&manifest).ok()?;
-    let id = manifest.get("sessionId")?.as_str()?;
+    non_empty_str(manifest.get("sessionId"))
+}
+
+fn minimax_cwd(path: &Path) -> Option<PathBuf> {
+    let id = minimax_session(path)?;
     // v2/sessions/AAAA/MM/DD/<sesión>/messages.jsonl → v2/sqlite/runtime-state.sqlite
     let db = path
         .ancestors()
         .nth(6)?
         .join("sqlite")
         .join("runtime-state.sqlite");
-    let dir: String = read_only(&db)?
+    let dir: String = sqlite::open(&db)
+        .ok()?
         .query_row(
             "SELECT workspace_dir FROM local_runtime_sessions WHERE session_id = ?1",
             [id],
@@ -308,7 +393,10 @@ fn walk(dir: &Path, rest: &str) -> Option<PathBuf> {
     if rest.is_empty() {
         return Some(dir.to_path_buf());
     }
-    for entry in std::fs::read_dir(dir).ok()?.filter_map(Result::ok) {
+    for entry in std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(std::result::Result::ok)
+    {
         let name = slugged(&entry.file_name().to_string_lossy());
         let Some(next) = after_name(rest, &name) else {
             continue;
@@ -346,7 +434,6 @@ fn slugged(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::sessions::transcript::read;
     use crate::test_util::TempPath;
     use serde_json::json;
 
@@ -359,12 +446,9 @@ mod tests {
     }
 
     fn messages(agent: Agent, path: &Path) -> Vec<(Role, String, PathBuf)> {
-        let source = Source {
-            agent,
-            path: path.to_path_buf(),
-        };
-        let (messages, _) = read(&source, 0).unwrap();
-        messages
+        let transcript = read(agent, path, 0).unwrap();
+        transcript
+            .messages
             .into_iter()
             .map(|m| (m.role, m.text, m.cwd))
             .collect()
@@ -459,7 +543,7 @@ mod tests {
         std::fs::write(dir.join("manifest.json"), r#"{"sessionId":"mvs_1"}"#).unwrap();
         let db = v2.join("sqlite");
         std::fs::create_dir_all(&db).unwrap();
-        let c = Connection::open(db.join("runtime-state.sqlite")).unwrap();
+        let c = rusqlite::Connection::open(db.join("runtime-state.sqlite")).unwrap();
         c.execute_batch("CREATE TABLE local_runtime_sessions(session_id TEXT, workspace_dir TEXT)")
             .unwrap();
         if with_row {
@@ -476,11 +560,7 @@ mod tests {
     fn minimax_keeps_only_what_the_person_typed() {
         let tmp = TempPath::new("agents-minimax");
         let path = minimax(&tmp, true);
-        let source = Source {
-            agent: Agent::MiniMax,
-            path,
-        };
-        let (got, _) = read(&source, 0).unwrap();
+        let got = read(Agent::MiniMax, &path, 0).unwrap().messages;
         let pairs: Vec<(Role, &str)> = got.iter().map(|m| (m.role, m.text.as_str())).collect();
         assert_eq!(
             pairs,
@@ -577,18 +657,5 @@ mod tests {
         let found = unslug(&slugged(&shown)).unwrap();
         assert_eq!(std::fs::canonicalize(found).unwrap(), real);
         assert_eq!(unslug(&slugged(&format!("{shown}-falta"))), None);
-    }
-
-    #[test]
-    fn dates_in_milliseconds_become_iso() {
-        assert_eq!(iso_from_millis(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(
-            timestamp(&json!({"message":{"timestamp":1_796_079_736_480u64}})),
-            "2026-11-30T23:02:16.480Z"
-        );
-        assert_eq!(
-            timestamp(&json!({"createdAt":86_400})),
-            "1970-01-02T00:00:00.000Z"
-        );
     }
 }

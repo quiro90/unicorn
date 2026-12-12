@@ -123,6 +123,8 @@ tar = { version = "0.4.46", default-features = false }
 # El gunzip de los tar.gz: el mismo `flate2` que ya traen `ureq` y `zip`.
 flate2 = "1"
 sevenz-rust2 = { version = "0.27", default-features = false }
+# Los hilos de Zed y los mensajes largos de OpenClaw; desde 0.9.1 por RUSTSEC-2026-0344.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # Las pruebas arman sus 7z: el codificador solo hace falta ahí.

@@ -8,7 +8,7 @@ English | [Español](README.ES.md)
 
 Agents explore a project with familiar tools such as `rg`, `find`, and `cat`. Unicorn ranks the results and returns the code and definitions that help explain them, within a token budget. On the web, it finds sources and selects the passages that answer the question.
 
-Unicorn keeps two local memories for each project. **File memory** learns which files change together or are used together and suggests other files to check. Optional **session memory** turns conversations from your coding agents (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, GitHub Copilot CLI, Cursor, Antigravity, OpenCode and MiniMax Code) into notes by topic. With `unicorn recall "topic"`, an agent can pick up decisions, proposals, and open items when it resumes work.
+Unicorn keeps two local memories for each project. **File memory** learns which files change together or are used together and suggests other files to check. Optional **session memory** turns conversations from your coding agents (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, GitHub Copilot CLI, Cursor, Antigravity, OpenCode, MiniMax Code, Pi, Cline, Hermes Agent, OpenClaw, VS Code Copilot Chat, DAEX and Zed) into notes by topic. With `unicorn recall "topic"`, an agent can pick up decisions, proposals, and open items when it resumes work.
 
 - **The usual tools, ranked:** Unicorn runs the real tool with your arguments (no shell), then ranks its output with BM25F, symbols (tree-sitter for 68 languages, from C, Python and TypeScript to Pascal, F#, Visual Basic and Fortran, plus a universal heuristic for any other code), a definition bonus and term proximity. If the tool is not installed, a built-in engine answers the same way.
 - **Stages within a budget:** `-- high relevance` with the best hits and their code (~700 tokens), `-- low relevance` with the rest in the tool's own format (~1 000 tokens in total), `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls. When file memory finds a relevant relationship, `-- often used with:` suggests other files to check.
@@ -70,7 +70,7 @@ unicorn <command the agent already knows> ... [--words "..."] [--weight "..."]
 | Files | `unicorn find ...` · `unicorn fd ...` · `unicorn ls ...` · `unicorn tree ...` · PowerShell `unicorn Get-ChildItem ...` |
 | Read | `unicorn cat ...` · `head` · `tail` · `sed ...` · PowerShell `unicorn Get-Content ...`; also `FILE:A-B` (a range) and `FILE#name` (a whole definition by name) |
 | Web | `unicorn web "question"` · `unicorn web URL ["question"]` · `unicorn curl ...` · `unicorn wget ...` · `unicorn Invoke-WebRequest ...` (`iwr`) |
-| Session memory | `unicorn recall "topic"` (this project first, then the others marked `project:`) · `--project PATH` (the one that goes first) · `--history` (also superseded lines) · `--since 3d` / `--until 2026-12-01` (whole UTC days; without a topic, what was worked on). [CLI reference (Spanish)](.litespec/docs/cli.md) |
+| Session memory | `unicorn recall "topic"` (this project first, then the others marked `project:`) · `--project PATH` (the one that goes first) · `--since 3d` / `--until 2026-12-01` (whole UTC days; without a topic, what was worked on). [CLI reference (Spanish)](.litespec/docs/cli.md) |
 
 ```
 unicorn rg -n -i "k1|bm25" crates/ --words "bm25 k1 b parameters"   # the tool finds the lines, the words rank them

@@ -1,3 +1,6 @@
+mod copies;
+mod sources;
+
 use super::*;
 use crate::memory::sessions::llm::tests::{completion, fake_server};
 use crate::memory::sessions::pace;
@@ -159,7 +162,7 @@ fn a_quiet_session_is_processed_once_and_then_there_is_nothing_new() {
         .query_row("SELECT id FROM topics", [], |r| r.get(0))
         .unwrap();
     assert_eq!(
-        topics::current_lines(store.conn(), topic).unwrap(),
+        topics::lines(store.conn(), topic).unwrap(),
         vec!["Se eligió `SQLite`; `Postgres` quedó descartado."]
     );
     drop(store);
@@ -558,4 +561,355 @@ fn the_run_status_keeps_its_json_names_for_the_manager() {
     assert!(text.contains(r#""status":"skipped""#), "{text}");
     let back: Summary = serde_json::from_str(&text).unwrap();
     assert_eq!(back.status, RunStatus::Skipped);
+}
+
+#[test]
+fn discarding_an_old_version_clears_pending_session_events_and_keeps_relations() {
+    let tmp = TempPath::new("sess-run-old-events");
+    let dir = tmp.join("memory");
+    std::fs::create_dir_all(&dir).unwrap();
+    {
+        let c = rusqlite::Connection::open(dir.join(DB)).unwrap();
+        c.execute_batch("CREATE TABLE legacy(x); PRAGMA user_version = 99;")
+            .unwrap();
+    }
+    std::fs::write(dir.join("relations.db"), "relaciones").unwrap();
+    std::fs::write(dir.join("events.jsonl"), "archivos\n").unwrap();
+    let stale = serde_json::to_string(&Shown {
+        topic: 1,
+        session: "old-sess".into(),
+        at: 50,
+    })
+    .unwrap();
+    std::fs::write(dir.join(EVENTS), format!("{stale}\n")).unwrap();
+    let batch_file = dir.join("sessions-events.1-1.jsonl");
+    std::fs::write(&batch_file, format!("{stale}\n")).unwrap();
+
+    // una corrida sin modelo ya inicializa la base nueva: tiene que borrar los eventos viejos
+    // en el mismo descarte, sin esperar a `integrate_events`
+    let mut missing_cfg = config(&tmp);
+    missing_cfg.model = Some(tmp.join("falta.gguf"));
+    let disabled = run(&dir, &missing_cfg, &deps(&tmp.join("home"), &never)).unwrap();
+    assert_eq!(disabled.status, RunStatus::Disabled);
+    assert!(
+        !dir.join(EVENTS).exists(),
+        "sessions-events.jsonl debió vaciarse"
+    );
+    assert!(!batch_file.exists(), "el lote viejo debió vaciarse");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("relations.db")).unwrap(),
+        "relaciones"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("events.jsonl")).unwrap(),
+        "archivos\n"
+    );
+}
+
+#[test]
+fn rewritten_source_waiting_two_runs_does_not_reprocess_seen_messages() {
+    let tmp = TempPath::new("sess-repro-waiting-reread");
+    let path = history(&tmp);
+    let home = tmp.join("home");
+    let dir = tmp.join("memory");
+    let cfg = config(&tmp);
+    let (base, seen) = fake_server(vec![
+        completion("# Base\n- Primera tanda."),
+        completion("# Base\n- Segunda tanda."),
+    ]);
+    let start = move |_: &Sessions, _: &Path| -> Result<Backend> {
+        Ok(Backend {
+            base: base.clone(),
+            server: None,
+        })
+    };
+    assert_eq!(run(&dir, &cfg, &deps(&home, &start)).unwrap().blocks, 1);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    // se reescribe el archivo (cambia head_hash) sumando un intercambio nuevo, aún activo
+    let repo = tmp.join("repo").to_string_lossy().to_string();
+    let rewritten = [
+        json!({"type":"system","subtype":"init","cwd":repo}),
+        json!({"type":"user","cwd":repo,"timestamp":"2026-12-05T10:00:00Z",
+            "message":{"content":"¿SQLite o Postgres? mi clave es sk-abcdefghijklmnop1234"}}),
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":"Propongo SQLite."}]}}),
+        json!({"type":"user","timestamp":"2026-12-05T10:01:00Z","message":{"content":"Dale, SQLite."}}),
+        json!({"type":"user","cwd":repo,"timestamp":"2026-12-05T10:10:00Z",
+            "message":{"content":"Agreguemos índices compuestos."}}),
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":"Índice listo."}]}}),
+    ];
+    let text: String = rewritten.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&path, text).unwrap();
+    let mtime = crate::memory::explore::modified(&path);
+
+    // pasa dos corridas en espera (aún no lleva 10 min quieta)
+    for wait in [10, 20] {
+        let mut d = deps(&home, &never);
+        d.now = mtime + wait;
+        assert_eq!(run(&dir, &cfg, &d).unwrap().status, RunStatus::Idle);
+    }
+
+    // tercera corrida tras quedar quieta: solo el intercambio nuevo debe llegar al modelo
+    let mut d = deps(&home, &start);
+    d.now = mtime + 700;
+    assert_eq!(run(&dir, &cfg, &d).unwrap().blocks, 1);
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        !calls[1].contains("Postgres"),
+        "reprocesó el intercambio viejo tras esperar en relectura: {}",
+        calls[1]
+    );
+    assert!(calls[1].contains("índices compuestos"));
+}
+
+#[test]
+fn interrupted_reread_with_pending_blocks_keeps_filtering_seen_messages() {
+    let tmp = TempPath::new("sess-repro-pending-reread");
+    let repo = tmp.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let claude_dir = tmp.join("home/.claude/projects/repo");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let cwd = repo.to_string_lossy().to_string();
+    let pad = "relleno ".repeat(2600);
+    let path = claude_dir.join("s.jsonl");
+
+    let e1_u = json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z",
+        "message":{"content":format!("viejo bloque uno {pad}")}});
+    let e1_a = json!({"type":"assistant","message":{"content":[{"type":"text","text":format!("resp uno {pad}")}]}});
+    let e2_u = json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:05:00Z",
+        "message":{"content":format!("viejo bloque dos {pad}")}});
+    let e2_a = json!({"type":"assistant","message":{"content":[{"type":"text","text":format!("resp dos {pad}")}]}});
+    std::fs::write(&path, format!("{e1_u}\n{e1_a}\n{e2_u}\n{e2_a}\n")).unwrap();
+
+    let home = tmp.join("home");
+    let dir = tmp.join("memory");
+    let mut cfg = config(&tmp);
+    cfg.while_away = false;
+    let (base, seen) = fake_server(vec![completion("nothing"); 10]);
+    let start = move |_: &Sessions, _: &Path| -> Result<Backend> {
+        Ok(Backend {
+            base: base.clone(),
+            server: None,
+        })
+    };
+    assert_eq!(run(&dir, &cfg, &deps(&home, &start)).unwrap().blocks, 2);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
+    // se reescribe con un bloque nuevo al principio y otro bloque nuevo al final, con max_blocks = 1
+    let n1_u = json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T09:50:00Z",
+        "message":{"content":format!("nuevo inicio {pad}")}});
+    let n1_a = json!({"type":"assistant","message":{"content":[{"type":"text","text":format!("resp inicio {pad}")}]}});
+    let n2_u = json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:15:00Z",
+        "message":{"content":format!("nuevo final {pad}")}});
+    let n2_a = json!({"type":"assistant","message":{"content":[{"type":"text","text":format!("resp final {pad}")}]}});
+    std::fs::write(
+        &path,
+        format!("{n1_u}\n{n1_a}\n{e1_u}\n{e1_a}\n{e2_u}\n{e2_a}\n{n2_u}\n{n2_a}\n"),
+    )
+    .unwrap();
+
+    cfg.max_blocks = 1;
+    let r1 = run(&dir, &cfg, &deps(&home, &start)).unwrap();
+    assert_eq!(r1.blocks, 1);
+    let r2 = run(&dir, &cfg, &deps(&home, &start)).unwrap();
+    assert_eq!(r2.blocks, 1);
+    assert_eq!(r2.pending, 0, "no deben quedar bloques viejos reencolados");
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert!(!calls[2].contains("viejo bloque") && !calls[3].contains("viejo bloque"));
+}
+
+#[test]
+fn reread_recognizes_censored_and_truncated_messages_and_grown_replies() {
+    let tmp = TempPath::new("sess-repro-redact-cut-grow");
+    let repo = tmp.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let claude_dir = tmp.join("home/.claude/projects/repo");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let cwd = repo.to_string_lossy().to_string();
+    let huge = format!("gigante {}", "palabra ".repeat(5200));
+    let path = claude_dir.join("s.jsonl");
+
+    let l1 = json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z",
+        "message":{"content":"secreto sk-abcdefghijklmnop1234"}});
+    let l2 = json!({"type":"assistant","timestamp":"2026-12-05T10:00:05Z",
+        "message":{"content":[{"type":"text","text":"Parte inicial."}]}});
+    let l3 = json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:01:00Z",
+        "message":{"content":huge}});
+    let l4 = json!({"type":"assistant","timestamp":"2026-12-05T10:01:05Z",
+        "message":{"content":[{"type":"text","text":"Recibido."}]}});
+    std::fs::write(&path, format!("{l1}\n{l2}\n{l3}\n{l4}\n")).unwrap();
+
+    let home = tmp.join("home");
+    let dir = tmp.join("memory");
+    let cfg = config(&tmp);
+    let (base, seen) = fake_server(vec![completion("nothing"); 10]);
+    let start = move |_: &Sessions, _: &Path| -> Result<Backend> {
+        Ok(Backend {
+            base: base.clone(),
+            server: None,
+        })
+    };
+    run(&dir, &cfg, &deps(&home, &start)).unwrap();
+    let before = seen.lock().unwrap().len();
+
+    // la primera respuesta creció con un segundo bloque de asistente y el archivo se reescribió
+    let head = json!({"type":"system","subtype":"init","cwd":cwd});
+    let l2_extra = json!({"type":"assistant","timestamp":"2026-12-05T10:00:06Z",
+        "message":{"content":[{"type":"text","text":"Ampliación nueva de la respuesta."}]}});
+    std::fs::write(
+        &path,
+        format!("{head}\n{l1}\n{l2}\n{l2_extra}\n{l3}\n{l4}\n"),
+    )
+    .unwrap();
+
+    run(&dir, &cfg, &deps(&home, &start)).unwrap();
+    let calls = seen.lock().unwrap();
+    assert_eq!(
+        calls.len(),
+        before + 1,
+        "solo debe enviarse la ampliación nueva"
+    );
+    let last_call = calls.last().unwrap();
+    assert!(last_call.contains("Ampliación nueva"));
+    assert!(!last_call.contains("Parte inicial."), "{last_call}");
+    assert!(!last_call.contains("[secret]"), "{last_call}");
+    assert!(!last_call.contains("gigante"), "{last_call}");
+}
+
+#[test]
+fn two_identical_undated_messages_in_one_source_are_both_kept_on_reread() {
+    let tmp = TempPath::new("sess-repro-undated-dup");
+    let repo = tmp.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let claude_dir = tmp.join("home/.claude/projects/repo");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let cwd = repo.to_string_lossy().to_string();
+    let path = claude_dir.join("s.jsonl");
+
+    let u = json!({"type":"user","cwd":cwd,"message":{"content":"seguí adelante"}});
+    let a1 = json!({"type":"assistant","message":{"content":[{"type":"text","text":"Primer paso hecho."}]}});
+    std::fs::write(&path, format!("{u}\n{a1}\n")).unwrap();
+
+    let home = tmp.join("home");
+    let dir = tmp.join("memory");
+    let cfg = config(&tmp);
+    let (base, seen) = fake_server(vec![completion("nothing"); 5]);
+    let start = move |_: &Sessions, _: &Path| -> Result<Backend> {
+        Ok(Backend {
+            base: base.clone(),
+            server: None,
+        })
+    };
+    run(&dir, &cfg, &deps(&home, &start)).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let head = json!({"type":"system","subtype":"init","cwd":cwd});
+    let a2 = json!({"type":"assistant","message":{"content":[{"type":"text","text":"Segundo paso hecho."}]}});
+    std::fs::write(&path, format!("{head}\n{u}\n{a1}\n{u}\n{a2}\n")).unwrap();
+
+    run(&dir, &cfg, &deps(&home, &start)).unwrap();
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[1].contains("seguí adelante") && calls[1].contains("Segundo paso hecho."),
+        "la segunda aparición sin fecha no debe omitirse: {}",
+        calls[1]
+    );
+}
+
+#[test]
+fn distinct_sessions_of_copilot_minimax_and_antigravity_have_distinct_ids() {
+    use crate::memory::history::{Agent, Source};
+    use crate::memory::sessions::readers::agents::session;
+
+    let session_id = |source: &Source| session(source.agent, source.path()).id;
+    let tmp = TempPath::new("sess-repro-ids");
+    let cop1 = Source::file(
+        Agent::Copilot,
+        tmp.join(".copilot/session-state/cop-1/events.jsonl"),
+    );
+    let cop2 = Source::file(
+        Agent::Copilot,
+        tmp.join(".copilot/session-state/cop-2/events.jsonl"),
+    );
+    assert_ne!(session_id(&cop1), session_id(&cop2));
+
+    let mm1_dir = tmp.join(".minimax/v2/sessions/2026/12/01/dir-1");
+    let mm2_dir = tmp.join(".minimax/v2/sessions/2026/12/01/dir-2");
+    std::fs::create_dir_all(&mm1_dir).unwrap();
+    std::fs::create_dir_all(&mm2_dir).unwrap();
+    std::fs::write(mm1_dir.join("manifest.json"), r#"{"sessionId":"mvs_1"}"#).unwrap();
+    std::fs::write(mm2_dir.join("manifest.json"), r#"{"sessionId":"mvs_2"}"#).unwrap();
+    let mm1 = Source::file(Agent::MiniMax, mm1_dir.join("messages.jsonl"));
+    let mm2 = Source::file(Agent::MiniMax, mm2_dir.join("messages.jsonl"));
+    assert_eq!(session_id(&mm1), "mvs_1");
+    assert_eq!(session_id(&mm2), "mvs_2");
+
+    let ag1 = Source::file(
+        Agent::Antigravity,
+        tmp.join(".gemini/antigravity/brain/conv-1/.system_generated/logs/transcript.jsonl"),
+    );
+    let ag2 = Source::file(
+        Agent::Antigravity,
+        tmp.join(".gemini/antigravity/brain/conv-2/.system_generated/logs/transcript.jsonl"),
+    );
+    assert_eq!(session_id(&ag1), "conv-1");
+    assert_eq!(session_id(&ag2), "conv-2");
+}
+
+#[test]
+fn source_with_two_projects_first_excluded_processes_only_the_second() {
+    let tmp = TempPath::new("sess-repro-two-projects");
+    let repo1 = tmp.join("repo1");
+    let repo2 = tmp.join("repo2");
+    std::fs::create_dir_all(repo1.join(".git")).unwrap();
+    std::fs::create_dir_all(repo2.join(".git")).unwrap();
+    let r1 = crate::stats::project_root(&repo1)
+        .to_string_lossy()
+        .to_string();
+    let r2 = crate::stats::project_root(&repo2)
+        .to_string_lossy()
+        .to_string();
+
+    let dir = tmp.join("memory");
+    {
+        let mut s = Store::open(&dir.join(DB)).unwrap();
+        s.write(|c| store::set_excluded(c, &r1, true)).unwrap();
+    }
+
+    let claude_dir = tmp.join("home/.claude/projects/mixed");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let lines = [
+        json!({"type":"user","cwd":r1,"timestamp":"2026-12-05T10:00:00Z",
+            "message":{"content":"Secreto del proyecto excluido"}}),
+        json!({"type":"assistant","cwd":r1,"message":{"content":[{"type":"text","text":"Omitir esto."}]}}),
+        json!({"type":"user","cwd":r2,"timestamp":"2026-12-05T10:05:00Z",
+            "message":{"content":"Usemos SQLite en repo2."}}),
+        json!({"type":"assistant","cwd":r2,"message":{"content":[{"type":"text","text":"Elegido SQLite en repo2."}]}}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(claude_dir.join("mixed.jsonl"), text).unwrap();
+
+    let home = tmp.join("home");
+    let cfg = config(&tmp);
+    let (base, seen) = fake_server(vec![completion("# Base\n- Se eligió `SQLite` en repo2.")]);
+    let start = move |_: &Sessions, _: &Path| -> Result<Backend> {
+        Ok(Backend {
+            base: base.clone(),
+            server: None,
+        })
+    };
+    let summary = run(&dir, &cfg, &deps(&home, &start)).unwrap();
+    assert_eq!((summary.blocks, summary.notes), (1, 1));
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].contains("excluido") && calls[0].contains("repo2"));
+
+    // el avance cubrió toda la fuente: la siguiente corrida no tiene nada pendiente
+    assert_eq!(
+        run(&dir, &cfg, &deps(&home, &never)).unwrap().status,
+        RunStatus::Idle
+    );
 }

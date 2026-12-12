@@ -1,6 +1,8 @@
 //! Bloques: tramos de una sesión que el modelo procesa de una vez. Se corta siempre antes de un
 //! mensaje del usuario: un intercambio no se parte, así el modelo ve la propuesta y la respuesta
 //! juntas.
+use std::collections::HashSet;
+
 use super::transcript::{Message, Role};
 
 /// Un tramo de sesión.
@@ -13,6 +15,26 @@ impl Block {
     pub fn words(&self) -> usize {
         self.messages.iter().map(|m| words(&m.text)).sum()
     }
+
+    /// El bloque solo con las intervenciones que empiezan en `offsets`.
+    pub fn only(&self, offsets: &HashSet<u64>, max_words: usize) -> Block {
+        let messages = self.messages.iter();
+        Block {
+            messages: messages
+                .filter_map(|m| m.only(|part| offsets.contains(&part.offset)))
+                .map(|m| trimmed(m, max_words))
+                .collect(),
+        }
+    }
+
+    /// Primera fecha conocida entre los mensajes del bloque, o vacío si ninguno tiene.
+    pub fn first_at(&self) -> &str {
+        self.messages
+            .iter()
+            .map(|m| m.at.as_str())
+            .find(|at| !at.is_empty())
+            .unwrap_or("")
+    }
 }
 
 /// Palabras de un texto (separadas por espacios; alcanza para topes y proporciones).
@@ -20,7 +42,7 @@ pub fn words(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
-/// Parte `messages` en bloques de hasta `max_words` palabras (un intercambio más largo queda
+/// Parte `messages` en bloques de una sola rama y hasta `max_words` palabras (un intercambio más largo queda
 /// solo, recortado).
 pub fn split(messages: &[Message], max_words: usize) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
@@ -28,16 +50,18 @@ pub fn split(messages: &[Message], max_words: usize) -> Vec<Block> {
     let mut count = 0;
     for exchange in exchanges(messages) {
         let size: usize = exchange.iter().map(|m| words(&m.text)).sum();
-        if !current.is_empty() && count + size > max_words {
+        // otra rama no continúa a esta: juntas parecerían una sola conversación
+        let other_branch = current
+            .first()
+            .is_some_and(|m| m.branch != exchange[0].branch);
+        if other_branch || (!current.is_empty() && count + size > max_words) {
             blocks.push(Block {
                 messages: std::mem::take(&mut current),
             });
             count = 0;
         }
         for m in exchange {
-            let mut m = m.clone();
-            // un solo mensaje enorme (un log pegado) no puede llenar la ventana del modelo
-            m.text = truncate_words(&m.text, max_words);
+            let m = trimmed(m.clone(), max_words);
             count += words(&m.text);
             current.push(m);
         }
@@ -48,12 +72,20 @@ pub fn split(messages: &[Message], max_words: usize) -> Vec<Block> {
     blocks
 }
 
-/// Grupos que empiezan en cada mensaje del usuario (o resumen) con las respuestas que siguen.
-fn exchanges(messages: &[Message]) -> Vec<&[Message]> {
+/// Un solo mensaje enorme (un log pegado) no puede llenar la ventana del modelo.
+fn trimmed(mut message: Message, max_words: usize) -> Message {
+    message.text = truncate_words(&message.text, max_words);
+    message
+}
+
+/// Grupos que empiezan en cada mensaje del usuario, o al cambiar de rama, con las respuestas que
+/// siguen.
+pub(super) fn exchanges(messages: &[Message]) -> Vec<&[Message]> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, m) in messages.iter().enumerate() {
-        if i > start && m.role != Role::Assistant {
+        let starts = m.role != Role::Assistant || m.branch != messages[start].branch;
+        if i > start && starts {
             out.push(&messages[start..i]);
             start = i;
         }
@@ -80,13 +112,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn msg(role: Role, text: &str) -> Message {
-        Message {
-            role,
-            text: text.to_owned(),
-            at: String::new(),
-            cwd: PathBuf::new(),
-            offset: 0,
-        }
+        Message::single(role, text, "", PathBuf::new(), 0)
     }
 
     #[test]

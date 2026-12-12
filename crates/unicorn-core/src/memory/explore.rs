@@ -124,9 +124,9 @@ fn learn_agents(
     report.phase(Phase::Agents, sources.len());
     let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
     for (i, source) in sources.iter().enumerate() {
-        report.step(&source.path.to_string_lossy(), i);
-        let key = source.path.to_string_lossy().to_string();
-        let head = history::head_hash(&source.path);
+        report.step(&source.path().to_string_lossy(), i);
+        let key = source.key();
+        let head = history::head_hash(source.path());
         let offset = match store::source(store.conn(), &key)? {
             Some((offset, hash)) if hash == head => offset,
             _ => 0,
@@ -134,7 +134,7 @@ fn learn_agents(
         let Ok((turns, new_offset)) = history::read(source, offset) else {
             continue;
         };
-        let when = modified(&source.path);
+        let when = modified(source.path());
         store.write(|c| {
             for turn in &turns {
                 if let Some(root) = learn_turn(c, turn, when)? {

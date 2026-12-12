@@ -1,16 +1,16 @@
-# Nueve fuentes adicionales para la memoria de sesiones
+# Ocho fuentes adicionales para la memoria de sesiones
 
-Estado `draft` · Explore confirmado, con una cuestión abierta · Revisada el 11 de diciembre de 2026
+Estado `done` · Explore confirmado · Archivada el 12 de diciembre de 2026, sin Devin Local
 
 ## Acuerdo y alcance
 
 Incorporar los siete clientes restantes del Manager (Pi, Cline, Hermes Agent, DAEX, Devin Local, OpenClaw y Zed), Copilot Chat de VS Code además de Copilot CLI y el almacén adicional de Cursor. El alcance confirmado se limita a memoria de sesiones. Quedan fuera la memoria de archivos, la captura de herramientas, nuevas integraciones del Manager, la importación remota y los formatos obsoletos.
 
-**Dependencia aprobada.** `ruzstd` 0.9.1 o posterior para leer Zed, con los motivos en [06](06-zed.md). La descarga se autoriza aparte al implementar.
+**Dependencia aprobada.** `ruzstd` 0.9.1 o posterior para leer Zed, con los motivos en [06](06-zed.md). Descarga autorizada por el usuario. También la usa OpenClaw, que comprime sus eventos largos.
 
-**Cuestión abierta.** Devin Local no tiene una muestra que pruebe que su almacén es el que describen terceros para la CLI. Bloquea solo 07.
+**Exclusión.** Devin Local (07) queda fuera de este cambio: no hay una muestra que pruebe cómo guarda el cliente que integra el Manager. No se implementó; sigue en los [pendientes](../../docs/index.md#pendientes-abiertos) y necesita un spec nuevo.
 
-**Autorización.** Solo especificación. Implementación y archivo sin autorizar.
+**Autorización.** Implementación autorizada por el usuario. Archivo autorizado por el usuario el 12 de diciembre de 2026, después de probar la versión compilada.
 
 ## Continuidad
 
@@ -38,13 +38,13 @@ Requiere los pasos 01 y 02 de la [deduplicación de sesiones](../2612112008-dedu
 
 | ID | Resultado | Requiere | Estado |
 |---|---|---|---|
-| 01 | [Pi y Cline](01-pi-cline.md) | Deduplicación 01 y 02 | pending |
-| 02 | [Hermes Agent y OpenClaw](02-hermes-openclaw.md) | 01 | pending |
-| 03 | [Copilot Chat de VS Code](03-vscode.md) | 01 | pending |
-| 04 | [Almacén adicional de Cursor](04-cursor.md) | 02 | pending |
-| 05 | [DAEX](05-daex.md) | 01 | pending |
-| 06 | [Zed](06-zed.md) | 02 | pending |
-| 07 | [Devin Local](07-devin.md) | 02 y muestra verificable | blocked |
+| 01 | [Pi y Cline](01-pi-cline.md) | Deduplicación 01 y 02 | done |
+| 02 | [Hermes Agent y OpenClaw](02-hermes-openclaw.md) | 01 | done |
+| 03 | [Copilot Chat de VS Code](03-vscode.md) | 01 | done |
+| 04 | [Almacén adicional de Cursor](04-cursor.md) | 02 | done |
+| 05 | [DAEX](05-daex.md) | 01 | done |
+| 06 | [Zed](06-zed.md) | 02 | done |
+| 07 | [Devin Local](07-devin.md) | 02 y muestra verificable | excluido |
 
 ## Matriz de verificación por fuente
 
@@ -61,4 +61,12 @@ Reutilizar la infraestructura de `sessions/opencode.rs::root_sessions_are_read_f
 
 Antes de cerrar, ejecutar las verificaciones Rust de [AGENTS.md](../../../AGENTS.md), comprobar rutas de Windows, Linux y macOS y probar juntos los diez lectores actuales y los nuevos. Confirmar que la exploración histórica de archivos sigue limitada a Claude Code y Codex. Registrar por fuente versión, plataforma y si la evidencia es sintética o real. Actualizar el inventario de `.litespec/docs/estado.md` y la cobertura de `.litespec/docs/index.md`. No descargar dependencias ni consultar chats personales sin autorización.
 
-Pendiente de medir: cobertura con sesiones reales, atribuciones incorrectas, omisiones, duplicados, y duración y memoria de una pasada con y sin cambios. No se han ejecutado pruebas de implementación. Siguiente acción: iniciar 01 tras la autorización y el paso 02 de la deduplicación. Conseguir en paralelo la evidencia de Devin Local.
+**Resultado** (12 de diciembre de 2026, Windows). `cargo fmt`, `cargo clippy -D warnings` y `cargo test --workspace` pasan, con los diez lectores anteriores y los nuevos. Toda la evidencia de las fuentes nuevas es sintética. La exploración de archivos sigue limitada a Claude Code y Codex.
+
+**Organización del código** (12 de diciembre de 2026, pedida por el usuario). `sessions/transcript.rs` quedó con los mensajes y su limpieza; `sessions/readers/` ubica y lee todos los clientes, también los diez anteriores; `history.rs`, con lo común y la memoria de archivos. Elegir lector nombra todos los agentes: uno nuevo sin lector no compila. Reemplaza la ubicación de archivos que describen los pasos.
+
+**Prueba del usuario** (12 de diciembre de 2026). Compiló la versión nueva y la encontró funcionando. No se registró con qué clientes.
+
+**Documentación.** `memoria.md` (agentes, identidad, límites, pendientes), `estado.md` (inventario), `index.md` (cobertura y pendientes), `benchmarks.md` (diagnóstico) y los README.
+
+Pendiente de medir: cobertura con sesiones reales, atribuciones incorrectas, omisiones, duplicados, duración y memoria de una pasada con y sin cambios, y tamaño que suma `ruzstd`. Pendiente de verificar: Linux y macOS.

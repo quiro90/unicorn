@@ -217,7 +217,7 @@ fn rounds(
                 blocks: tally.blocks,
             }
         );
-        summary.pending = blocks_in(&ready) - tally.blocks - tally.failed;
+        summary.pending = blocks_in(&ready) - tally.blocks - tally.failed - tally.known;
         summary.add(&tally);
         // un bloque fallido espera a la próxima corrida: no se insiste con más tandas
         if tally.failed > 0 {

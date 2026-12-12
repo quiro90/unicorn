@@ -1,23 +1,23 @@
 //! Medición (`unicorn admin sessions-eval`): el mismo camino que la corrida real sobre
 //! sesiones elegidas, con una base nueva en la carpeta de salida (nunca toca la real). Deja
 //! `blocks.jsonl` (lo que se mandó, lo que respondió el modelo y los tiempos), `notes.md` (los
-//! temas como los mostraría `recall --history`), `grading.csv` para calificar a mano y los
-//! números para `report.md`.
+//! temas con todas sus notas), `grading.csv` para calificar a mano y los números para `report.md`.
 use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
 
-use super::super::history::{self, Source};
+use super::super::history::{self, Agent};
 use super::block;
 use super::llm::Chat;
 use super::pipeline::{self, Embed, Origin};
-use super::ready::{BLOCK_WORDS, session_id};
+use super::readers;
+use super::ready::BLOCK_WORDS;
 use super::redact::redact;
 use super::store::{self, Store};
 use super::topics;
-use super::transcript::{self, Message, Role};
+use super::transcript::{Message, Role};
 
 /// Bloques fallidos seguidos tras los que la medición se corta.
 const MAX_FAILED_IN_A_ROW: usize = 2;
@@ -104,13 +104,17 @@ pub fn evaluate(
         ..Summary::default()
     };
     let mut failed_in_a_row = 0;
-    'sessions: for (source, messages) in &chosen {
-        let session = session_id(source);
+    'sessions: for Chosen {
+        agent,
+        session,
+        messages,
+    } in &chosen
+    {
         summary.sessions.push(session.clone());
         let blocks = block::split(messages, BLOCK_WORDS);
         let origin = Origin {
-            agent: source.agent.name(),
-            session: &session,
+            agent: agent.name(),
+            session,
         };
         for (n, block) in blocks.iter().enumerate() {
             let out = pipeline::extract_block(block, &origin, chat, embed, opts.distill);
@@ -140,7 +144,7 @@ pub fn evaluate(
                 .predicted_per_second
                 .extend(out.predicted_per_second);
             let log = BlockLog {
-                session: &session,
+                session,
                 block: n + 1,
                 words: block.words(),
                 words_sent: out.words_sent,
@@ -188,7 +192,7 @@ pub fn evaluate(
     Ok(summary)
 }
 
-/// Todos los temas de la medición, con historial.
+/// Todos los temas de la medición.
 fn all_topics(store: &Store, project: i64) -> Result<Vec<topics::TopicView>> {
     let ids: Vec<i64> = {
         let mut stmt = store
@@ -199,7 +203,7 @@ fn all_topics(store: &Store, project: i64) -> Result<Vec<topics::TopicView>> {
     };
     let mut out = Vec::new();
     for id in ids {
-        out.extend(topics::view(store.conn(), id, true)?);
+        out.extend(topics::view(store.conn(), id)?);
     }
     Ok(out)
 }
@@ -225,7 +229,7 @@ fn count(views: &[topics::TopicView], s: &mut Summary) {
         .sum();
 }
 
-/// `notes.md`: cada tema con sus notas, como las traería `recall --history`.
+/// `notes.md`: cada tema con todas sus notas.
 fn render(views: &[topics::TopicView]) -> String {
     let mut out = String::new();
     for v in views {
@@ -244,8 +248,7 @@ fn render(views: &[topics::TopicView]) -> String {
                 short(&n.session)
             ));
             for l in &n.lines {
-                let mark = if l.replaced { " (replaced)" } else { "" };
-                out.push_str(&format!("- {}{mark}\n", l.text));
+                out.push_str(&format!("- {}\n", l.text));
             }
             if !n.unverified.is_empty() {
                 out.push_str(&format!(
@@ -293,19 +296,31 @@ fn csv_cell(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
-/// Historiales elegidos con sus mensajes (ya censurados), en orden cronológico.
-fn choose_sessions(opts: &Options) -> Result<Vec<(Source, Vec<Message>)>> {
-    let mut sources = history::discover(&opts.home, &history::real_env);
+/// Un historial elegido, con sus mensajes ya censurados.
+struct Chosen {
+    agent: Agent,
+    session: String,
+    messages: Vec<Message>,
+}
+
+/// Los historiales elegidos, en orden cronológico.
+fn choose_sessions(opts: &Options) -> Result<Vec<Chosen>> {
+    let mut sources = readers::discover(&opts.home, &history::real_env);
     // las más recientes primero: sin lista explícita se leen solo hasta juntar `last`
-    sources.sort_by_key(|s| std::cmp::Reverse(super::super::explore::modified(&s.path)));
+    sources.sort_by_key(|s| std::cmp::Reverse(readers::stamp(s).map(|(_, modified)| modified)));
     let root = opts.project.as_deref().map(crate::stats::project_root);
     let mut chosen = Vec::new();
     for source in sources {
-        let id = session_id(&source);
-        if !opts.sessions.is_empty() && !opts.sessions.iter().any(|s| id.contains(s.as_str())) {
+        // un historial a medio escribir o de otra versión no corta la medición
+        let Ok(read) = readers::read(&source, 0) else {
+            continue;
+        };
+        let session = read.session.id;
+        let is_named = |name: &String| session.contains(name.as_str());
+        if !opts.sessions.is_empty() && !opts.sessions.iter().any(is_named) {
             continue;
         }
-        let (mut messages, _) = transcript::read(&source, 0)?;
+        let mut messages = read.messages;
         let users = messages.iter().filter(|m| m.role == Role::User).count();
         if users < MIN_USER_MESSAGES {
             continue;
@@ -321,12 +336,16 @@ fn choose_sessions(opts: &Options) -> Result<Vec<(Source, Vec<Message>)>> {
         for m in &mut messages {
             m.text = redact(&m.text);
         }
-        chosen.push((source, messages));
+        chosen.push(Chosen {
+            agent: source.agent,
+            session,
+            messages,
+        });
         if opts.sessions.is_empty() && chosen.len() >= opts.last {
             break;
         }
     }
-    chosen.sort_by(|a, b| first_at(&a.1).cmp(first_at(&b.1)));
+    chosen.sort_by(|a, b| first_at(&a.messages).cmp(first_at(&b.messages)));
     Ok(chosen)
 }
 

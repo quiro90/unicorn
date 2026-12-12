@@ -5,18 +5,20 @@
 //! una tarea programada) lee los historiales, los parte en bloques, le pide a un modelo local
 //! (`llama-server`) una memoria breve en Markdown y la guarda por tema en `sessions.db`. El LLM
 //! corre solo ahí, en segundo plano; en caliente, `recall` lee la base sin LLM.
-mod agents;
 mod block;
 pub mod calibrate;
+pub mod duplicates;
 pub mod edit;
 pub mod eval;
 pub mod extract;
+pub mod identity;
+mod lines;
 pub mod llm;
 mod model;
-pub(crate) mod opencode;
 pub mod pace;
 mod pipeline;
 mod plan;
+mod readers;
 mod ready;
 pub mod recall;
 mod redact;
@@ -28,4 +30,4 @@ pub mod store;
 pub mod topics;
 mod transcript;
 
-pub(crate) use transcript::last_user_text;
+pub(crate) use readers::claude::last_user_text;

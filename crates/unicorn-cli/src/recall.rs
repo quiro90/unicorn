@@ -22,9 +22,6 @@ pub struct RecallArgs {
     /// Proyecto que va primero (por defecto, el de la carpeta actual); los demás van después.
     #[arg(long)]
     project: Option<PathBuf>,
-    /// Mostrar también lo que fue reemplazado.
-    #[arg(long)]
-    history: bool,
 }
 
 pub fn run(a: RecallArgs) -> Result<String> {
@@ -55,7 +52,6 @@ pub fn run(a: RecallArgs) -> Result<String> {
         since,
         until,
         project: &root,
-        history: a.history,
         session: &session,
         limits: config.recall,
         output: config.output,

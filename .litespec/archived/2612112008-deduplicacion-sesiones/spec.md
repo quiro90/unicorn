@@ -1,6 +1,6 @@
 # Memoria de sesiones sin copias del mismo acontecimiento
 
-Estado `ready` · Explore confirmado · Revisada el 11 de diciembre de 2026
+Estado `done` · Explore confirmado · Cerrada el 12 de diciembre de 2026
 
 ## Acuerdo y alcance
 
@@ -16,7 +16,7 @@ En el Manager, «Analizar duplicados» junto a «Procesar ahora», dentro de «P
 - El análisis manual distingue grupos *comprobados*, preseleccionados, y *posibles*, desmarcados. Un grupo posible tiene el mismo texto normalizado sin vínculo demostrable. Combinarlo conserva todas las fechas y orígenes. La similitud no propone grupos.
 - El aviso de pendientes al iniciar sesión mira solo la nota más reciente de cada tema. No oculta nada en `recall`.
 
-**Autorización.** Solo especificación. Implementación y archivo sin autorizar.
+**Autorización.** Implementación autorizada por el usuario (pasos 01–04 y spec de fuentes). Archivo autorizado el 2026-12-12 («puedes archivar»), después de probar la versión compilada.
 
 ## Continuidad
 
@@ -57,10 +57,10 @@ Un mensaje copiado con identidad demostrada se extrae una sola vez y conserva to
 
 | ID | Resultado | Requiere | Estado |
 |---|---|---|---|
-| 01 | [Historial completo, sin reemplazo por similitud](01-historial.md) | Ninguno | pending |
-| 02 | [Identidad por mensaje antes de extraer](02-identidad.md) | 01 | pending |
-| 03 | [Análisis de notas guardadas y combinación](03-analisis.md) | 02 | pending |
-| 04 | [Acciones, resumen y detalle en «Procesar»](04-procesar.md) | 03 | pending |
+| 01 | [Historial completo, sin reemplazo por similitud](01-historial.md) | Ninguno | done |
+| 02 | [Identidad por mensaje antes de extraer](02-identidad.md) | 01 | done |
+| 03 | [Análisis de notas guardadas y combinación](03-analisis.md) | 02 | done |
+| 04 | [Acciones, resumen y detalle en «Procesar»](04-procesar.md) | 03 | done |
 
 La ampliación de fuentes requiere 01 y 02, no 03 ni 04.
 
@@ -75,4 +75,19 @@ Pendiente de medir, comparando con el procesamiento actual:
 - cuánto llenan las líneas casi iguales las cinco que `recall` muestra por tema;
 - temas completos borrados por limpieza, ahora que no existe el escalón previo de líneas reemplazadas.
 
-Si alguna de las dos últimas mediciones empeora la recuperación, presentar opciones antes de cambiar el comportamiento. Ninguna medición ni prueba de implementación realizada. Próximo paso tras autorización de implementación: 01.
+Si alguna de las dos últimas mediciones empeora la recuperación, presentar opciones antes de cambiar el comportamiento. Ninguna medición realizada: quedan como pendientes en [memoria.md](../../docs/memoria.md#mejoras-posibles).
+
+## Cierre
+
+**Resultado.** Los cuatro pasos están implementados. En la revisión final se corrigió lo siguiente:
+
+- la marca «sin verificar» se perdía al combinar juntos un grupo comprobado y uno posible del mismo texto;
+- la limpieza podía borrar todos los temas por el tamaño del registro de mensajes, que ahora no cuenta para el tope. El archivo puede pasarlo con muchísimas conversaciones;
+- `recall` leía los orígenes combinados una vez por tema y ahora los lee una sola vez;
+- los orígenes de una línea y la regla «sin verificar» pasaron a `lines.rs`, sin dependencia entre `topics.rs` y `duplicates.rs`.
+
+**Verificación (2026-12-12, Windows).** Formato, `clippy` y pruebas de Rust, Go y frontend, sin fallos, sobre el árbol que incluye la ampliación de fuentes. No se ejecutó `npm ci` ni se probó en Linux o macOS.
+
+**Documentación.** Actualizada en `.litespec/docs/`: `memoria.md`, `estado.md`, `cli.md` e `instalador.md`.
+
+**Mejoras posibles, sin hacer.** Dividir `ready::classify`, mostrar en el resumen de la corrida las copias omitidas y avisar en el Manager que el análisis quedó viejo después de editar o borrar un tema.

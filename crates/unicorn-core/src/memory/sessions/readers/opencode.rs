@@ -2,70 +2,70 @@
 //! Windows el 2026-12-07): `session_v2` (con `directory`, la carpeta del proyecto),
 //! `session_message` (un registro por mensaje, numerado con `seq`; el texto del usuario va en
 //! `data.text`) y `session_part` (las partes del asistente: solo cuentan las `text`). Se abre en
-//! solo lectura. Cada sesión raíz es un historial con ruta virtual `<opencode.db>#<id>` y su
-//! avance es el próximo `seq`, no bytes. Sin las tablas v2 (OpenCode 1.x) no hay nada que leer.
+//! solo lectura. Cada sesión raíz es un historial y su avance es el próximo `seq`, no bytes. Sin las tablas v2 (OpenCode 1.x) no hay nada que leer.
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
-use super::super::history::{Agent, Source};
-use super::agents::{iso_from_millis, read_only};
-use super::transcript::{self, Message, Role};
+use super::super::transcript::{self, Message, Part, Role, SessionInfo, Transcript};
+use super::sqlite;
+use crate::calendar::iso_from_millis;
+use crate::memory::history::{Agent, DbSession, Env, Source};
 
-/// Separa la base del id de sesión en la ruta virtual.
-const SEP: char = '#';
-
-/// Las sesiones raíz sin archivar (las hijas son subagentes).
-pub(crate) fn sources(db: &Path) -> Vec<Source> {
-    let Some(conn) = read_only(db) else {
-        return vec![];
-    };
-    let sql = "SELECT id FROM session_v2 WHERE parent_id IS NULL AND time_archived IS NULL";
-    let Ok(mut stmt) = conn.prepare(sql) else {
-        return vec![];
-    };
-    let ids: Vec<String> = stmt
-        .query_map([], |r| r.get(0))
-        .map(|rows| rows.filter_map(Result::ok).collect())
-        .unwrap_or_default();
-    ids.into_iter()
-        .map(|id| Source {
-            agent: Agent::OpenCode,
-            path: PathBuf::from(format!("{}{SEP}{id}", db.display())),
-        })
-        .collect()
+pub fn sources(home: &Path, env: Env) -> Vec<Source> {
+    sessions(&database(home, env))
 }
 
-/// Tamaño (el próximo `seq`) y fecha (segundos) de la sesión.
-pub(super) fn stamp(source: &Source) -> Option<(u64, u64)> {
-    let (db, id) = split(source)?;
-    let (updated, end): (i64, i64) = read_only(&db)?
-        .query_row(
-            "SELECT s.time_updated,
-                    (SELECT coalesce(max(seq), -1) + 1 FROM session_message WHERE session_id = s.id)
-             FROM session_v2 s WHERE s.id = ?1",
-            [&id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok()?;
-    Some((end.max(0) as u64, updated.max(0) as u64 / 1000))
+/// La base de OpenCode: `$XDG_DATA_HOME/opencode` o `~/.local/share/opencode` (también en
+/// Windows); si no está, `%LOCALAPPDATA%\opencode`.
+fn database(home: &Path, env: Env) -> PathBuf {
+    let data = env("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local").join("share"));
+    let db = data.join("opencode").join("opencode.db");
+    match env("LOCALAPPDATA") {
+        Some(local) if !db.is_file() => local.join("opencode").join("opencode.db"),
+        _ => db,
+    }
 }
 
-/// El id no cambia: una sesión nunca se «reemplaza».
-pub(super) fn head_hash(source: &Source) -> u64 {
-    let id = split(source).map(|(_, id)| id).unwrap_or_default();
-    xxhash_rust::xxh3::xxh3_64(id.as_bytes())
+/// Las sesiones raíz sin archivar (las hijas son subagentes). El tamaño es el próximo `seq`.
+fn sessions(db: &Path) -> Vec<Source> {
+    let sql = "SELECT s.id, coalesce(max(m.seq), -1) + 1, s.time_updated / 1000, s.directory
+               FROM session_v2 s LEFT JOIN session_message m ON m.session_id = s.id
+               WHERE s.parent_id IS NULL AND s.time_archived IS NULL
+               GROUP BY s.id";
+    sqlite::sessions(Agent::OpenCode, db, sql, &|_| true)
 }
 
-/// Los mensajes desde el `seq` `offset` y el próximo `seq`.
-pub(super) fn read(source: &Source, offset: u64) -> std::io::Result<(Vec<Message>, u64)> {
-    let (db, id) = split(source).ok_or_else(|| std::io::Error::other("not an OpenCode session"))?;
-    let conn = read_only(&db).ok_or_else(|| std::io::Error::other("opencode.db unreadable"))?;
-    messages(&conn, &id, offset).map_err(std::io::Error::other)
+/// Los mensajes desde el `seq` `offset`, el próximo `seq` y la sesión.
+pub fn read(source: &DbSession, offset: u64) -> std::io::Result<Transcript> {
+    let conn = sqlite::open(&source.db)?;
+    let id = &source.id;
+    let parent = forked_from(&conn, id);
+    let (messages, end) =
+        messages(&conn, id, offset, parent.is_some()).map_err(std::io::Error::other)?;
+    Ok(Transcript {
+        session: SessionInfo::registered(id.clone()).linked(Agent::OpenCode, parent),
+        messages,
+        start: offset,
+        end,
+    })
 }
 
-fn messages(conn: &Connection, id: &str, offset: u64) -> rusqlite::Result<(Vec<Message>, u64)> {
+/// La sesión de la que se bifurcó; `None` si no es una bifurcación o la base no tiene la columna.
+fn forked_from(conn: &Connection, id: &str) -> Option<String> {
+    let sql = "SELECT fork_session_id FROM session_v2 WHERE id = ?1";
+    conn.query_row(sql, [id], |r| r.get::<_, Option<String>>(0))
+        .ok()?
+        .filter(|parent| !parent.is_empty())
+}
+
+fn messages(
+    conn: &Connection,
+    id: &str,
+    offset: u64,
+    forked: bool,
+) -> rusqlite::Result<(Vec<Message>, u64)> {
     let cwd: String = conn.query_row(
         "SELECT directory FROM session_v2 WHERE id = ?1",
         [id],
@@ -108,7 +108,16 @@ fn messages(conn: &Connection, id: &str, offset: u64) -> rusqlite::Result<(Vec<M
             .and_then(Value::as_u64)
             .map(iso_from_millis)
             .unwrap_or_default();
-        transcript::push(&mut out, role, &text, at, &cwd, seq);
+        let part = Part {
+            text,
+            at,
+            offset: seq,
+            origin_session: id.to_owned(),
+            // al bifurcar, los mensajes copiados reciben otro ID que no dice de cuál salieron:
+            // sin ID, la identidad los compara con los de la sesión vinculada
+            msg_id: (!forked).then_some(message),
+        };
+        transcript::push(&mut out, role, &cwd, part);
     }
     Ok((out, end))
 }
@@ -128,14 +137,9 @@ fn part_texts(conn: &Connection, message: &str) -> rusqlite::Result<String> {
     Ok(texts.join("\n\n"))
 }
 
-fn split(source: &Source) -> Option<(PathBuf, String)> {
-    let path = source.path.to_string_lossy();
-    let (db, id) = path.rsplit_once(SEP)?;
-    Some((PathBuf::from(db), id.to_owned()))
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::{read as read_source, stamp};
     use super::*;
     use crate::test_util::TempPath;
 
@@ -169,11 +173,13 @@ mod tests {
     fn root_sessions_are_read_from_the_last_seq() {
         let tmp = TempPath::new("opencode-read");
         let db = base(&tmp);
-        let found = sources(&db);
+        let found = sessions(&db);
         assert_eq!(found.len(), 1);
         let source = &found[0];
         assert_eq!(stamp(source), Some((8, 1_796_079_736)));
-        let (got, end) = read(source, 0).unwrap();
+        let Transcript {
+            messages: got, end, ..
+        } = read_source(source, 0).unwrap();
         let pairs: Vec<(Role, &str)> = got.iter().map(|m| (m.role, m.text.as_str())).collect();
         assert_eq!(
             pairs,
@@ -183,27 +189,27 @@ mod tests {
         assert_eq!(got[0].cwd, PathBuf::from("/repo"));
         assert_eq!(got[0].at, "2026-11-30T23:02:16.480Z");
         // desde el próximo seq no hay nada nuevo; uno más aparece solo
-        assert!(read(source, end).unwrap().0.is_empty());
+        assert!(read_source(source, end).unwrap().messages.is_empty());
         let c = Connection::open(&db).unwrap();
         c.execute(
             "INSERT INTO session_message VALUES('m4', 'ses_a', 'user', 8, '{\"text\":\"y el login\"}')",
             [],
         )
         .unwrap();
-        let (more, _) = read(source, end).unwrap();
+        let more = read_source(source, end).unwrap().messages;
         assert_eq!(more[0].text, "y el login");
     }
 
     #[test]
     fn a_missing_or_old_base_has_nothing() {
         let tmp = TempPath::new("opencode-none");
-        assert!(sources(&tmp.join("opencode.db")).is_empty());
+        assert!(sessions(&tmp.join("opencode.db")).is_empty());
         std::fs::create_dir_all(&*tmp).unwrap();
         let db = tmp.join("v1.db");
         Connection::open(&db)
             .unwrap()
             .execute_batch("CREATE TABLE session(id TEXT)")
             .unwrap();
-        assert!(sources(&db).is_empty());
+        assert!(sessions(&db).is_empty());
     }
 }

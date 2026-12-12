@@ -164,3 +164,53 @@ func TestSessionsEditErrorsFromTheBinaryReachTheWindow(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 }
+
+func TestSessionsDuplicatesAreReadAndOnlyTheChosenOnesCombine(t *testing.T) {
+	fake := &fakeMemory{reply: map[string]string{
+		"sessions-duplicates": `{"notes":3,"redundant":1,"groups":[{"fingerprint":"00ab","kind":"possible",
+			"project":"C:/p","topic":"Base","lines":[{"id":1,"text":"Se activó WAL.","origins":[
+			{"at":"","agent":"claude","session":"s1"}]},{"id":2,"text":"Se activó WAL","origins":[]}]}]}`,
+		"sessions-combine": `{"removed":1}`,
+	}}
+	s := memoryService(t, fake)
+	found, err := s.SessionsDuplicates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := found.Groups[0]
+	if found.Notes != 3 || found.Redundant != 1 || group.Kind != "possible" || group.Lines[0].Origins[0].Agent != "claude" {
+		t.Fatalf("análisis mal leído: %+v", found)
+	}
+	if removed, err := s.SessionsCombine([]string{group.Fingerprint, "00cd"}); err != nil || removed != 1 {
+		t.Fatalf("quitó %d, error %v", removed, err)
+	}
+	want := [][]string{{"memory", "sessions-duplicates"}, {"memory", "sessions-combine", "--groups", "00ab", "00cd"}}
+	if !slices.EqualFunc(fake.calls, want, slices.Equal) {
+		t.Fatalf("comandos %q, quería %q", fake.calls, want)
+	}
+	if _, err := s.SessionsCombine(make([]string, maxCombined+1)); err == nil || len(fake.calls) != 2 {
+		t.Fatalf("una selección enorme no tiene que llegar al binario: error %v, %d llamadas", err, len(fake.calls))
+	}
+}
+
+func TestSessionsDuplicatesErrorsReachTheWindowAndCanBeRetried(t *testing.T) {
+	fail := true
+	env, _ := testEnvironment(t)
+	env.cli = cliRunner{run: func(string, ...string) ([]byte, error) {
+		if fail {
+			return nil, errors.New("the memory changed since the analysis; analyze again")
+		}
+		return []byte(`{"removed":2}`), nil
+	}}
+	s := newManagerService(env, func(string, any) {})
+	if _, err := s.SessionsDuplicates(); err == nil {
+		t.Fatal("un error de lectura no es una memoria vacía")
+	}
+	if _, err := s.SessionsCombine([]string{"a"}); err == nil || !strings.Contains(err.Error(), "analyze again") {
+		t.Fatalf("error %v", err)
+	}
+	fail = false
+	if removed, err := s.SessionsCombine([]string{"a"}); err != nil || removed != 2 {
+		t.Fatalf("quitó %d, error %v", removed, err)
+	}
+}

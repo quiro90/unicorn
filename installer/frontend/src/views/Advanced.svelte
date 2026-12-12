@@ -384,7 +384,7 @@
       <div class="list">
         {@render choice('interval', ['Cada cuánto procesa', 'How often it runs'], ['Cada cuántos minutos se procesan las conversaciones que quedaron quietas.', 'Every how many minutes the conversations that went quiet are processed.'],
           SESSION_INTERVALS, 'min')}
-        {@render numberRow('budget', SESSION_BUDGET, ['Tope de espacio', 'Space limit'], ['Cuánto pueden ocupar las notas. Al pasar el 90 % se olvida primero lo reemplazado y lo menos usado.', 'How much the notes may take. Past 90%, what was replaced and the least used go first.'],
+        {@render numberRow('budget', SESSION_BUDGET, ['Tope de espacio', 'Space limit'], ['Cuánto pueden ocupar las notas. Al pasar el 90 % se olvida primero lo menos usado.', 'How much the notes may take. Past 90%, the least used goes first.'],
           'MB')}
         {@render toggleRow('whileAway', 'sessions.while_away', ['Seguir procesando cuando no uso la PC', 'Keep processing while I am away'],
           ['Si la PC lleva 10 minutos sin uso y está enchufada, sigue con lo pendiente sin esperar a la próxima corrida. Al volver, termina el bloque en curso y se detiene.',

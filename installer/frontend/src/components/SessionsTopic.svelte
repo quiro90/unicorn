@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Un tema de la memoria de sesiones con sus notas. Se corrigen el título y las líneas vigentes
-  // de una nota, una cosa a la vez; lo demás (fechas, fuentes, líneas reemplazadas) solo se ve.
-  // Las reglas (vacío, largo, qué línea se puede tocar) son del núcleo (`sessions-edit`); acá solo
-  // se arma el cambio. Cuándo se guarda y el Deshacer los decide quien lo abre (`onsave`).
+  // Un tema de la memoria de sesiones con sus notas. Se corrigen el título y las líneas de una
+  // nota, una cosa a la vez; lo demás (fechas, fuentes, etiquetas) solo se ve. Las reglas (vacío,
+  // largo, qué línea se puede tocar) son del núcleo (`sessions-edit`); acá solo se arma el cambio.
+  // Cuándo se guarda y el Deshacer los decide quien lo abre (`onsave`).
   import { app } from '../lib/app.svelte'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { SessionsLineEdit, SessionsNote, SessionsTopicView } from '../../bindings/github.com/quiro90/unicorn/installer'
@@ -25,9 +25,8 @@
   const locked = $derived(busy || editing !== null)
 
   const editingNote = (id: number) => editing?.kind === 'note' && editing.id === id
-  const current = (n: SessionsNote) => (n.lines ?? []).filter((l) => !l.replaced)
   // las líneas que cambiaron; un texto vacío borra la línea
-  const changed = (n: SessionsNote) => current(n).flatMap((l) => {
+  const changed = (n: SessionsNote) => (n.lines ?? []).flatMap((l) => {
     const text = draftLines.find((d) => d.id === l.id)?.text.trim() ?? l.text
     return text === l.text ? [] : [{ id: l.id, text }]
   })
@@ -39,7 +38,7 @@
   }
 
   function editNote(n: SessionsNote) {
-    draftLines = current(n).map((l) => ({ id: l.id, text: l.text }))
+    draftLines = (n.lines ?? []).map((l) => ({ id: l.id, text: l.text }))
     editing = { kind: 'note', id: n.id }
   }
 
@@ -94,7 +93,7 @@
     {@const open = editingNote(n.id)}
     <div class="note">
       <div class="note-head">
-        <small>{n.at} · {n.agent} · <span class="mono">{n.session}</span></small>
+        <small>{n.at || app.t('Sin fecha', 'No date')} · {n.agent} · <span class="mono">{n.session}</span></small>
         <span class="tools">
           {#if open}
             {@render confirm(() => saveNote(n), savable(n))}
@@ -106,11 +105,15 @@
       </div>
       <ul>
         {#each n.lines ?? [] as l (l.id)}
-          {@const i = open && !l.replaced ? draftLines.findIndex((d) => d.id === l.id) : -1}
-          <li class:replaced={l.replaced}>
+          {@const i = open ? draftLines.findIndex((d) => d.id === l.id) : -1}
+          <li>
             {#if i >= 0}
               <InlineEdit bind:value={draftLines[i].text} label={app.t('Línea de la nota', 'Note line')} focus={i === 0} onsave={() => saveNote(n)} oncancel={cancel} />
-            {:else}{l.text}{/if}
+            {:else}
+              {l.text}
+              {#if l.unverified}<span class="tag warn">{app.t('Sin verificar', 'Unverified')}</span>{/if}
+              {#each l.also ?? [] as o}<small class="also">{app.t('También', 'Also')}: {o.at || app.t('Sin fecha', 'No date')} · {o.agent} · <span class="mono">{o.session}</span></small>{/each}
+            {/if}
           </li>
         {/each}
       </ul>
@@ -139,5 +142,5 @@
   .tools { display: flex; gap: 6px; flex: none }
   .note ul { margin: 6px 0 0 18px; padding: 0 }
   .note li { margin: 3px 0 }
-  .replaced { text-decoration: line-through; color: var(--muted) }
+  .also { display: block; color: var(--muted) }
 </style>

@@ -327,6 +327,164 @@ fn searches_leave_memory_events_without_their_text_and_forget_all_empties_them()
     assert!(!home.0.join("memory/events.jsonl").exists());
 }
 
+#[test]
+fn session_reads_do_not_discard_an_older_database() {
+    struct LegacySessions;
+    impl unicorn_core::memory::db::Schema for LegacySessions {
+        const SQL: &'static str = "CREATE TABLE legacy_notes(x INTEGER);";
+        const VERSION: i64 = 99;
+    }
+
+    let home = Home::new("sessions-old-db");
+    std::fs::write(
+        home.0.join("unicorn.toml"),
+        "[ui]\nlanguage = \"es\"\n[sessions]\nenabled = true\n",
+    )
+    .unwrap();
+    let mem_dir = home.0.join("memory");
+    let db_path = mem_dir.join("sessions.db");
+    {
+        let mut old = unicorn_core::memory::db::Db::<LegacySessions>::open(&db_path).unwrap();
+        old.write(|c| Ok(c.execute("INSERT INTO legacy_notes(x) VALUES (7)", [])?))
+            .unwrap();
+    }
+    let rel_path = mem_dir.join("relations.db");
+    std::fs::write(&rel_path, "relaciones").unwrap();
+
+    let recall = home.run(&["recall", "sqlite"]);
+    assert_eq!(recall, "no session memory yet\n");
+    let help = home.run(&["recall", "--help"]);
+    assert!(!help.contains("--history"), "{help}");
+    let rejected = Command::new(cargo_bin("unicorn"))
+        .args(["recall", "sqlite", "--history"])
+        .current_dir(fixture())
+        .env("UNICORN_HOME", &home.0)
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    let list = home.run(&["memory", "sessions-list", "--project", "/r"]);
+    assert!(list.contains("\"total\":0"), "{list}");
+    let topic = home.run(&["memory", "sessions-topic", "--id", "1"]);
+    assert_eq!(topic.trim(), "null");
+
+    // ninguna lectura tocó ni descartó la base vieja
+    let still_old = unicorn_core::memory::db::Db::<LegacySessions>::open_existing(
+        &db_path,
+        std::time::Duration::from_millis(50),
+    );
+    assert!(
+        still_old.is_some(),
+        "una lectura descartó o reescribió sessions.db de otra versión"
+    );
+    assert_eq!(std::fs::read_to_string(&rel_path).unwrap(), "relaciones");
+}
+
+#[test]
+fn duplicates_are_analyzed_without_writing_and_only_the_chosen_ones_combine() {
+    use unicorn_core::memory::sessions::{extract::Note, store, topics};
+
+    let home = Home::new("sessions-duplicates");
+    let db = home.0.join("memory/sessions.db");
+    let analyze = || -> serde_json::Value {
+        serde_json::from_str(&home.run(&["memory", "sessions-duplicates"])).unwrap()
+    };
+    let combine = |groups: &[&str]| {
+        Command::new(cargo_bin("unicorn"))
+            .args(["memory", "sessions-combine", "--groups"])
+            .args(groups)
+            .current_dir(fixture())
+            .env("UNICORN_HOME", &home.0)
+            .output()
+            .unwrap()
+    };
+    // sin base: un resumen vacío, y no se crea
+    assert_eq!(analyze()["notes"], 0);
+    assert!(!combine(&["x"]).status.success());
+    assert!(!db.exists());
+
+    let mut base = store::Store::open(&db).unwrap();
+    base.write(|c| {
+        let project = store::project_id(c, "/r", true)?.unwrap();
+        for (day, line) in [
+            ("02", "Se activó WAL."),
+            ("04", "Única."),
+            ("09", "se activó WAL"),
+        ] {
+            let note = topics::NewNote {
+                note: Note {
+                    title: "Base".into(),
+                    lines: vec![line.into()],
+                    tags: vec!["sqlite".into()],
+                    ..Note::default()
+                },
+                block: None,
+                agent: "claude".into(),
+                session: "s1".into(),
+                at: format!("2026-12-{day}T10:00:00Z"),
+                offset: 0,
+                vector: None,
+                line_vectors: vec![],
+            };
+            topics::save(c, project, note, topics::JOIN)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let found = analyze();
+    assert_eq!(
+        (&found["notes"], &found["redundant"]),
+        (&3.into(), &1.into())
+    );
+    let group = &found["groups"][0];
+    assert_eq!(group["kind"], "possible");
+    assert_eq!(
+        (&group["project"], &group["topic"]),
+        (&"/r".into(), &"Base".into())
+    );
+    assert_eq!(
+        group["lines"][0]["origins"][0]["at"],
+        "2026-12-02T10:00:00Z"
+    );
+    assert_eq!(analyze(), found, "analizar no cambia nada");
+
+    let chosen = group["fingerprint"].as_str().unwrap();
+    // con una corrida en curso se analiza, pero no se combina
+    let lock = home.0.join("memory/sessions.lock");
+    std::fs::write(&lock, std::process::id().to_string()).unwrap();
+    assert_eq!(analyze(), found);
+    let running = combine(&[chosen]);
+    assert!(String::from_utf8_lossy(&running.stderr).contains("in progress"));
+    std::fs::remove_file(&lock).unwrap();
+
+    assert!(!combine(&[chosen, "inventada"]).status.success());
+    assert_eq!(analyze(), found);
+    let done = combine(&[chosen, chosen]);
+    assert_eq!(
+        String::from_utf8_lossy(&done.stdout).trim(),
+        r#"{"removed":1}"#
+    );
+    assert!(!combine(&[chosen]).status.success(), "doble envío");
+    assert_eq!(analyze()["groups"].as_array().unwrap().len(), 0);
+
+    // de otra versión: es un error, y sigue ahí
+    base.write(|c| Ok(c.pragma_update(None, "user_version", 99)?))
+        .unwrap();
+    drop(base);
+    for args in [
+        &["sessions-duplicates"][..],
+        &["sessions-combine", "--groups", "x"],
+    ] {
+        let out = Command::new(cargo_bin("unicorn"))
+            .arg("memory")
+            .args(args)
+            .current_dir(fixture())
+            .env("UNICORN_HOME", &home.0)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stderr).contains("another version"));
+    }
+}
+
 /// Un proyecto con `n` archivos de nombre largo, para que no entren todos en una página.
 fn many_files(home: &Home, n: usize) -> PathBuf {
     let root = home.0.join("proj");

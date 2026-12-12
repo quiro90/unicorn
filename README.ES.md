@@ -8,7 +8,7 @@
 
 El agente explora el proyecto con sus herramientas habituales, como `rg`, `find` y `cat`. Unicorn ordena los resultados por relevancia y entrega el código y las definiciones que ayudan a entenderlos, dentro de un presupuesto de tokens. En la web, busca fuentes y selecciona los pasajes que responden a la consulta.
 
-Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** aprende qué archivos cambian o se usan juntos y sugiere cuáles conviene consultar. La **memoria de sesiones**, opcional, convierte las conversaciones de tus agentes (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, GitHub Copilot CLI, Cursor, Antigravity, OpenCode y MiniMax Code) en notas por tema. Con `unicorn recall "tema"`, el agente recupera decisiones, propuestas y pendientes para retomar el trabajo.
+Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** aprende qué archivos cambian o se usan juntos y sugiere cuáles conviene consultar. La **memoria de sesiones**, opcional, convierte las conversaciones de tus agentes (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, GitHub Copilot CLI, Cursor, Antigravity, OpenCode, MiniMax Code, Pi, Cline, Hermes Agent, OpenClaw, Copilot Chat de VS Code, DAEX y Zed) en notas por tema. Con `unicorn recall "tema"`, el agente recupera decisiones, propuestas y pendientes para retomar el trabajo.
 
 - **Las herramientas de siempre, ordenadas:** Unicorn ejecuta la herramienta real con tus argumentos (sin shell) y ordena su salida con BM25F, símbolos (tree-sitter para 68 lenguajes, de C, Python y TypeScript a Pascal, F#, Visual Basic y Fortran, más una heurística universal para cualquier otro código), un bono a las definiciones y la proximidad de los términos. Si la herramienta no está instalada, responde un motor interno de la misma forma.
 - **Etapas con tope:** `-- high relevance` con los mejores resultados y su código (~700 tokens), `-- low relevance` con el resto en el formato de la herramienta (~1 000 tokens en total), `-- omitted N files` con lo que no comparte nada con `--words` y, en código, `-- related:` con las definiciones que llama el código mostrado. Si la memoria de archivos encuentra una relación pertinente, `-- often used with:` sugiere otros archivos para consultar.
@@ -70,7 +70,7 @@ unicorn <comando que el agente ya conoce> ... [--words "..."] [--weight "..."]
 | Archivos | `unicorn find ...` · `unicorn fd ...` · `unicorn ls ...` · `unicorn tree ...` · PowerShell `unicorn Get-ChildItem ...` |
 | Lectura | `unicorn cat ...` · `head` · `tail` · `sed ...` · PowerShell `unicorn Get-Content ...`; también `ARCHIVO:A-B` (un rango) y `ARCHIVO#nombre` (una definición entera por nombre) |
 | Web | `unicorn web "pregunta"` · `unicorn web URL ["pregunta"]` · `unicorn curl ...` · `unicorn wget ...` · `unicorn Invoke-WebRequest ...` (`iwr`) |
-| Memoria de sesiones | `unicorn recall "tema"` (este proyecto) · `--project RUTA` · `--all` (todos los proyectos) · `--history` (también las líneas reemplazadas) · `--since 3d` / `--until 2026-12-01` (días enteros en UTC; sin tema, qué se trabajó). [Referencia de la CLI](.litespec/docs/cli.md) |
+| Memoria de sesiones | `unicorn recall "tema"` (este proyecto primero, luego los demás con `project:`) · `--project RUTA` · `--since 3d` / `--until 2026-12-01` (días enteros en UTC; sin tema, qué se trabajó). [Referencia de la CLI](.litespec/docs/cli.md) |
 
 ```
 unicorn rg -n -i "k1|bm25" crates/ --words "bm25 k1 b parameters"   # la herramienta encuentra las líneas, las palabras las ordenan

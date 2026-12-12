@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 
+use super::block::Block;
 use super::model::{Model, timed};
 use super::pace::{self, Round};
 use super::plan::plan;
-use super::ready::{Ready, pending_key, shape};
+use super::ready::{BLOCK_WORDS, Ready, ReadyBlock, pending_key, record, shape};
 use super::store::{self, SourceRow, Store};
 use super::topics::{self, Event as TopicEvent, NewNote};
 
@@ -23,6 +24,8 @@ pub(super) struct Tally {
     pub blocks: usize,
     pub notes: usize,
     pub failed: usize,
+    /// Bloques que ya se habían procesado desde otra fuente: no llegaron al modelo.
+    pub known: usize,
     /// Tiempo dentro de bloques.
     pub busy: Duration,
 }
@@ -31,6 +34,8 @@ pub(super) struct Tally {
 enum Outcome {
     /// Guardado, con sus notas.
     Saved(usize),
+    /// Todo estaba ya procesado: solo se anotó de dónde viene y el avance.
+    Known,
     /// El pedido falló: el resto de su historial espera (el offset avanza en orden).
     Failed,
     /// `llama-server` se cayó y no hay escalón más bajo: la tanda termina.
@@ -65,6 +70,7 @@ pub(super) fn process(
                     tally.notes += notes;
                     progress.ok();
                 }
+                Outcome::Known => tally.known += 1,
                 Outcome::Failed => {
                     tally.failed += 1;
                     if progress.fail(index) {
@@ -106,7 +112,12 @@ fn block(
 ) -> Result<(Outcome, Duration)> {
     let clock = model.deps.clock;
     let origin = r.origin();
-    let (extracted, busy) = timed(clock, || model.extract(&r.blocks[i].0, &origin, store));
+    let unseen = unseen(store, r, &r.blocks[i])?;
+    if unseen.messages.is_empty() {
+        commit(store, r, i, None, now)?;
+        return Ok((Outcome::Known, Duration::ZERO));
+    }
+    let (extracted, busy) = timed(clock, || model.extract(&unseen, &origin, store));
     let extracted = extracted?;
     crate::dev_log!(
         sessions,
@@ -122,40 +133,54 @@ fn block(
         Some(e) if e.error.is_some() => Outcome::Failed,
         Some(e) => {
             let notes = e.notes.len();
-            commit_block(store, r, i, e.notes, now)?;
+            commit(store, r, i, Some(e.notes), now)?;
             Outcome::Saved(notes)
         }
     };
     Ok((outcome, busy))
 }
 
-/// Guarda el bloque `i` de `r` en una transacción: sus notas, los mensajes vistos y el offset.
-/// Si era el último de un historial leído entero, el historial queda al día.
-fn commit_block(
+/// Lo que sigue siendo nuevo de un bloque: otra fuente de esta misma corrida pudo traer una copia
+/// después de explorar.
+fn unseen(store: &Store, r: &Ready, ready: &ReadyBlock) -> Result<Block> {
+    let mut index = store::index(store.conn(), ready.project, &r.reading)?;
+    let items = ready.items.iter().filter(|p| p.project == ready.project);
+    let fresh = index.unseen(&r.reading, items.map(|p| &p.item));
+    Ok(ready.block.only(&fresh, BLOCK_WORDS))
+}
+
+/// Guarda el bloque `i` de `r` en una transacción: sus mensajes con su procedencia, las notas
+/// (`None` si no hubo nada que extraer) y el avance. Si era el último de un historial leído
+/// entero, el historial queda al día.
+fn commit(
     store: &mut Store,
     r: &Ready,
     i: usize,
-    notes: Vec<NewNote>,
+    notes: Option<Vec<NewNote>>,
     now: u64,
 ) -> Result<()> {
-    let (block, next) = &r.blocks[i];
+    let ready = &r.blocks[i];
     let up_to_date = i + 1 == r.blocks.len() && r.complete;
     let row = SourceRow {
         head_hash: r.head_hash,
-        offset: *next,
+        offset: ready.next,
         // si no, tamaño y fecha en 0 para que la próxima corrida lo vuelva a mirar
         size: if up_to_date { r.size } else { 0 },
         modified: if up_to_date { r.modified } else { 0 },
+        reread: r.reread && !up_to_date,
     };
     store.write(|c| {
-        save_notes(c, r.project, notes, now)?;
-        for m in &block.messages {
-            store::mark_seen(c, &r.path, m.hash())?;
+        let source = store::set_source(c, &r.reading, row)?;
+        let messages = record(c, source, &r.reading, &ready.items)?;
+        if let Some(mut notes) = notes {
+            notes
+                .iter_mut()
+                .for_each(|n| n.block = messages.first().copied());
+            save_notes(c, ready.project, notes, now)?;
+            store::tick(c, ready.project)?;
         }
-        store::tick(c, r.project)?;
-        store::set_source(c, &r.path, row)?;
         if up_to_date {
-            store::clear_state(c, &pending_key(&r.path))?;
+            store::clear_state(c, &pending_key(&r.reading.path))?;
         }
         Ok(())
     })

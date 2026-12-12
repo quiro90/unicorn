@@ -22,6 +22,12 @@ pub fn clock(secs: i64) -> String {
     format!("{:02}:{:02}:{:02}", secs / 3_600, secs / 60 % 60, secs % 60)
 }
 
+/// `AAAA-MM-DDTHH:MM:SS.mmmZ` de unos milisegundos Unix.
+pub fn iso_from_millis(ms: u64) -> String {
+    let secs = (ms / 1000) as i64;
+    format!("{}T{}.{:03}Z", date(day_of(secs)), clock(secs), ms % 1000)
+}
+
 /// El día de una fecha `AAAA-MM-DD`, si existe (el 30 de febrero no).
 pub fn parse_date(text: &str) -> Option<i64> {
     let mut parts = text.split('-');

@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 /// El esquema de una base: sus tablas y su versión (`PRAGMA user_version`). Un archivo de otra
@@ -13,6 +13,9 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 pub trait Schema {
     const SQL: &'static str;
     const VERSION: i64;
+
+    /// Acción adicional cuando `open` descarta una base de otra versión.
+    fn on_reset(_path: &Path) {}
 }
 
 /// Conexión abierta a la base del esquema `S`.
@@ -29,6 +32,7 @@ impl<S: Schema> Db<S> {
         }
         if version_of(path)?.is_some_and(|v| v != S::VERSION) {
             let _ = crate::index::remove_db(path);
+            S::on_reset(path);
         }
         let mut conn =
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
@@ -47,23 +51,33 @@ impl<S: Schema> Db<S> {
     }
 
     /// Abre una base que ya existe, solo para leer en caliente, esperando como mucho `busy`.
-    /// Solo lectura a propósito: una conexión que puede escribir crea y borra los archivos del
-    /// WAL al abrir y cerrar, y eso costaba decenas de ms por consulta en Windows. `None` si no
-    /// existe o es de otra versión.
+    /// `None` si no se puede usar, por lo que sea: la memoria nunca traba a quien la consulta.
     pub fn open_existing(path: &Path, busy: Duration) -> Option<Self> {
+        Self::open_read(path, busy).ok().flatten()
+    }
+
+    /// Como [`Self::open_existing`], pero distingue: `None` si la base no existe o está vacía, y un
+    /// error si es de otra versión o no se puede leer.
+    /// Solo lectura a propósito: una conexión que puede escribir crea y borra los archivos del
+    /// WAL al abrir y cerrar, y eso costaba decenas de ms por consulta en Windows.
+    pub fn open_read(path: &Path, busy: Duration) -> Result<Option<Self>> {
         if !path.is_file() {
-            return None;
+            return Ok(None);
         }
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .ok()?;
-        conn.busy_timeout(busy).ok()?;
+        .with_context(|| format!("cannot open {}", path.display()))?;
+        conn.busy_timeout(busy)?;
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .ok()?;
-        (version == S::VERSION).then(|| Self::wrap(conn))
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        match version {
+            0 => Ok(None),
+            v if v == S::VERSION => Ok(Some(Self::wrap(conn))),
+            v => bail!("{} has another version ({v})", path.display()),
+        }
     }
 
     /// Para leer.
@@ -126,6 +140,14 @@ mod tests {
         drop(old);
         assert!(Db::<V1>::open_existing(&path, Duration::from_millis(50)).is_some());
         assert!(Db::<V2>::open_existing(&path, Duration::from_millis(50)).is_none());
+        let read = |path: &Path| Db::<V2>::open_read(path, Duration::from_millis(50));
+        assert!(read(&path).is_err());
+        assert!(matches!(read(&tmp.join("falta.db")), Ok(None)));
+        let (empty, broken) = (tmp.join("vacia.db"), tmp.join("rota.db"));
+        std::fs::write(&empty, "").unwrap();
+        std::fs::write(&broken, "esto no es SQLite ".repeat(100)).unwrap();
+        assert!(matches!(read(&empty), Ok(None)));
+        assert!(read(&broken).is_err());
         let new = Db::<V2>::open(&path).unwrap();
         let old_table: i64 = new
             .conn()

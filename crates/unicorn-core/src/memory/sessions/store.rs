@@ -8,6 +8,8 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use super::identity::{Index, Intervention, Known, Occurrences, Place, Reading};
+use super::transcript::{Role, SessionLink};
 use crate::memory::db::{Db, Schema};
 
 const SCHEMA: &str = "
@@ -18,16 +20,43 @@ CREATE TABLE IF NOT EXISTS projects(
     clock INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sources(
-    path TEXT PRIMARY KEY,
+    id INTEGER PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    agent TEXT NOT NULL,
+    session TEXT NOT NULL,
     head_hash INTEGER NOT NULL,
     offset INTEGER NOT NULL,
     size INTEGER NOT NULL,
-    modified INTEGER NOT NULL
+    modified INTEGER NOT NULL,
+    reread INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS seen(
-    path TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS messages(
+    id INTEGER PRIMARY KEY,
+    project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    agent TEXT NOT NULL,
+    origin_session TEXT NOT NULL,
+    msg_id TEXT,
+    role TEXT NOT NULL,
     hash INTEGER NOT NULL,
-    PRIMARY KEY(path, hash)
+    session_occurrence INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_project ON messages(project);
+CREATE TABLE IF NOT EXISTS appearances(
+    message INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    source INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    occurrence INTEGER NOT NULL,
+    offset INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY(message, source, occurrence)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS appearances_source ON appearances(source);
+CREATE TABLE IF NOT EXISTS session_links(
+    project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    agent TEXT NOT NULL,
+    session TEXT NOT NULL,
+    linked_agent TEXT NOT NULL,
+    linked_session TEXT NOT NULL,
+    PRIMARY KEY(project, agent, session, linked_agent, linked_session)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS topics(
     id INTEGER PRIMARY KEY,
@@ -41,6 +70,7 @@ CREATE INDEX IF NOT EXISTS topics_project ON topics(project);
 CREATE TABLE IF NOT EXISTS notes(
     id INTEGER PRIMARY KEY,
     topic INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    block INTEGER REFERENCES messages(id) ON DELETE SET NULL,
     title TEXT NOT NULL,
     tags TEXT NOT NULL,
     unverified TEXT NOT NULL,
@@ -56,10 +86,19 @@ CREATE TABLE IF NOT EXISTS lines(
     note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
     topic INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
     text TEXT NOT NULL,
-    vector BLOB,
-    replaced_by INTEGER
+    unverified INTEGER NOT NULL DEFAULT 0,
+    vector BLOB
 );
 CREATE INDEX IF NOT EXISTS lines_topic ON lines(topic);
+CREATE INDEX IF NOT EXISTS lines_note ON lines(note);
+CREATE TABLE IF NOT EXISTS line_origins(
+    id INTEGER PRIMARY KEY,
+    line INTEGER NOT NULL REFERENCES lines(id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    session TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS line_origins_line ON line_origins(line);
 CREATE TABLE IF NOT EXISTS events(
     topic INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
@@ -79,7 +118,13 @@ pub struct Sessions;
 
 impl Schema for Sessions {
     const SQL: &'static str = SCHEMA;
-    const VERSION: i64 = 1;
+    const VERSION: i64 = 3;
+
+    fn on_reset(path: &std::path::Path) {
+        if let Some(dir) = path.parent() {
+            crate::memory::batch::forget(&dir.join(super::run::EVENTS));
+        }
+    }
 }
 
 /// Conexión abierta a la base de sesiones.
@@ -163,18 +208,19 @@ pub fn tick(c: &Connection, project: i64) -> Result<()> {
 
 // ---- historiales ----
 
-/// Hasta dónde se leyó un historial y cómo era entonces.
+/// Hasta dónde se leyó un historial, cómo era entonces y si sigue en relectura.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SourceRow {
     pub head_hash: u64,
     pub offset: u64,
     pub size: u64,
     pub modified: u64,
+    pub reread: bool,
 }
 
 pub fn source(c: &Connection, path: &str) -> Result<Option<SourceRow>> {
     Ok(c.query_row(
-        "SELECT head_hash, offset, size, modified FROM sources WHERE path = ?1",
+        "SELECT head_hash, offset, size, modified, reread FROM sources WHERE path = ?1",
         [path],
         |r| {
             Ok(SourceRow {
@@ -182,44 +228,178 @@ pub fn source(c: &Connection, path: &str) -> Result<Option<SourceRow>> {
                 offset: r.get::<_, i64>(1)? as u64,
                 size: r.get::<_, i64>(2)? as u64,
                 modified: r.get::<_, i64>(3)? as u64,
+                reread: r.get::<_, i64>(4)? != 0,
             })
         },
     )
     .optional()?)
 }
 
-pub fn set_source(c: &Connection, path: &str, row: SourceRow) -> Result<()> {
-    c.execute(
-        "INSERT INTO sources(path, head_hash, offset, size, modified) VALUES(?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(path) DO UPDATE SET head_hash = ?2, offset = ?3, size = ?4, modified = ?5",
+/// Guarda el avance de un historial y devuelve su id.
+pub fn set_source(c: &Connection, reading: &Reading, row: SourceRow) -> Result<i64> {
+    Ok(c.query_row(
+        "INSERT INTO sources(path, agent, session, head_hash, offset, size, modified, reread)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(path) DO UPDATE SET
+            session = ?3, head_hash = ?4, offset = ?5, size = ?6, modified = ?7, reread = ?8
+         RETURNING id",
         params![
-            path,
+            reading.path,
+            reading.agent,
+            reading.session,
             row.head_hash as i64,
             row.offset as i64,
             row.size as i64,
-            row.modified as i64
+            row.modified as i64,
+            row.reread,
+        ],
+        |r| r.get(0),
+    )?)
+}
+
+// ---- mensajes conocidos ----
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    }
+}
+
+fn role_of(name: &str) -> Role {
+    match name {
+        "assistant" => Role::Assistant,
+        _ => Role::User,
+    }
+}
+
+/// Las apariciones del proyecto en `path` antes de `offset`: al seguir una fuente desde ahí, la
+/// cuenta continúa donde quedó.
+pub fn occurrences(c: &Connection, project: i64, path: &str, offset: u64) -> Result<Occurrences> {
+    let mut counter = Occurrences::default();
+    let mut stmt = c.prepare(
+        "SELECT m.role, a.at, m.hash FROM appearances a
+         JOIN sources s ON a.source = s.id JOIN messages m ON a.message = m.id
+         WHERE s.path = ?1 AND a.offset < ?2 AND m.project = ?3",
+    )?;
+    let mut rows = stmt.query(params![path, offset as i64, project])?;
+    while let Some(r) = rows.next()? {
+        let role = role_of(&r.get::<_, String>(0)?);
+        counter.count(role, &r.get::<_, String>(1)?, r.get::<_, i64>(2)? as u64);
+    }
+    Ok(counter)
+}
+
+/// Lo que se sabe de los mensajes de un proyecto, con los vínculos que trae `reading`.
+pub fn index(c: &Connection, project: i64, reading: &Reading) -> Result<Index> {
+    let mut index = Index::default();
+    let mut stmt = c.prepare(
+        "SELECT id, agent, origin_session, msg_id, role, hash, session_occurrence
+         FROM messages WHERE project = ?1",
+    )?;
+    let mut rows = stmt.query([project])?;
+    while let Some(r) = rows.next()? {
+        let known = Known {
+            agent: r.get(1)?,
+            origin_session: r.get(2)?,
+            msg_id: r.get(3)?,
+            role: role_of(&r.get::<_, String>(4)?),
+            hash: r.get::<_, i64>(5)? as u64,
+            session_occurrence: r.get(6)?,
+        };
+        index.add_message(r.get(0)?, known);
+    }
+    let mut stmt = c.prepare(
+        "SELECT a.message, s.path, s.agent, s.session, a.at, a.occurrence
+         FROM appearances a JOIN sources s ON a.source = s.id JOIN messages m ON a.message = m.id
+         WHERE m.project = ?1",
+    )?;
+    let mut rows = stmt.query([project])?;
+    while let Some(r) = rows.next()? {
+        let place = Place {
+            path: r.get(1)?,
+            agent: r.get(2)?,
+            session: r.get(3)?,
+            at: r.get(4)?,
+            occurrence: r.get(5)?,
+        };
+        index.add_place(r.get(0)?, place);
+    }
+    let mut stmt = c.prepare(
+        "SELECT agent, session, linked_agent, linked_session FROM session_links WHERE project = ?1",
+    )?;
+    let mut rows = stmt.query([project])?;
+    while let Some(r) = rows.next()? {
+        let link = SessionLink {
+            agent: r.get(2)?,
+            session: r.get(3)?,
+        };
+        index.add_link(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?, &link);
+    }
+    for link in &reading.links {
+        index.add_link(&reading.agent, &reading.session, link);
+    }
+    Ok(index)
+}
+
+/// Registra las intervenciones de un tramo leído: las nuevas como mensajes y todas con su
+/// procedencia. Devuelve los ids de las nuevas.
+pub fn record_messages(
+    c: &Connection,
+    project: i64,
+    source: i64,
+    reading: &Reading,
+    items: &[&Intervention],
+) -> Result<Vec<i64>> {
+    for link in &reading.links {
+        c.execute(
+            "INSERT INTO session_links VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+            params![
+                project,
+                reading.agent,
+                reading.session,
+                link.agent,
+                link.session
+            ],
+        )?;
+    }
+    let mut index = index(c, project, reading)?;
+    let mut new = Vec::new();
+    for item in items {
+        let id = match index.find(reading, item) {
+            Some(id) => id,
+            None => {
+                let id = insert_message(c, project, &reading.agent, item)?;
+                new.push(id);
+                id
+            }
+        };
+        index.observe(reading, item, id);
+        c.execute(
+            "INSERT INTO appearances(message, source, occurrence, offset, at)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT DO UPDATE SET offset = ?4, at = ?5",
+            params![id, source, item.occurrence, item.offset as i64, item.at],
+        )?;
+    }
+    Ok(new)
+}
+
+fn insert_message(c: &Connection, project: i64, agent: &str, item: &Intervention) -> Result<i64> {
+    c.execute(
+        "INSERT INTO messages(project, agent, origin_session, msg_id, role, hash, session_occurrence)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            project,
+            agent,
+            item.origin_session,
+            item.msg_id,
+            role_name(item.role),
+            item.hash as i64,
+            item.session_occurrence,
         ],
     )?;
-    Ok(())
-}
-
-/// `true` si el mensaje ya se procesó (un historial reescrito se relee desde 0).
-pub fn seen(c: &Connection, path: &str, hash: u64) -> Result<bool> {
-    Ok(c.query_row(
-        "SELECT 1 FROM seen WHERE path = ?1 AND hash = ?2",
-        params![path, hash as i64],
-        |_| Ok(()),
-    )
-    .optional()?
-    .is_some())
-}
-
-pub fn mark_seen(c: &Connection, path: &str, hash: u64) -> Result<()> {
-    c.execute(
-        "INSERT INTO seen(path, hash) VALUES(?1, ?2) ON CONFLICT DO NOTHING",
-        params![path, hash as i64],
-    )?;
-    Ok(())
+    Ok(c.last_insert_rowid())
 }
 
 // ---- estado de la corrida ----
@@ -254,6 +434,19 @@ pub fn size_bytes(c: &Connection) -> Result<u64> {
         Ok(c.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))?)
     };
     Ok(((pragma("page_count")? - pragma("freelist_count")?) * pragma("page_size")?) as u64)
+}
+
+/// Bytes del registro de lo ya leído: historiales, mensajes, apariciones y vínculos, con sus
+/// índices. Crece con las conversaciones y solo se va al vaciar la memoria.
+pub fn registry_bytes(c: &Connection) -> Result<u64> {
+    let bytes: i64 = c.query_row(
+        "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE aggregate = TRUE AND name IN (
+            SELECT name FROM sqlite_master
+            WHERE tbl_name IN ('sources', 'messages', 'appearances', 'session_links'))",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(bytes as u64)
 }
 
 // ---- listados para el Manager ----
@@ -403,8 +596,30 @@ mod tests {
         );
     }
 
+    fn reading(path: &str) -> Reading {
+        Reading {
+            path: path.into(),
+            agent: "claude".into(),
+            session: "s1".into(),
+            links: vec![],
+        }
+    }
+
+    fn message(text: &str, offset: u64, occurrence: u32) -> Intervention {
+        Intervention {
+            origin_session: "s1".into(),
+            msg_id: None,
+            role: Role::User,
+            at: String::new(),
+            offset,
+            hash: super::super::identity::content_hash(text),
+            occurrence,
+            session_occurrence: occurrence,
+        }
+    }
+
     #[test]
-    fn sources_and_seen_messages_round_trip() {
+    fn sources_round_trip() {
         let tmp = TempPath::new("sess-store-sources");
         let mut s = Store::open(&tmp.join("sessions.db")).unwrap();
         s.write(|c| {
@@ -414,12 +629,35 @@ mod tests {
                 offset: 10,
                 size: 20,
                 modified: 30,
+                reread: true,
             };
-            set_source(c, "/h.jsonl", row)?;
+            let id = set_source(c, &reading("/h.jsonl"), row)?;
             assert_eq!(source(c, "/h.jsonl")?, Some(row));
-            assert!(!seen(c, "/h.jsonl", 7)?);
-            mark_seen(c, "/h.jsonl", 7)?;
-            assert!(seen(c, "/h.jsonl", 7)?);
+            assert_eq!(set_source(c, &reading("/h.jsonl"), row)?, id);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn recorded_messages_are_known_and_the_count_continues_from_the_offset() {
+        let tmp = TempPath::new("sess-store-messages");
+        let mut s = Store::open(&tmp.join("sessions.db")).unwrap();
+        s.write(|c| {
+            let p = project_id(c, "/r", true)?.unwrap();
+            let r = reading("/h.jsonl");
+            let source = set_source(c, &r, SourceRow::default())?;
+            let (first, second) = (message("dale", 0, 1), message("dale", 10, 2));
+            assert_eq!(
+                record_messages(c, p, source, &r, &[&first, &second])?.len(),
+                2
+            );
+            assert!(record_messages(c, p, source, &r, &[&first, &second])?.is_empty());
+            let next = |offset| -> Result<u32> {
+                let mut counter = occurrences(c, p, "/h.jsonl", offset)?;
+                Ok(counter.count(Role::User, "", first.hash).0)
+            };
+            assert_eq!((next(0)?, next(10)?, next(20)?), (1, 2, 3));
             Ok(())
         })
         .unwrap();

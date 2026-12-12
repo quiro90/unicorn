@@ -381,14 +381,46 @@ export interface Result {
     "reset": string[] | null;
 }
 
-export interface SessionsLine {
+/**
+ * SessionsDuplicateGroup son líneas iguales de un tema; la primera es la que queda. Kind es
+ * verified (del mismo tramo de conversación) o possible.
+ */
+export interface SessionsDuplicateGroup {
+    "fingerprint": string;
+    "kind": string;
+    "project": string;
+    "topic": string;
+    "lines": SessionsDuplicateLine[] | null;
+}
+
+export interface SessionsDuplicateLine {
     "id": number;
     "text": string;
-    "replaced": boolean;
+    "origins": SessionsOrigin[] | null;
 }
 
 /**
- * SessionsLineEdit es el texto nuevo de una línea vigente; vacío la borra (edit.rs LineEdit).
+ * SessionsDuplicates es lo que encontró un análisis (duplicates.rs Analysis).
+ */
+export interface SessionsDuplicates {
+    "notes": number;
+    "redundant": number;
+    "groups": SessionsDuplicateGroup[] | null;
+}
+
+export interface SessionsLine {
+    "id": number;
+    "text": string;
+    "unverified": boolean;
+
+    /**
+     * Also son las otras veces que se dijo lo mismo (líneas que se combinaron con esta).
+     */
+    "also": SessionsOrigin[] | null;
+}
+
+/**
+ * SessionsLineEdit es el texto nuevo de una línea; vacío la borra (edit.rs LineEdit).
  */
 export interface SessionsLineEdit {
     "id": number;
@@ -407,6 +439,15 @@ export interface SessionsNote {
     "session": string;
     "unverified": string[] | null;
     "lines": SessionsLine[] | null;
+}
+
+/**
+ * SessionsOrigin es una vez que se dijo algo; At vacío si no se sabe cuándo (duplicates.rs Origin).
+ */
+export interface SessionsOrigin {
+    "at": string;
+    "agent": string;
+    "session": string;
 }
 
 /**

@@ -6,7 +6,9 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use serde_json::json;
-use unicorn_core::memory::sessions::{self, calibrate, edit, run as sessions_run, topics};
+use unicorn_core::memory::sessions::{
+    self, calibrate, duplicates, edit, run as sessions_run, topics,
+};
 use unicorn_core::memory::{self, explore, store};
 
 #[derive(clap::Args)]
@@ -65,7 +67,7 @@ enum MemoryCommand {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// Un tema con sus notas y líneas (las reemplazadas también).
+    /// Un tema con sus notas y líneas.
     SessionsTopic {
         #[arg(long)]
         id: i64,
@@ -81,7 +83,7 @@ enum MemoryCommand {
         #[arg(long)]
         all: bool,
     },
-    /// Corrige el título de un tema o las líneas vigentes de una nota (`--lines`: JSON
+    /// Corrige el título de un tema o las líneas de una nota (`--lines`: JSON
     /// `[{"id": …, "text": …}]`; un texto vacío borra la línea).
     SessionsEdit {
         #[arg(long, conflicts_with_all = ["note", "lines"], requires = "title")]
@@ -92,6 +94,13 @@ enum MemoryCommand {
         note: Option<i64>,
         #[arg(long)]
         lines: Option<String>,
+    },
+    /// Busca líneas repetidas en las notas guardadas, sin cambiar nada.
+    SessionsDuplicates,
+    /// Combina los grupos elegidos de `sessions-duplicates`, por su huella.
+    SessionsCombine {
+        #[arg(long, required = true, num_args = 1.., value_name = "FINGERPRINT")]
+        groups: Vec<String>,
     },
     /// Excluye un proyecto de la memoria de sesiones o lo vuelve a incluir.
     SessionsExclude {
@@ -121,7 +130,7 @@ pub fn run(args: MemoryArgs) -> Result<String> {
             filter,
             offset,
             limit,
-        } => match open_sessions(&dir)? {
+        } => match open_sessions_read(&dir) {
             Some(s) => serde_json::to_value(sessions::store::list(
                 s.conn(),
                 &project,
@@ -131,8 +140,8 @@ pub fn run(args: MemoryArgs) -> Result<String> {
             )?)?,
             None => json!({"total": 0, "topics": []}),
         },
-        MemoryCommand::SessionsTopic { id } => match open_sessions(&dir)? {
-            Some(s) => serde_json::to_value(topics::view(s.conn(), id, true)?)?,
+        MemoryCommand::SessionsTopic { id } => match open_sessions_read(&dir) {
+            Some(s) => serde_json::to_value(topics::view(s.conn(), id)?)?,
             None => serde_json::Value::Null,
         },
         MemoryCommand::SessionsForget {
@@ -146,7 +155,7 @@ pub fn run(args: MemoryArgs) -> Result<String> {
                 sessions_run::forget_all(&dir);
                 json!({"forgotten": true})
             } else {
-                let Some(mut s) = open_sessions(&dir)? else {
+                let Some(mut s) = open_sessions_write(&dir)? else {
                     return Ok(json!({"forgotten": false}).to_string());
                 };
                 let done = s.write(|c| match (&project, topic, note) {
@@ -165,7 +174,7 @@ pub fn run(args: MemoryArgs) -> Result<String> {
             lines,
         } => {
             not_while_processing(&dir)?;
-            let Some(mut s) = open_sessions(&dir)? else {
+            let Some(mut s) = open_sessions_write(&dir)? else {
                 return Ok(json!({"edited": false}).to_string());
             };
             let edited = match (topic, title, note, lines) {
@@ -178,6 +187,21 @@ pub fn run(args: MemoryArgs) -> Result<String> {
                 _ => bail!("give --topic with --title, or --note with --lines"),
             };
             json!({"edited": edited})
+        }
+        // sin el lock de la corrida: el Manager tomaría el análisis por una y «Cancelar» lo mataría
+        MemoryCommand::SessionsDuplicates => {
+            let analysis = match read_sessions(&dir)? {
+                Some(s) => duplicates::analyze(s.conn())?,
+                None => duplicates::Analysis::default(),
+            };
+            serde_json::to_value(analysis)?
+        }
+        MemoryCommand::SessionsCombine { groups } => {
+            not_while_processing(&dir)?;
+            // primero se lee: abrir para escribir descartaría una base de otra versión
+            read_sessions(&dir)?.context("there is no session memory")?;
+            let mut s = sessions::store::Store::open(&dir.join(sessions_run::DB))?;
+            json!({"removed": s.write(|c| duplicates::combine(c, &groups))?})
         }
         MemoryCommand::SessionsExclude { project, undo } => {
             not_while_processing(&dir)?;
@@ -302,8 +326,21 @@ fn embed_text(query: &str, texts: &[String]) -> Option<unicorn_core::neural::Emb
     unicorn_core::neural::embed(unicorn_core::neural::Model::Text, query, texts)
 }
 
-/// La base de sesiones si existe (sin crearla).
-fn open_sessions(dir: &Path) -> Result<Option<sessions::store::Store>> {
+/// Abre la base de sesiones en solo lectura: nunca la crea, modifica ni descarta si es de otra versión.
+fn open_sessions_read(dir: &Path) -> Option<sessions::store::Store> {
+    read_sessions(dir).ok().flatten()
+}
+
+/// Como [`open_sessions_read`], pero informa por qué no se pudo leer.
+fn read_sessions(dir: &Path) -> Result<Option<sessions::store::Store>> {
+    sessions::store::Store::open_read(
+        &dir.join(sessions_run::DB),
+        std::time::Duration::from_secs(2),
+    )
+}
+
+/// Abre la base de sesiones para una escritura explícita si ya existe en disco.
+fn open_sessions_write(dir: &Path) -> Result<Option<sessions::store::Store>> {
     let path = dir.join(sessions_run::DB);
     if !path.is_file() {
         return Ok(None);

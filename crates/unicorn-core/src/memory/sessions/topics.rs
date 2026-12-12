@@ -1,12 +1,13 @@
 //! Temas, sin LLM: cada nota se suma al tema más parecido del proyecto (vector Blink y tags en
-//! común) o abre uno nuevo; dentro del tema, una línea nueva muy parecida a una vieja la
-//! reemplaza (así «se propuso X» cede ante «se eligió X»). También decide qué se queda: el
-//! interés de cada tema y la limpieza cuando la base pasa su tope.
+//! común) o abre uno nuevo. Todas las líneas se conservan como historia consultable; nunca se
+//! ocultan ni reemplazan por similitud. También calcula el interés de cada tema y la limpieza
+//! cuando la base pasa su tope.
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::extract::Note;
+use super::lines::{Origin, combined_origins, is_unverified};
 use super::store::{self, from_blob, tags_from, tags_to, to_blob};
 use crate::semantic::dot;
 use crate::tokenize::fold;
@@ -17,13 +18,11 @@ const SEMANTIC_WEIGHT: f32 = 0.7;
 /// (bench/dev/sesiones.md): las uniones correctas dieron 0,60–0,77 y las de conversaciones
 /// distintas 0,53 y 0,57; con 0,5 se armaban temas «cajón de sastre».
 pub const JOIN: f32 = 0.6;
-/// Similitud desde la que una línea nueva reemplaza a una vieja del mismo tema.
-const REPLACE: f32 = 0.85;
 /// Bloques del proyecto en los que un evento pierde la mitad de su peso.
 const HALF_LIFE: f64 = 200.0;
-/// Interés mínimo de un tema con decisiones o pendientes vigentes.
+/// Interés mínimo de un tema con decisiones o pendientes.
 const FLOOR: f64 = 1.0;
-/// Lo más que suma que `recall` lo muestre, por muchas veces que sea (menos que un «trabajado»).
+/// Lo más que suma que `recall` lo muestre, por muchas veces que sea (menos que usarlo o ampliarlo).
 const MAX_RETRIEVED: f64 = 1.0;
 /// Topes de lo que se guarda de una nota (un modelo chico a veces se extiende).
 pub(super) const MAX_TITLE: usize = 200;
@@ -33,7 +32,7 @@ const MAX_TAGS: usize = 12;
 /// Tags que junta un tema como mucho.
 const MAX_TOPIC_TAGS: usize = 30;
 
-/// Comienzos de palabra (sin tildes ni mayúsculas) de una línea que sigue importando: una
+/// Comienzos de palabra (sin tildes ni mayúsculas) de una línea que da piso al tema: una
 /// decisión o algo pendiente, en los idiomas en que suelen escribir los modelos. Son prefijos
 /// para que entren conjugaciones y plurales («decidimos», «pendientes», «faltan»). No van
 /// `queda` («quedó resuelto»; «queda pendiente» ya entra) ni `todo` («todo anda»).
@@ -46,8 +45,6 @@ pub const OPEN_MARKERS: [&str; 3] = ["pendient", "pending", "falt"];
 /// Qué le pasó a un tema; cada tipo cuenta una vez por tema y sesión.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    /// Una nota nueva reemplazó líneas del tema.
-    Worked,
     /// Una nota nueva se sumó al tema o lo creó.
     Extended,
     /// `recall` lo mostró y poco después se amplió.
@@ -59,7 +56,6 @@ pub enum Event {
 impl Event {
     fn name(self) -> &'static str {
         match self {
-            Event::Worked => "worked",
             Event::Extended => "extended",
             Event::Used => "used",
             Event::Retrieved => "retrieved",
@@ -68,7 +64,6 @@ impl Event {
 
     fn weight(name: &str) -> f64 {
         match name {
-            "worked" => 3.0,
             "extended" => 2.0,
             "used" => 1.5,
             "retrieved" => 0.3,
@@ -81,9 +76,11 @@ impl Event {
 #[derive(Debug, Clone)]
 pub struct NewNote {
     pub note: Note,
+    /// El bloque del que salió: su primer mensaje, que no está en ningún otro. `None` si no se sabe.
+    pub block: Option<i64>,
     pub agent: String,
     pub session: String,
-    /// Fecha y hora del primer mensaje del bloque.
+    /// Primera fecha conocida del bloque (vacía si ninguna intervención tenía fecha).
     pub at: String,
     pub offset: u64,
     pub vector: Option<Vec<f32>>,
@@ -97,11 +94,9 @@ pub struct Saved {
     pub topic: i64,
     /// Puntaje con el que se unió a un tema existente; `None` si abrió uno.
     pub joined: Option<f32>,
-    /// Líneas viejas que reemplazó.
-    pub replaced: usize,
 }
 
-/// Guarda la nota en el tema que corresponde del proyecto y registra los eventos.
+/// Guarda la nota en el tema que corresponde del proyecto y registra el evento de ampliación.
 pub fn save(c: &Connection, project: i64, mut new: NewNote, join: f32) -> Result<Saved> {
     clamp(&mut new.note);
     new.line_vectors.truncate(new.note.lines.len());
@@ -122,10 +117,11 @@ pub fn save(c: &Connection, project: i64, mut new: NewNote, join: f32) -> Result
         }
     };
     c.execute(
-        "INSERT INTO notes(topic, title, tags, unverified, agent, session, at, offset, vector)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO notes(topic, block, title, tags, unverified, agent, session, at, offset, vector)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             topic,
+            new.block,
             new.note.title,
             tags_to(&new.note.tags),
             tags_to(&new.note.unverified),
@@ -137,17 +133,13 @@ pub fn save(c: &Connection, project: i64, mut new: NewNote, join: f32) -> Result
         ],
     )?;
     let note = c.last_insert_rowid();
-    let replaced = add_lines(c, topic, note, &new)?;
+    add_lines(c, topic, note, &new)?;
     refresh_topic(c, topic, &tags, &new.at)?;
     let now = store::clock(c, project)?;
     record(c, topic, Event::Extended, &new.session, now, 0)?;
-    if replaced > 0 {
-        record(c, topic, Event::Worked, &new.session, now, 0)?;
-    }
     Ok(Saved {
         topic,
         joined: best.map(|(_, s)| s),
-        replaced,
     })
 }
 
@@ -181,7 +173,7 @@ pub fn last_retrieved(c: &Connection, topic: i64) -> Result<Option<u64>> {
 }
 
 /// Interés del tema cuando el reloj del proyecto marca `now`: cada evento pesa menos cuanto
-/// más bloques del proyecto pasaron, con un piso si tiene algo vigente que importa.
+/// más bloques del proyecto pasaron, con un piso si menciona alguna decisión o pendiente.
 pub fn interest(c: &Connection, topic: i64, now: i64) -> Result<f64> {
     let mut stmt = c.prepare("SELECT kind, clock FROM events WHERE topic = ?1")?;
     let rows = stmt.query_map([topic], |r| {
@@ -198,7 +190,7 @@ pub fn interest(c: &Connection, topic: i64, now: i64) -> Result<f64> {
             total += value;
         }
     }
-    // mostrarlo muchas veces sin usarlo no lo pone por encima de uno trabajado una vez
+    // mostrarlo muchas veces sin usarlo no lo pone por encima de uno usado o ampliado otra vez
     total += retrieved.min(MAX_RETRIEVED);
     Ok(if has_floor(c, topic)? {
         total.max(FLOOR)
@@ -207,11 +199,9 @@ pub fn interest(c: &Connection, topic: i64, now: i64) -> Result<f64> {
     })
 }
 
-/// `true` si alguna línea vigente es una decisión o algo pendiente.
+/// `true` si alguna línea del tema menciona una decisión o algo pendiente.
 pub fn has_floor(c: &Connection, topic: i64) -> Result<bool> {
-    Ok(current_lines(c, topic)?
-        .iter()
-        .any(|l| mentions(l, &KEEP_MARKERS)))
+    Ok(lines(c, topic)?.iter().any(|l| mentions(l, &KEEP_MARKERS)))
 }
 
 /// `true` si alguna palabra de `text` (sin tildes ni mayúsculas) empieza con una de las marcas.
@@ -222,25 +212,31 @@ pub fn mentions(text: &str, markers: &[&str]) -> bool {
         .any(|word| markers.iter().any(|m| word.starts_with(m)))
 }
 
-/// Líneas vigentes (no reemplazadas) de un tema, de la nota más nueva a la más vieja.
-pub fn current_lines(c: &Connection, topic: i64) -> Result<Vec<String>> {
+/// Líneas de un tema, de la nota más nueva a la más vieja.
+pub fn lines(c: &Connection, topic: i64) -> Result<Vec<String>> {
     let mut stmt = c.prepare(
         "SELECT l.text FROM lines l JOIN notes n ON l.note = n.id
-         WHERE l.topic = ?1 AND l.replaced_by IS NULL ORDER BY n.at DESC, l.id",
+         WHERE l.topic = ?1 ORDER BY n.at DESC, n.id DESC, l.id",
     )?;
     let rows = stmt.query_map([topic], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Si la base pasó el 90 % de `budget` (bytes), borra hasta bajar al 75 %: primero las líneas
-/// reemplazadas, después los temas de menos interés (los sin piso antes). Devuelve cuántos
-/// temas borró.
+/// Si los temas pasaron el 90 % de `budget` (bytes), borra los de menos interés (los sin piso
+/// antes) hasta bajar al 75 %. Devuelve cuántos temas borró. El registro de lo ya leído no cuenta:
+/// borrar temas no lo achica, y por grande que sea no tiene que llevárselos.
 pub fn cleanup(c: &Connection, budget: u64) -> Result<usize> {
-    if (store::size_bytes(c)? as f64) < budget as f64 * 0.90 {
+    let limit = budget as f64 * 0.90;
+    // medir el registro recorre la base: solo si el total puede pasarse
+    if (store::size_bytes(c)? as f64) < limit {
+        return Ok(0);
+    }
+    let registry = store::registry_bytes(c)?;
+    let used = || -> Result<f64> { Ok(store::size_bytes(c)?.saturating_sub(registry) as f64) };
+    if used()? < limit {
         return Ok(0);
     }
     let target = budget as f64 * 0.75;
-    c.execute("DELETE FROM lines WHERE replaced_by IS NOT NULL", [])?;
     let mut ranked = Vec::new();
     {
         let mut stmt =
@@ -255,7 +251,7 @@ pub fn cleanup(c: &Connection, budget: u64) -> Result<usize> {
     ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut removed = 0;
     for (_, _, id) in ranked {
-        if (store::size_bytes(c)? as f64) <= target {
+        if used()? <= target {
             break;
         }
         store::forget_topic(c, id)?;
@@ -298,47 +294,16 @@ fn score(vector: Option<&[f32]>, tags: &[String], topic: &Candidate) -> f32 {
     }
 }
 
-/// Inserta las líneas de la nota. Entre dos líneas muy parecidas del tema vale la de la
-/// conversación más nueva, no la última procesada: el lote va del historial más reciente al
-/// más viejo, así que una charla vieja puede llegar después de la decisión que la reemplazó.
-fn add_lines(c: &Connection, topic: i64, note: i64, new: &NewNote) -> Result<usize> {
-    let old: Vec<(i64, Vec<f32>, String)> = {
-        let mut stmt = c.prepare(
-            "SELECT l.id, l.vector, n.at FROM lines l JOIN notes n ON l.note = n.id
-             WHERE l.topic = ?1 AND l.replaced_by IS NULL AND l.vector IS NOT NULL",
-        )?;
-        let rows = stmt.query_map([topic], |r| {
-            Ok((r.get(0)?, from_blob(r.get(1)?), r.get(2)?))
-        })?;
-        rows.filter_map(|r| r.ok())
-            .filter_map(|(id, v, at)| v.map(|v| (id, v, at)))
-            .collect()
-    };
-    let mut replaced = 0;
+/// Inserta las líneas de la nota conservando toda la secuencia histórica del tema.
+fn add_lines(c: &Connection, topic: i64, note: i64, new: &NewNote) -> Result<()> {
     for (i, text) in new.note.lines.iter().enumerate() {
         let vector = new.line_vectors.get(i).cloned().flatten();
         c.execute(
             "INSERT INTO lines(note, topic, text, vector) VALUES(?1, ?2, ?3, ?4)",
             params![note, topic, text, to_blob(vector.as_deref())],
         )?;
-        let line = c.last_insert_rowid();
-        let Some(v) = vector else { continue };
-        for (id, old_v, at) in &old {
-            if dot(&v, old_v) < REPLACE {
-                continue;
-            }
-            let (older, newer) = if *at <= new.at {
-                (*id, line)
-            } else {
-                (line, *id)
-            };
-            replaced += c.execute(
-                "UPDATE lines SET replaced_by = ?2 WHERE id = ?1 AND replaced_by IS NULL",
-                params![older, newer],
-            )?;
-        }
     }
-    Ok(replaced)
+    Ok(())
 }
 
 /// Tags acumulados, fecha y vector del tema después de sumarle una nota.
@@ -440,11 +405,14 @@ pub struct NoteView {
 pub struct LineView {
     pub id: i64,
     pub text: String,
-    pub replaced: bool,
+    /// Tiene un fragmento que no está en la conversación.
+    pub unverified: bool,
+    /// Otras veces que se dijo lo mismo: las que aportaron las líneas que se combinaron con esta.
+    pub also: Vec<Origin>,
 }
 
-/// Un tema con sus notas (la más nueva primero) y líneas; las reemplazadas solo si `history`.
-pub fn view(c: &Connection, topic: i64, history: bool) -> Result<Option<TopicView>> {
+/// Un tema con sus notas (la más nueva primero) y todas sus líneas.
+pub fn view(c: &Connection, topic: i64) -> Result<Option<TopicView>> {
     let Some((title, tags)) = c
         .query_row(
             "SELECT title, tags FROM topics WHERE id = ?1",
@@ -468,21 +436,23 @@ pub fn view(c: &Connection, topic: i64, history: bool) -> Result<Option<TopicVie
             r.get::<_, String>(4)?,
         ))
     })?;
-    let mut lines = c.prepare(
-        "SELECT id, text, replaced_by IS NOT NULL FROM lines WHERE note = ?1 ORDER BY id",
-    )?;
+    let mut also = combined_origins(c, Some(topic))?;
+    let mut lines_stmt =
+        c.prepare("SELECT id, text, unverified FROM lines WHERE note = ?1 ORDER BY id")?;
     for row in rows {
         let (id, at, agent, session, unverified) = row?;
-        let all: Vec<LineView> = lines
+        let unverified = tags_from(&unverified);
+        let shown: Vec<LineView> = lines_stmt
             .query_map([id], |r| {
+                let (id, text): (i64, String) = (r.get(0)?, r.get(1)?);
                 Ok(LineView {
-                    id: r.get(0)?,
-                    text: r.get(1)?,
-                    replaced: r.get(2)?,
+                    unverified: is_unverified(r.get(2)?, &text, &unverified),
+                    also: also.remove(&id).unwrap_or_default(),
+                    id,
+                    text,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let shown: Vec<LineView> = all.into_iter().filter(|l| history || !l.replaced).collect();
         if shown.is_empty() {
             continue;
         }
@@ -491,7 +461,7 @@ pub fn view(c: &Connection, topic: i64, history: bool) -> Result<Option<TopicVie
             at,
             agent,
             session,
-            unverified: tags_from(&unverified),
+            unverified,
             lines: shown,
         });
     }
@@ -529,6 +499,7 @@ pub(super) mod tests {
                 tags: tags.iter().map(|t| t.to_string()).collect(),
                 ..Note::default()
             },
+            block: None,
             agent: "claude".into(),
             session: session.into(),
             // las sesiones de prueba («s1», «s2») van en orden
@@ -549,7 +520,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_similar_note_joins_and_its_line_replaces_the_old_one() {
+    fn a_similar_note_joins_and_preserves_every_line() {
         let (_tmp, mut s, p) = store("sess-topics-join");
         let mut first = new(
             "Interfaz",
@@ -570,18 +541,18 @@ pub(super) mod tests {
         );
         let second = s.write(|c| save(c, p, second, JOIN)).unwrap();
         assert_eq!(second.topic, first.topic);
-        assert_eq!(second.replaced, 1);
         assert_eq!(
-            current_lines(s.conn(), first.topic).unwrap(),
-            vec!["Se eligió `egui`.", "Tema oscuro pendiente."]
+            lines(s.conn(), first.topic).unwrap(),
+            vec![
+                "Se eligió `egui`.",
+                "Se propuso `egui`.",
+                "Tema oscuro pendiente.",
+            ]
         );
-        let v = view(s.conn(), first.topic, true).unwrap().unwrap();
+        let v = view(s.conn(), first.topic).unwrap().unwrap();
         assert_eq!(v.notes.len(), 2);
-        assert!(v.notes[1].lines[0].replaced);
+        assert_eq!(v.notes[1].lines.len(), 2);
         assert_eq!(v.tags, vec!["ui"]);
-        // sin historial, la línea reemplazada no sale
-        let current = view(s.conn(), first.topic, false).unwrap().unwrap();
-        assert_eq!(current.notes[1].lines.len(), 1);
         // otra cosa abre otro tema
         let other = new(
             "Release",
@@ -595,9 +566,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn an_older_conversation_processed_later_does_not_replace_a_newer_line() {
+    fn ingestion_order_keeps_all_lines_ordered_newest_first() {
         let (_tmp, mut s, p) = store("sess-topics-order");
-        // el lote procesa primero el historial más reciente
         let newer = new(
             "Modelo",
             &["Se descartó `E2B`."],
@@ -615,11 +585,11 @@ pub(super) mod tests {
         );
         s.write(|c| save(c, p, older, JOIN)).unwrap();
         assert_eq!(
-            current_lines(s.conn(), newer.topic).unwrap(),
-            vec!["Se descartó `E2B`."]
+            lines(s.conn(), newer.topic).unwrap(),
+            vec!["Se descartó `E2B`.", "`E2B` queda como opción liviana."]
         );
-        let all = view(s.conn(), newer.topic, true).unwrap().unwrap();
-        assert!(all.notes[1].lines[0].replaced);
+        let all = view(s.conn(), newer.topic).unwrap().unwrap();
+        assert_eq!(all.notes.len(), 2);
     }
 
     #[test]
@@ -647,7 +617,7 @@ pub(super) mod tests {
     #[test]
     fn interest_counts_once_per_session_decays_with_activity_and_has_a_floor() {
         let (_tmp, mut s, p) = store("sess-topics-interest");
-        let worked = s
+        let active = s
             .write(|c| {
                 save(
                     c,
@@ -660,16 +630,16 @@ pub(super) mod tests {
             .topic;
         s.write(|c| {
             // el mismo evento en la misma sesión no suma otra vez
-            record(c, worked, Event::Extended, "s1", 0, 0)?;
-            assert!((interest(c, worked, 0)? - 2.0).abs() < 1e-9);
+            record(c, active, Event::Extended, "s1", 0, 0)?;
+            assert!((interest(c, active, 0)? - 2.0).abs() < 1e-9);
             // 200 bloques del proyecto después vale la mitad; nunca baja del piso
-            assert!((interest(c, worked, 200)? - 1.0).abs() < 1e-9);
-            assert!((interest(c, worked, 5000)? - FLOOR).abs() < 1e-9);
-            record(c, worked, Event::Worked, "s1", 0, 0)?;
+            assert!((interest(c, active, 200)? - 1.0).abs() < 1e-9);
+            assert!((interest(c, active, 5000)? - FLOOR).abs() < 1e-9);
+            record(c, active, Event::Used, "s1", 0, 0)?;
             Ok(())
         })
         .unwrap();
-        // mostrarlo muchas veces no supera a trabajarlo una vez
+        // mostrarlo muchas veces no supera a ampliarlo y usarlo
         let shown = s
             .write(|c| save(c, p, new("B", &["Charla."], &[], None, "s1"), 2.0))
             .unwrap()
@@ -679,7 +649,7 @@ pub(super) mod tests {
                 record(c, shown, Event::Retrieved, &format!("r{i}"), 0, 100)?;
             }
             assert!(!has_floor(c, shown)?);
-            assert!(interest(c, shown, 0)? < interest(c, worked, 0)?);
+            assert!(interest(c, shown, 0)? < interest(c, active, 0)?);
             assert_eq!(last_retrieved(c, shown)?, Some(100));
             Ok(())
         })
@@ -687,7 +657,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn cleanup_keeps_a_topic_with_a_live_decision() {
+    fn cleanup_keeps_a_topic_with_a_decision() {
         let (_tmp, mut s, p) = store("sess-topics-cleanup");
         let keep = s
             .write(|c| {
@@ -717,8 +687,31 @@ pub(super) mod tests {
         let size = store::size_bytes(s.conn()).unwrap();
         let removed = s.write(|c| cleanup(c, size)).unwrap();
         assert!(removed > 0);
-        assert!(store::size_bytes(s.conn()).unwrap() as f64 <= size as f64 * 0.75);
-        assert!(view(s.conn(), keep, false).unwrap().is_some());
+        let registry = store::registry_bytes(s.conn()).unwrap();
+        let topics = store::size_bytes(s.conn()).unwrap() - registry;
+        assert!(topics as f64 <= size as f64 * 0.75);
+        assert!(view(s.conn(), keep).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_big_registry_of_read_messages_does_not_remove_topics() {
+        let (_tmp, mut s, p) = store("sess-topics-registry");
+        let note = new("Base", &["Se usa WAL."], &[], None, "s1");
+        let topic = s.write(|c| save(c, p, note, JOIN)).unwrap().topic;
+        s.write(|c| {
+            let sql = "INSERT INTO messages(project, agent, origin_session, role, hash, session_occurrence)
+                       VALUES(?1, 'claude', ?2, 'user', 0, 1)";
+            let mut insert = c.prepare(sql)?;
+            for _ in 0..500 {
+                insert.execute(params![p, "s".repeat(400)])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let size = store::size_bytes(s.conn()).unwrap();
+        assert!(store::registry_bytes(s.conn()).unwrap() > size / 2);
+        assert_eq!(s.write(|c| cleanup(c, size)).unwrap(), 0);
+        assert!(view(s.conn(), topic).unwrap().is_some());
     }
 
     #[test]

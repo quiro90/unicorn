@@ -6,8 +6,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
+use super::lines::{Combined, combined_origins, is_unverified};
 use super::relevance::Terms;
 use super::run::{DB, EVENTS, Shown};
 use super::store::{Store, from_blob, tags_from};
@@ -44,8 +45,6 @@ pub struct Query<'a> {
     /// Raíz del proyecto actual: se busca en todos, pero sus temas van primero y los de otro
     /// proyecto dicen de cuál son (así la IA no gasta un turno buscando en otro lado).
     pub project: &'a str,
-    /// Con las líneas reemplazadas.
-    pub history: bool,
     /// Sesión del agente que pregunta, si se sabe (para no contar dos veces).
     pub session: &'a str,
     /// Temas y tokens de la respuesta (`[recall]`).
@@ -160,7 +159,7 @@ fn index(rest: &[&Found], tokens: usize) -> String {
     );
     let mut listed = 0;
     for t in rest {
-        let last = t.last.get(..10).unwrap_or(&t.last);
+        let last = short_date(&t.last);
         let s = if t.notes == 1 { "" } else { "s" };
         let line = format!(
             "  {} · {last} · {} note{s}{}\n",
@@ -180,15 +179,15 @@ fn index(rest: &[&Found], tokens: usize) -> String {
     out
 }
 
-/// Una línea para la guía de inicio con los temas del proyecto que tienen algo pendiente;
-/// `None` si no hay (o la base falta o está ocupada).
+/// Una línea para la guía de inicio con los temas del proyecto cuya nota más reciente tiene algo
+/// pendiente; `None` si no hay (o la base falta o está ocupada).
 pub fn start_line(dir: &Path, project: &str) -> Option<String> {
     let store = Store::open_existing(&dir.join(DB), BUSY)?;
     let c = store.conn();
     let mut stmt = c
         .prepare(
             "SELECT t.id, t.title FROM topics t JOIN projects p ON t.project = p.id
-             WHERE p.root = ?1 ORDER BY t.updated DESC LIMIT 50",
+             WHERE p.root = ?1 ORDER BY t.updated DESC, t.id DESC LIMIT 50",
         )
         .ok()?;
     let rows: Vec<(i64, String)> = stmt
@@ -196,10 +195,11 @@ pub fn start_line(dir: &Path, project: &str) -> Option<String> {
         .ok()?
         .filter_map(Result::ok)
         .collect();
+    let combined = combined_origins(c, None).ok()?;
     let open: Vec<String> = rows
         .into_iter()
         .filter(|(id, _)| {
-            topics::current_lines(c, *id)
+            latest_note_lines(c, *id, &combined)
                 .is_ok_and(|lines| lines.iter().any(|l| topics::mentions(l, &OPEN_MARKERS)))
         })
         .take(START_TOPICS)
@@ -211,6 +211,40 @@ pub fn start_line(dir: &Path, project: &str) -> Option<String> {
             open.join(", ")
         )
     })
+}
+
+/// Lo último que se dijo del tema: las líneas de su nota con fecha más reciente o, si ninguna
+/// tiene fecha, de la última guardada. Una línea combinada también cuenta en su última fecha.
+fn latest_note_lines(
+    c: &Connection,
+    topic: i64,
+    combined: &Combined,
+) -> rusqlite::Result<Vec<String>> {
+    let Some((note, at)): Option<(i64, String)> = c
+        .query_row(
+            "SELECT id, at FROM notes WHERE topic = ?1 ORDER BY at DESC, id DESC LIMIT 1",
+            [topic],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(vec![]);
+    };
+    let mut stmt = c.prepare("SELECT id, note, text FROM lines WHERE topic = ?1 ORDER BY id")?;
+    let lines: Vec<(i64, i64, String)> = stmt
+        .query_map([topic], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let last = |line: &i64| combined.get(line)?.iter().map(|o| &o.at).max();
+    let repeated = lines.iter().filter_map(|(id, ..)| last(id)).max();
+    let latest = repeated.map_or(&at, |repeated| repeated.max(&at));
+    Ok(lines
+        .iter()
+        .filter(|(id, from, _)| {
+            let in_note = *from == note && at == *latest;
+            in_note || (!latest.is_empty() && last(id) == Some(latest))
+        })
+        .map(|(.., text)| text.clone())
+        .collect())
 }
 
 /// Un tema guardado, sin sus líneas.
@@ -251,9 +285,10 @@ enum Pick {
 struct Line {
     note: i64,
     text: String,
-    /// Fecha de su nota (`AAAA-MM-DD…`).
+    /// La última vez que se dijo dentro del período (`AAAA-MM-DD…`), o vacía si se desconoce.
     at: String,
-    replaced: bool,
+    /// Todas sus fechas, de la más nueva a la más vieja: varias si se combinó con otras iguales.
+    dates: Vec<String>,
     unverified: bool,
     vector: Option<Vec<f32>>,
     /// Cuánto responde a la consulta; `None` si no responde.
@@ -286,9 +321,10 @@ fn by_relevance(
 ) -> rusqlite::Result<Vec<Found>> {
     let terms = Terms::new(text);
     let qv = vector(text);
+    let combined = combined_origins(c, None)?;
     let mut found = Vec::new();
     for row in topic_rows(c, query.project)? {
-        let mut lines = lines(c, row.id, query)?;
+        let mut lines = lines(c, row.id, query, &combined)?;
         let scorer = terms.for_topic(&row.title, &row.tags, qv.as_deref());
         let pick = if scorer.is_the_title() {
             Pick::Newest
@@ -314,9 +350,10 @@ fn by_relevance(
 /// Lo que se trabajó en el período: los temas con líneas en él, del más reciente al más
 /// viejo, cada uno con sus líneas más nuevas.
 fn by_date(c: &Connection, query: &Query) -> rusqlite::Result<Vec<Found>> {
+    let combined = combined_origins(c, None)?;
     let mut found = Vec::new();
     for row in topic_rows(c, query.project)? {
-        let mut lines = lines(c, row.id, query)?;
+        let mut lines = lines(c, row.id, query, &combined)?;
         if lines.is_empty() {
             continue;
         }
@@ -344,36 +381,55 @@ fn topic_rows(c: &Connection, current: &str) -> rusqlite::Result<Vec<TopicRow>> 
     .collect()
 }
 
-/// Las líneas de un tema (las reemplazadas solo con `history`) dentro del período, de la nota
-/// más nueva a la más vieja: si dos líneas se contradicen, la de arriba es la vigente. `notes.at`
-/// empieza con `AAAA-MM-DD` en UTC, así que el período se compara como texto contra días
-/// enteros: desde el inicio de `since` hasta antes del día siguiente a `until`. Con período, las
-/// notas sin fecha quedan afuera.
-fn lines(c: &Connection, topic: i64, query: &Query) -> rusqlite::Result<Vec<Line>> {
-    let mut stmt = c.prepare(
-        "SELECT l.text, l.vector, l.replaced_by IS NOT NULL, n.at, n.unverified, n.id
-         FROM lines l JOIN notes n ON l.note = n.id
-         WHERE l.topic = ?1 AND (?2 OR l.replaced_by IS NULL)
-           AND (?3 IS NULL OR n.at >= ?3) AND (?4 IS NULL OR (n.at < ?4 AND n.at <> ''))
-         ORDER BY n.at DESC, l.id",
-    )?;
+/// Las líneas de un tema dentro del período, de la más nueva a la más vieja, para mostrar cómo
+/// evolucionó. Las fechas empiezan con `AAAA-MM-DD` en UTC, así que el período se compara como
+/// texto contra días enteros: desde el inicio de `since` hasta antes del día siguiente a `until`.
+/// Una línea entra si alguna de sus fechas cae en el período; con período, lo que no tiene fecha
+/// queda afuera.
+fn lines(
+    c: &Connection,
+    topic: i64,
+    query: &Query,
+    combined: &Combined,
+) -> rusqlite::Result<Vec<Line>> {
     let from = query.since.map(calendar::date);
     let before = query.until.map(|d| calendar::date(d + 1));
-    let params = rusqlite::params![topic, query.history, from, before];
-    let rows = stmt.query_map(params, |r| {
-        let text: String = r.get(0)?;
-        let unverified = tags_from(&r.get::<_, String>(4)?);
-        Ok(Line {
-            unverified: unverified.iter().any(|u| text.contains(u.as_str())),
+    let inside = |at: &str| {
+        from.as_deref().is_none_or(|from| at >= from)
+            && before
+                .as_deref()
+                .is_none_or(|before| !at.is_empty() && at < before)
+    };
+    let mut stmt = c.prepare(
+        "SELECT l.id, l.text, l.vector, n.at, l.unverified, n.unverified, n.id
+         FROM lines l JOIN notes n ON l.note = n.id
+         WHERE l.topic = ?1 ORDER BY n.id DESC, l.id",
+    )?;
+    let mut rows = stmt.query([topic])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let mut dates = vec![r.get(3)?];
+        let others = combined.get(&r.get(0)?).into_iter().flatten();
+        dates.extend(others.map(|o| o.at.clone()));
+        dates.sort_unstable_by(|a, b| b.cmp(a));
+        dates.dedup();
+        let Some(at) = dates.iter().find(|at| inside(at)).cloned() else {
+            continue;
+        };
+        let text: String = r.get(1)?;
+        out.push(Line {
+            unverified: is_unverified(r.get(4)?, &text, &tags_from(&r.get::<_, String>(5)?)),
             text,
-            vector: from_blob(r.get(1)?),
-            replaced: r.get(2)?,
-            at: r.get(3)?,
-            note: r.get(5)?,
+            vector: from_blob(r.get(2)?),
+            at,
+            dates,
+            note: r.get(6)?,
             score: None,
-        })
-    })?;
-    rows.collect()
+        });
+    }
+    // estable: a igual fecha, la nota guardada después va primero
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    Ok(out)
 }
 
 /// Arma el tema con las líneas que se muestran, en orden de fecha. Un tema chico va entero: lo
@@ -384,7 +440,7 @@ fn topic(row: TopicRow, mut lines: Vec<Line>, pick: Pick) -> Found {
     let mut notes: Vec<i64> = lines.iter().map(|l| l.note).collect();
     notes.sort_unstable();
     notes.dedup();
-    // vienen de la nota más nueva a la más vieja
+    // vienen de la más nueva a la más vieja
     let last = lines.first().map(|l| l.at.clone()).unwrap_or_default();
     let total = lines.len();
     if total > LINES_PER_TOPIC {
@@ -412,7 +468,7 @@ fn topic(row: TopicRow, mut lines: Vec<Line>, pick: Pick) -> Found {
 /// Un tema: título, fecha de la nota más nueva y sus líneas más pertinentes con la fecha de
 /// cada nota.
 fn render(topic: &Found) -> String {
-    let last = topic.last.get(..10).unwrap_or(&topic.last);
+    let last = short_date(&topic.last);
     let mut out = format!(
         "topic: {} · {last} · {} note{}{}{}\n",
         topic.title,
@@ -432,16 +488,12 @@ fn render(topic: &Found) -> String {
         }
     );
     for l in &topic.lines {
-        // con la hora: dos notas del mismo día que se contradicen se ordenan solas
-        let day = l.at.get(..16).unwrap_or(&l.at).replace('T', " ");
-        let mut marks = String::new();
-        if l.replaced {
-            marks.push_str(" (replaced)");
-        }
-        if l.unverified {
-            marks.push_str(" (unverified)");
-        }
-        out.push_str(&format!("  hint ({day}): {}{marks}\n", l.text));
+        // con la hora: dos notas del mismo día muestran el orden en que ocurrieron
+        let mut days: Vec<String> = l.dates.iter().map(|at| line_date(at)).collect();
+        days.dedup();
+        let day = days.join(", ");
+        let mark = if l.unverified { " (unverified)" } else { "" };
+        out.push_str(&format!("  hint ({day}): {}{mark}\n", l.text));
     }
     if topic.hidden > 0 {
         let s = if topic.hidden == 1 { "" } else { "s" };
@@ -456,6 +508,22 @@ fn render(topic: &Found) -> String {
         ));
     }
     out
+}
+
+fn short_date(at: &str) -> &str {
+    if at.is_empty() {
+        "unknown date"
+    } else {
+        at.get(..10).unwrap_or(at)
+    }
+}
+
+fn line_date(at: &str) -> String {
+    if at.is_empty() {
+        "unknown date".to_owned()
+    } else {
+        at.get(..16).unwrap_or(at).replace('T', " ")
+    }
 }
 
 /// ` · project: RAÍZ` si el tema es de otro proyecto; vacío si es del actual.
@@ -517,6 +585,7 @@ mod tests {
                 code: 0,
                 unverified: vec![],
             },
+            block: None,
             agent: "claude".into(),
             session: "s1".into(),
             at: at.into(),
@@ -570,13 +639,12 @@ mod tests {
         tmp
     }
 
-    fn ask<'a>(text: &'a str, history: bool) -> Query<'a> {
+    fn ask<'a>(text: &'a str) -> Query<'a> {
         Query {
             text: Some(text),
             since: None,
             until: None,
             project: "/r",
-            history,
             session: "agent",
             limits: crate::config::Recall::default(),
             output: crate::config::Output::default(),
@@ -584,27 +652,68 @@ mod tests {
     }
 
     #[test]
-    fn recall_shows_the_current_lines_and_logs_what_it_showed() {
+    fn a_combined_line_shows_every_date_and_enters_by_any_of_them() {
+        use crate::memory::sessions::duplicates;
+        let tmp = TempPath::new("sess-recall-combined");
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            for (day, line) in [
+                ("02", "Falta medir la caché."),
+                ("04", "Se descartó."),
+                ("09", "Falta medir la caché."),
+            ] {
+                let at = format!("2026-12-{day}T10:00:00Z");
+                save(c, p, note("Caché", &[line], [1.0, 0.0], &at), JOIN)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let found = duplicates::analyze(s.conn()).unwrap();
+        let chosen = [found.groups[0].fingerprint.clone()];
+        s.write(|c| duplicates::combine(c, &chosen)).unwrap();
+        // se repitió después de la reversión: sigue siendo lo último que se dijo
+        assert!(start_line(&tmp, "/r").is_some());
+        let none = |_: &str| None;
+        let mut query = ask("caché");
+        let out = recall(&tmp, &query, &none, 1);
+        let combined = "hint (2026-12-09 10:00, 2026-12-02 10:00): Falta medir la caché.";
+        assert!(out.contains(combined), "{out}");
+        let reversal = out.find("Se descartó.").unwrap();
+        assert!(out.find(combined).unwrap() < reversal, "{out}");
+        for (since, until, order) in [
+            ("2026-12-09", None, 1),
+            ("2026-12-01", Some("2026-12-05"), 2),
+        ] {
+            query.since = calendar::parse_day(since, 0);
+            query.until = until.and_then(|d| calendar::parse_day(d, 0));
+            let out = recall(&tmp, &query, &none, 1);
+            let at = out.lines().position(|l| l.contains(combined));
+            assert_eq!(at, Some(order), "{out}");
+        }
+    }
+
+    #[test]
+    fn recall_shows_the_full_evolution_and_logs_what_it_showed() {
         let tmp = fixture("sess-recall");
         let near = |_: &str| Some(vec![1.0, 0.0]);
-        let out = recall(&tmp, &ask("¿qué base usamos?", false), &near, 7);
-        assert!(out.starts_with("topic: Base de datos · 2026-12-05 · 1 note\n"));
+        let out = recall(&tmp, &ask("¿qué base usamos?"), &near, 7);
+        assert!(out.starts_with("topic: Base de datos · 2026-12-05 · 2 notes\n"));
         assert!(out.contains("hint (2026-12-05 10:00): Se propuso `Redis`, se eligió `SQLite`."));
+        assert!(out.contains("hint (2026-12-04 10:00): Se propuso `Redis`."));
         assert!(!out.contains("Interfaz"));
-        // la línea vieja, parecida, quedó reemplazada: solo con historial
+        assert!(!out.contains("(replaced)"));
         let lines = out.lines().filter(|l| l.contains("hint")).count();
-        assert_eq!(lines, 1);
-        let full = recall(&tmp, &ask("base", true), &near, 8);
-        assert!(full.contains("Se propuso `Redis`. (replaced)"));
+        assert_eq!(lines, 2);
         let log = std::fs::read_to_string(tmp.join(EVENTS)).unwrap();
-        assert_eq!(log.lines().count(), 2);
+        assert_eq!(log.lines().count(), 1);
     }
 
     #[test]
     fn recall_limits_come_from_the_config() {
         let tmp = fixture("sess-recall-limits");
         let none = |_: &str| None;
-        let mut q = ask("base interfaz tema oscuro", false);
+        let mut q = ask("base interfaz tema oscuro");
         let both = recall(&tmp, &q, &none, 1);
         q.limits.topics = 1;
         let one = recall(&tmp, &q, &none, 2);
@@ -642,7 +751,7 @@ mod tests {
         .unwrap();
         drop(s);
         let none = |_: &str| None;
-        let out = recall(&tmp, &ask("unicorn", false), &none, 1);
+        let out = recall(&tmp, &ask("unicorn"), &none, 1);
         let detailed = out.lines().filter(|l| l.starts_with("topic: ")).count();
         assert_eq!(detailed, 3, "{out}");
         assert!(out.contains("-- 77 more topics"), "{out}");
@@ -656,7 +765,7 @@ mod tests {
         assert!((700..=1500).contains(&tokens), "{tokens}\n{out}");
         // una pregunta puntual queda en el tope normal, sin índice
         let small = fixture("sess-recall-narrow");
-        let narrow = recall(&small, &ask("tema oscuro", false), &none, 2);
+        let narrow = recall(&small, &ask("tema oscuro"), &none, 2);
         assert!(
             estimate_tokens(&narrow) <= 600 && !narrow.contains("more topic"),
             "{narrow}"
@@ -685,8 +794,8 @@ mod tests {
     fn other_projects_come_after_the_current_one_and_say_which() {
         let tmp = fixture_with_other_project("sess-recall-projects");
         let near = |_: &str| Some(vec![1.0, 0.0]);
-        let out = recall(&tmp, &ask("¿qué base usamos?", false), &near, 1);
-        let current = out.find("topic: Base de datos · 2026-12-05 · 1 note\n");
+        let out = recall(&tmp, &ask("¿qué base usamos?"), &near, 1);
+        let current = out.find("topic: Base de datos · 2026-12-05 · 2 notes\n");
         let other = out.find("topic: Facturas · 2026-12-06 · 1 note · project: /otro\n");
         assert!(
             matches!((current, other), (Some(a), Some(b)) if a < b),
@@ -694,7 +803,7 @@ mod tests {
         );
         // sin respuesta, «topics here» nombra solo los del proyecto actual
         let none = |_: &str| None;
-        let nothing = recall(&tmp, &ask("kubernetes", false), &none, 1);
+        let nothing = recall(&tmp, &ask("kubernetes"), &none, 1);
         assert!(
             nothing.contains("topics here: Interfaz · Base de datos ("),
             "{nothing}"
@@ -705,7 +814,7 @@ mod tests {
     fn the_index_names_topics_even_when_the_ceiling_is_used_up() {
         let tmp = fixture_with_other_project("sess-recall-index");
         let near = |_: &str| Some(vec![1.0, 0.0]);
-        let mut query = ask("¿qué base usamos?", false);
+        let mut query = ask("¿qué base usamos?");
         query.limits = crate::config::Recall {
             topics: 1,
             tokens: MIN_TOPIC_TOKENS,
@@ -721,16 +830,16 @@ mod tests {
     fn without_blink_words_decide_and_nothing_found_says_so() {
         let tmp = fixture("sess-recall-lexical");
         let none = |_: &str| None;
-        assert!(recall(&tmp, &ask("tema oscuro", false), &none, 1).contains("Interfaz"));
+        assert!(recall(&tmp, &ask("tema oscuro"), &none, 1).contains("Interfaz"));
         // sin respuesta, los temas que hay: la IA puede pedir uno por su título
         assert_eq!(
-            recall(&tmp, &ask("kubernetes", false), &none, 1),
+            recall(&tmp, &ask("kubernetes"), &none, 1),
             "no session memory for this\n\
              -- topics here: Interfaz · Base de datos (unicorn recall \"<title>\")\n"
         );
         let empty = TempPath::new("sess-recall-empty");
         assert_eq!(
-            recall(&empty, &ask("x", false), &none, 1),
+            recall(&empty, &ask("x"), &none, 1),
             "no session memory yet\n"
         );
     }
@@ -740,9 +849,7 @@ mod tests {
         let tmp = fixture("sess-recall-natural");
         let none = |_: &str| None;
         // «cómo» y «quedó» no cuentan; «decidimos» encuentra «decidió» por el comienzo
-        assert!(
-            recall(&tmp, &ask("¿cómo quedó el tema oscuro?", false), &none, 1).contains("Interfaz")
-        );
+        assert!(recall(&tmp, &ask("¿cómo quedó el tema oscuro?"), &none, 1).contains("Interfaz"));
         let mut s = store::Store::open(&tmp.join(DB)).unwrap();
         s.write(|c| {
             let p = store::project_id(c, "/r", true)?.unwrap();
@@ -759,7 +866,7 @@ mod tests {
         drop(s);
         let out = recall(
             &tmp,
-            &ask("qué decidimos del prompt de extracción", false),
+            &ask("qué decidimos del prompt de extracción"),
             &none,
             1,
         );
@@ -796,7 +903,7 @@ mod tests {
         .unwrap();
         drop(s);
         let none = |_: &str| None;
-        let out = recall(&tmp, &ask("sqlite", false), &none, 1);
+        let out = recall(&tmp, &ask("sqlite"), &none, 1);
         assert!(out.contains("Se eligió `SQLite` para la base."), "{out}");
         assert!(!out.contains("detalle número 3"), "{out}");
         assert!(
@@ -811,7 +918,7 @@ mod tests {
         let tmp = fixture("sess-recall-title");
         // la consulta no se parece a ninguna línea: decide el título
         let far = |_: &str| Some(vec![-1.0, 0.0]);
-        let out = recall(&tmp, &ask("Interfaz", false), &far, 1);
+        let out = recall(&tmp, &ask("Interfaz"), &far, 1);
         assert!(out.starts_with("topic: Interfaz"), "{out}");
         assert!(out.contains("Queda pendiente el tema oscuro."), "{out}");
         assert!(!out.contains("Base de datos"), "{out}");
@@ -837,7 +944,7 @@ mod tests {
         .unwrap();
         drop(s);
         let near = |_: &str| Some(vec![1.0, 0.0]);
-        let out = recall(&tmp, &ask("versión 0.5.9", false), &near, 1);
+        let out = recall(&tmp, &ask("versión 0.5.9"), &near, 1);
         let topics: Vec<&str> = out.lines().filter(|l| l.starts_with("topic: ")).collect();
         assert!(topics[0].starts_with("topic: Pruebas"), "{out}");
         assert!(
@@ -864,7 +971,7 @@ mod tests {
         drop(s);
         let none = |_: &str| None;
         // «lote» encuentra «lotes» y el tema sale entero, sin «more lines»
-        let out = recall(&tmp, &ask("lote", false), &none, 1);
+        let out = recall(&tmp, &ask("lote"), &none, 1);
         assert_eq!(
             out.lines().filter(|l| l.contains("hint")).count(),
             3,
@@ -877,12 +984,14 @@ mod tests {
     fn with_a_period_nothing_found_lists_only_its_topics() {
         let tmp = fixture("sess-recall-here");
         let none = |_: &str| None;
-        // el 4 solo tiene una línea reemplazada: no hay temas que nombrar
-        let q = between(Some("kubernetes"), None, Some("2026-12-04"));
+        let q = between(Some("kubernetes"), None, Some("2026-12-03"));
         assert_eq!(
             recall(&tmp, &q, &none, 1),
-            "no session memory for this between … and 2026-12-04\n"
+            "no session memory for this between … and 2026-12-03\n"
         );
+        let q = between(Some("kubernetes"), None, Some("2026-12-04"));
+        let out = recall(&tmp, &q, &none, 1);
+        assert!(out.contains("-- topics here: Base de datos ("), "{out}");
         let q = between(Some("kubernetes"), Some("2026-12-05"), None);
         let out = recall(&tmp, &q, &none, 1);
         assert!(
@@ -891,15 +1000,14 @@ mod tests {
         );
     }
 
-    /// El fixture tiene «Base de datos» el 4 (reemplazada) y el 5 a las 10:00, e «Interfaz» el
-    /// 5 a las 11:00.
+    /// El fixture tiene «Base de datos» el 4 y el 5 a las 10:00, e «Interfaz» el 5 a las 11:00.
     fn between<'a>(text: Option<&'a str>, since: Option<&str>, until: Option<&str>) -> Query<'a> {
         let day = |d: Option<&str>| d.map(|d| calendar::parse_date(d).unwrap());
         Query {
             text,
             since: day(since),
             until: day(until),
-            ..ask("", false)
+            ..ask("")
         }
     }
 
@@ -912,17 +1020,17 @@ mod tests {
         // `until` cuenta el día entero, sin importar la hora
         let q = between(Some("tema oscuro"), None, Some("2026-12-05"));
         assert!(recall(&tmp, &q, &none, 1).contains("Interfaz"));
-        // el 4 solo tiene la línea reemplazada: sin historial no hay nada, y un tema sin líneas
-        // en el período no aparece ni en el índice
-        let mut q = between(Some("base tema oscuro"), None, Some("2026-12-04"));
+        let q = between(Some("base tema oscuro"), None, Some("2026-12-03"));
         assert_eq!(
             recall(&tmp, &q, &none, 1),
-            "no session memory for this between … and 2026-12-04\n"
+            "no session memory for this between … and 2026-12-03\n"
         );
-        q.history = true;
-        q.text = Some("redis");
+        let q = between(Some("redis"), None, Some("2026-12-04"));
         let old = recall(&tmp, &q, &none, 1);
-        assert!(old.contains("Se propuso `Redis`. (replaced)"), "{old}");
+        assert!(
+            old.contains("hint (2026-12-04 10:00): Se propuso `Redis`.\n"),
+            "{old}"
+        );
         assert!(!old.contains("SQLite"), "{old}");
     }
 
@@ -944,25 +1052,39 @@ mod tests {
     }
 
     #[test]
-    fn a_note_without_date_only_counts_without_a_period() {
+    fn a_note_without_date_shows_as_unknown_and_only_counts_without_a_period() {
         let tmp = TempPath::new("sess-recall-undated");
         let mut s = store::Store::open(&tmp.join(DB)).unwrap();
         s.write(|c| {
             let p = store::project_id(c, "/r", true)?.unwrap();
-            save(
-                c,
-                p,
-                note("Caché", &["Se agregó una caché."], [1.0, 0.0], ""),
-                JOIN,
-            )?;
+            for text in [
+                "Se implementó la caché.",
+                "Se descartó.",
+                "Se implementó la caché.",
+            ] {
+                save(c, p, note("Caché", &[text], [1.0, 0.0], ""), JOIN)?;
+            }
             Ok(())
         })
         .unwrap();
         drop(s);
         let none = |_: &str| None;
-        assert!(recall(&tmp, &ask("caché", false), &none, 1).contains("Caché"));
-        let q = between(Some("caché"), None, Some("2026-12-06"));
-        assert!(recall(&tmp, &q, &none, 1).starts_with("no session memory for this between"));
+        let out = recall(&tmp, &ask("caché"), &none, 1);
+        assert!(
+            out.starts_with("topic: Caché · unknown date · 3 notes\n"),
+            "{out}"
+        );
+        assert_eq!(
+            out.lines()
+                .filter(|l| l.contains("hint (unknown date):"))
+                .count(),
+            3,
+            "{out}"
+        );
+        let q_until = between(Some("caché"), None, Some("2026-12-06"));
+        assert!(recall(&tmp, &q_until, &none, 1).starts_with("no session memory for this between"));
+        let q_since = between(Some("caché"), Some("2026-12-01"), None);
+        assert!(recall(&tmp, &q_since, &none, 1).starts_with("no session memory for this between"));
     }
 
     #[test]
@@ -989,5 +1111,122 @@ mod tests {
         );
         assert!(start_line(&tmp, "/otro").is_none());
         assert!(start_line(&TempPath::new("sess-recall-none"), "/r").is_none());
+    }
+
+    #[test]
+    fn identical_vectors_across_dates_keep_every_step_of_the_evolution() {
+        let tmp = TempPath::new("sess-recall-evolution");
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            // orden de ingesta inverso y vectores idénticos
+            for (at, text) in [
+                ("2026-12-09T10:00:00Z", "Se implementó la caché."),
+                ("2026-12-04T10:00:00Z", "Se descartó."),
+                ("2026-12-02T10:00:00Z", "Se implementó la caché."),
+            ] {
+                save(c, p, note("Caché", &[text], [1.0, 0.0], at), JOIN)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        let near = |_: &str| Some(vec![1.0, 0.0]);
+        let out = recall(&tmp, &ask("caché"), &near, 1);
+        assert_eq!(
+            out.lines().filter(|l| l.contains("hint")).count(),
+            3,
+            "{out}"
+        );
+        assert!(out.contains("2026-12-09 10:00): Se implementó la caché."));
+        assert!(out.contains("2026-12-04 10:00): Se descartó."));
+        assert!(out.contains("2026-12-02 10:00): Se implementó la caché."));
+
+        // también recuperables filtrando por rango de fechas
+        let mid = between(Some("caché"), Some("2026-12-03"), Some("2026-12-09"));
+        let mid_out = recall(&tmp, &mid, &near, 2);
+        assert_eq!(
+            mid_out.lines().filter(|l| l.contains("hint")).count(),
+            2,
+            "{mid_out}"
+        );
+        assert!(mid_out.contains("2026-12-09 10:00): Se implementó la caché."));
+        assert!(mid_out.contains("2026-12-04 10:00): Se descartó."));
+    }
+
+    #[test]
+    fn start_line_only_checks_the_most_recent_note_of_each_topic() {
+        let tmp = TempPath::new("sess-recall-start-latest");
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            let mut old = note(
+                "Caché",
+                &["Queda pendiente invalidar entradas."],
+                [1.0, 0.0],
+                "2026-12-02T10:00:00Z",
+            );
+            old.line_vectors = vec![Some(vec![0.0, 1.0])];
+            save(c, p, old, JOIN)?;
+            save(
+                c,
+                p,
+                note(
+                    "Caché",
+                    &["La invalidación quedó resuelta."],
+                    [1.0, 0.0],
+                    "2026-12-05T10:00:00Z",
+                ),
+                JOIN,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        // no avisa al iniciar, pero recall sigue mostrando ambas notas
+        assert_eq!(start_line(&tmp, "/r"), None);
+        let both = recall(&tmp, &ask("Caché"), &|_| None, 1);
+        assert!(
+            both.contains("Queda pendiente invalidar entradas."),
+            "{both}"
+        );
+        assert!(both.contains("La invalidación quedó resuelta."), "{both}");
+
+        // si una nota posterior reabre un pendiente, vuelve a avisar
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", false)?.unwrap();
+            save(
+                c,
+                p,
+                note(
+                    "Caché",
+                    &["Falta cubrir el caso concurrente."],
+                    [1.0, 0.0],
+                    "2026-12-08T10:00:00Z",
+                ),
+                JOIN,
+            )?;
+            // tema sin ninguna fecha: usa la última nota guardada
+            save(
+                c,
+                p,
+                note("Migración", &["Pendiente revisar."], [0.0, 1.0], ""),
+                JOIN,
+            )?;
+            save(
+                c,
+                p,
+                note("Migración", &["Se completó."], [0.0, 1.0], ""),
+                JOIN,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        assert_eq!(
+            start_line(&tmp, "/r").unwrap(),
+            "-- session memory: open items in \"Caché\"; run unicorn recall \"<topic>\""
+        );
     }
 }

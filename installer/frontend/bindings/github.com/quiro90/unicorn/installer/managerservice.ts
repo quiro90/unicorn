@@ -38,6 +38,10 @@ export function Diagnostics(): $CancellablePromise<$models.Diagnostics> {
     return $Call.ByID(3459616202);
 }
 
+/**
+ * DownloadRelease deja verificado el Manager de la versión ofrecida. La ventana pasa a
+ * «preparando» cuando el avance llega al total: falta comprobar y extraer.
+ */
 export function DownloadRelease(): $CancellablePromise<void> {
     return $Call.ByID(1328379507);
 }
@@ -181,6 +185,13 @@ export function SessionsCancel(): $CancellablePromise<void> {
 }
 
 /**
+ * SessionsCombine combina los grupos elegidos y devuelve cuántas líneas se quitaron.
+ */
+export function SessionsCombine(fingerprints: string[] | null): $CancellablePromise<number> {
+    return $Call.ByID(1736010680, fingerprints);
+}
+
+/**
  * SessionsDisable la apaga y quita la tarea; lo guardado queda.
  */
 export function SessionsDisable(): $CancellablePromise<void> {
@@ -188,7 +199,14 @@ export function SessionsDisable(): $CancellablePromise<void> {
 }
 
 /**
- * SessionsEditNote corrige las líneas vigentes de una nota y el núcleo recalcula sus vectores.
+ * SessionsDuplicates busca líneas repetidas sin cambiar nada.
+ */
+export function SessionsDuplicates(): $CancellablePromise<$models.SessionsDuplicates> {
+    return $Call.ByID(1515778393);
+}
+
+/**
+ * SessionsEditNote corrige las líneas de una nota y el núcleo recalcula sus vectores.
  */
 export function SessionsEditNote(note: number, lines: $models.SessionsLineEdit[] | null): $CancellablePromise<void> {
     return $Call.ByID(2334237379, note, lines);

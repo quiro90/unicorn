@@ -42,12 +42,21 @@ type SessionsNote struct {
 }
 
 type SessionsLine struct {
-	ID       int64  `json:"id"`
-	Text     string `json:"text"`
-	Replaced bool   `json:"replaced"`
+	ID         int64  `json:"id"`
+	Text       string `json:"text"`
+	Unverified bool   `json:"unverified"`
+	// Also son las otras veces que se dijo lo mismo (líneas que se combinaron con esta).
+	Also []SessionsOrigin `json:"also"`
 }
 
-// SessionsLineEdit es el texto nuevo de una línea vigente; vacío la borra (edit.rs LineEdit).
+// SessionsOrigin es una vez que se dijo algo; At vacío si no se sabe cuándo (duplicates.rs Origin).
+type SessionsOrigin struct {
+	At      string `json:"at"`
+	Agent   string `json:"agent"`
+	Session string `json:"session"`
+}
+
+// SessionsLineEdit es el texto nuevo de una línea; vacío la borra (edit.rs LineEdit).
 type SessionsLineEdit struct {
 	ID   int64  `json:"id"`
 	Text string `json:"text"`
@@ -83,7 +92,7 @@ func (s *ManagerService) SessionsRenameTopic(topic int64, title string) error {
 	return s.sessionsEdit("--topic", fmt.Sprint(topic), "--title="+title)
 }
 
-// SessionsEditNote corrige las líneas vigentes de una nota y el núcleo recalcula sus vectores.
+// SessionsEditNote corrige las líneas de una nota y el núcleo recalcula sus vectores.
 func (s *ManagerService) SessionsEditNote(note int64, lines []SessionsLineEdit) error {
 	data, err := json.Marshal(lines)
 	if err != nil {

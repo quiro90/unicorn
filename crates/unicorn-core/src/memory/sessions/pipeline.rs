@@ -119,16 +119,18 @@ pub fn extract_block(
     }
     let mut notes = extract::parse(&out.reply);
     extract::verify(&mut notes, &out.input);
-    let first = block.messages.first();
+    let at = block.first_at().to_owned();
+    let offset = block.messages.first().map_or(0, |m| m.offset);
     out.notes = notes
         .into_iter()
         .map(|note| with_vectors(note, embed))
         .map(|(note, vector, line_vectors)| NewNote {
             note,
+            block: None,
             agent: origin.agent.to_owned(),
             session: origin.session.to_owned(),
-            at: first.map(|m| m.at.clone()).unwrap_or_default(),
-            offset: first.map_or(0, |m| m.offset),
+            at: at.clone(),
+            offset,
             vector,
             line_vectors,
         })
@@ -265,13 +267,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn msg(role: Role, text: &str) -> Message {
-        Message {
-            role,
-            text: text.to_owned(),
-            at: "2026-12-05T10:00:00Z".into(),
-            cwd: PathBuf::new(),
-            offset: 7,
-        }
+        Message::single(role, text, "2026-12-05T10:00:00Z", PathBuf::new(), 7)
     }
 
     #[test]
