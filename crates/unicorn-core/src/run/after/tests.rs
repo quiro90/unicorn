@@ -581,15 +581,18 @@ fn a_reduction_heavier_than_the_original_is_dropped_with_its_copy() {
         .iter()
         .map(|f| {
             format!(
-                "{f}:1:decode(x)
+                "{f}:1:let x = decode();
 "
             )
         })
         .collect();
+    // la cabecera lleva la ruta de la copia: con la carpeta a un largo fijo pesa igual en todos
+    // los sistemas (la temporal es corta en Linux, larga en Windows y macOS)
+    let used = p.cwd().to_string_lossy().chars().count() + 1;
+    let store = p.cwd().join("_".repeat(150 - used));
     let mut config = Config::default();
-    // piso muy bajo y porcentaje al 100 % para forzar el modo achicar con espacio disponible:
-    // la cabecera más las coincidencias pesan al menos lo mismo que el original y se descartan
-    // junto con la copia
+    // el techo es el tamaño original y la cabecera se lleva casi todo: la página mínima ya no
+    // entra, la salida pesa más que la original y se descarta junto con la copia
     config.output.min_tokens = 10;
     config.output.max_tokens = 500;
     config.output.search_high_percent = 80;
@@ -601,8 +604,8 @@ fn a_reduction_heavier_than_the_original_is_dropped_with_its_copy() {
         full: None,
         transcript: None,
     };
-    assert!(reduce_with(&ran, &config, &p.store(), &[], p.recent("a", 0)).is_none());
+    assert!(reduce_with(&ran, &config, &store, &[], p.recent("a", 0)).is_none());
     // la copia se llegó a guardar y se borró
-    assert!(p.store().is_dir());
-    assert_eq!(std::fs::read_dir(p.store()).unwrap().count(), 0);
+    assert!(store.is_dir());
+    assert_eq!(std::fs::read_dir(&store).unwrap().count(), 0);
 }
