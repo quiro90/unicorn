@@ -6,7 +6,6 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::super::found::{Found, Hit, Output, tidy_path};
-use super::super::page;
 
 /// Fracción mínima de líneas con la forma esperada. Con menos, la salida es sobre todo algo que
 /// Unicorn no entiende (tablas, logs) y no se toca; con más, el resto va tal cual.
@@ -79,8 +78,8 @@ impl Form {
     /// `n` líneas o rutas, en singular o plural.
     pub(super) fn count(self, n: usize) -> String {
         match self {
-            Form::Lines => page::plural(n, "line", "lines"),
-            Form::Paths => page::plural(n, "path", "paths"),
+            Form::Lines => super::super::plural(n, "line", "lines"),
+            Form::Paths => super::super::plural(n, "path", "paths"),
         }
     }
 }

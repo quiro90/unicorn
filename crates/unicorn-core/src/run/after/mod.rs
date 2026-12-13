@@ -5,15 +5,15 @@
 //! Interviene si entiende la salida: la mayoría de sus líneas son `archivo:línea:texto`
 //! (`grep`, `rg`, `Select-String`) o una ruta por línea (`find`, `Get-ChildItem -Name`,
 //! `% FullName`), y las rutas existen. Las demás líneas (encabezados del script, otra salida)
-//! van tal cual, arriba. Según el tamaño (`output.after_trigger`):
+//! van tal cual, arriba. Según el tamaño (`output.min_tokens`):
 //!
-//! - **Entra casi entera:** solo reordena. Las mismas líneas, lo más relacionado primero y lo ya
+//! - **Hasta `min_tokens`:** solo reordena. Las mismas líneas, lo más relacionado primero y lo ya
 //!   visto o de carpetas de dependencias al final; sin extractos ni recortes, que la harían
 //!   perder resultados o pesar más.
-//! - **Más grande:** la achica con los topes de una respuesta de Unicorn: oculta las carpetas de
-//!   dependencias o de compilación, ordena por el tema (el patrón del comando y, en rutas, el
-//!   último pedido del usuario si separa con claridad) o agrupa por carpeta. Lo omitido se
-//!   cuenta y la salida completa queda guardada para leerla con `unicorn cat`.
+//! - **Más grande:** la achica con los techos proporcionales de [`crate::budget`]: oculta las
+//!   carpetas de dependencias o de compilación, ordena por el tema (el patrón del comando y, en
+//!   rutas, el último pedido del usuario si separa con claridad) o agrupa por carpeta. Lo omitido
+//!   se cuenta y la salida completa queda guardada para leerla con `unicorn cat`.
 //!
 //! Ante la duda (texto sin estructura, tablas, rutas que no existen, nada que cambiar) devuelve
 //! `None` y la IA recibe la salida original.
@@ -34,7 +34,8 @@ use regex::Regex;
 use super::analyze::{self, Intent};
 use super::found::{Found, Hit, Output};
 use super::page;
-use super::{Paging, exclude};
+use super::{exclude, strikes};
+use crate::budget::Proportional;
 use crate::config::Config;
 use crate::memory::recent::{Kind, Recent};
 use crate::tokens::{chars_for, tokens_for};
@@ -118,7 +119,13 @@ fn reduce_with(
         topic,
         tokens_before: tokens_for(ran.stdout.chars().count()),
     };
-    let page = match config.output.after_budget(job.tokens_before) {
+    let budget = match &shaped.out.found {
+        Found::Lines(_) => {
+            Proportional::search_budgets(&config.output, job.tokens_before).map(|b| b.total_tokens)
+        }
+        _ => Proportional::list_ceiling(&config.output, job.tokens_before),
+    };
+    let page = match budget {
         None => reorder(&job, &shaped, &recent)?,
         Some(budget) => shrink(&job, shaped, &lines, &recent, store, budget)?,
     };
@@ -236,9 +243,19 @@ fn shrink(
             + note.chars().count()
             + header(job, form, rows, &longest).chars().count(),
     );
-    let roomy = with_budget(config, budget.checked_sub(reserved).filter(|&b| b > 0)?);
+    let avail = budget.checked_sub(reserved).filter(|&b| b > 0)?;
     let page = (age.is_none() || left > 0)
-        .then(|| page_of(out, &job.patterns, job.topic, ran.cwd, &roomy, hidden > 0))
+        .then(|| {
+            page_of(
+                out,
+                &job.patterns,
+                job.topic,
+                ran.cwd,
+                config,
+                avail,
+                hidden > 0,
+            )
+        })
         .flatten();
     let (body, level) = match (page, age) {
         (Some((body, level)), _) => (rest + &note + &body, level),
@@ -248,7 +265,7 @@ fn shrink(
     };
     let (full, stored) = full_output(ran, store)?;
     let text = header(job, form, rows, &full) + &body;
-    // nunca más pesada que la original
+    // no alcanza con no pesar más: reemplazar la salida solo vale si ahorra
     if tokens_for(text.chars().count()) >= job.tokens_before {
         if stored {
             let _ = std::fs::remove_file(&full);
@@ -301,7 +318,7 @@ fn rest_block(rest: &[&str]) -> String {
     }
     let mut text = format!(
         "-- {} of other output, as is:\n",
-        page::plural(rest.len(), "line", "lines")
+        super::plural(rest.len(), "line", "lines")
     );
     push_lines(&mut text, rest);
     // neutro: al agrupar o al ocultar dependencias, lo que sigue no va por relevancia
@@ -324,25 +341,25 @@ fn page_of(
     topic: &[String],
     cwd: &Path,
     config: &Config,
+    budget_tokens: usize,
     hid_noise: bool,
 ) -> Option<(String, Level)> {
     Some(match &out.found {
-        Found::Lines(hits) => (hits_page(out, hits, patterns, cwd, config), Level::Ranked),
-        Found::Files(paths) => paths_page(out, paths, patterns, topic, config, hid_noise),
+        Found::Lines(hits) => (
+            hits_page(out, hits, patterns, cwd, config, budget_tokens),
+            Level::Ranked,
+        ),
+        Found::Files(paths) => paths_page(
+            out,
+            paths,
+            patterns,
+            topic,
+            config,
+            budget_tokens,
+            hid_noise,
+        ),
         _ => return None,
     })
-}
-
-/// `config` con `budget` tokens de salida; el nivel 1 y los resultados con contenido crecen en
-/// la misma proporción.
-fn with_budget(config: &Config, budget: usize) -> Config {
-    let mut c = config.clone();
-    let o = &mut c.output;
-    let scale = budget as f32 / o.total_tokens.max(1) as f32;
-    o.content_tokens = (o.content_tokens as f32 * scale).round() as usize;
-    o.max_candidates = (o.max_candidates as f32 * scale).ceil() as usize;
-    o.total_tokens = budget;
-    c
 }
 
 /// La IA ya vio todo lo que se podía mostrar y volvió a pedirlo: la salida tal cual, desde el
@@ -379,24 +396,28 @@ fn runs_unicorn(command: &str) -> bool {
     RE.is_match(command)
 }
 
-/// Coincidencias ordenadas como en `unicorn rg`, con el patrón del comando como tema.
+/// Coincidencias ordenadas como en `unicorn rg`, con el patrón del comando como tema y el
+/// presupuesto disponible repartido con la proporción de `[output]`.
 fn hits_page(
     out: &Output,
     hits: &[Hit],
     patterns: &[String],
     cwd: &Path,
     config: &Config,
+    budget_tokens: usize,
 ) -> String {
     let intent = Intent::new(patterns, &[], &[]).configured(config);
-    let paging = Paging {
+    let ranked = analyze::rank_lines(hits, &intent, cwd);
+    let o = &config.output;
+    let request = page::Request {
         out,
         intent: &intent,
-        cwd,
-        config,
-        after_run: true,
-        recent: None,
+        limits: o,
+        max_lines: config.run.max_lines,
+        tally: &strikes::Tally::NEUTRAL,
+        policy: page::Policy::Reduce(budget_tokens),
     };
-    paging.lines(hits).text
+    page::lines(&request, hits, &ranked, &[], |_| page::Annex::default()).text
 }
 
 /// Guarda la salida completa y borra las de más de un día; devuelve su ruta.

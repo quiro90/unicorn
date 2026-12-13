@@ -51,16 +51,16 @@
   // título y descripción breve de cada clave: qué hace y en qué afecta
   const texts: Record<string, [string, string, string, string]> = {
     'output.max_candidates': ['Resultados con contenido', 'Results with content', 'Cuántos resultados se muestran con su código o texto. Más da contexto; menos, respuestas más cortas.', 'How many results are shown with their code or text. More gives context; fewer, shorter answers.'],
-    'output.content_tokens': ['Espacio para los mejores', 'Room for the best results', 'Tokens para los resultados de alta relevancia. Más muestra fragmentos más largos.', 'Tokens for the high-relevance results. More shows longer fragments.'],
-    'output.total_tokens': ['Tope de la respuesta', 'Answer limit', 'Tokens de toda la salida, incluida la lista de baja relevancia. Tiene que ser mayor o igual que el espacio para los mejores.', 'Tokens for the whole output, low-relevance list included. Must be at least the room for the best results.'],
+    'output.min_tokens': ['Piso sin recorte porcentual', 'Floor without percentage cut', 'Hasta esta cantidad de tokens Unicorn solo reordena sin aplicar recorte porcentual. Por encima, ningún techo porcentual baja de este piso.', 'Up to this many tokens Unicorn only reorders without percentage cutting. Above it, no percentage ceiling drops below this floor.'],
+    'output.max_tokens': ['Techo de seguridad', 'Safety ceiling', 'Techo indicativo para toda salida (búsquedas, listados, documentos, web y volcados sin filtro). Frena en límite de línea o bloque sin rellenar.', 'Indicative ceiling for every output (searches, listings, documents, web and unfiltered dumps). Stops cleanly on line or block boundaries without padding.'],
+    'output.search_high_percent': ['Porcentaje de alta relevancia', 'High-relevance share', 'Porcentaje máximo del tamaño original asignado a los resultados de alta relevancia con extracto.', 'Maximum percentage of the original size allocated to high-relevance results with excerpts.'],
+    'output.search_rest_percent': ['Porcentaje de baja relevancia', 'Low-relevance share', 'Porcentaje máximo del tamaño original asignado al listado de baja relevancia. 0 lo omite.', 'Maximum percentage of the original size allocated to the low-relevance listing. 0 omits it.'],
+    'output.list_percent': ['Porcentaje de listados filtrados', 'Filtered listing share', 'Porcentaje máximo del tamaño original asignado a listados filtrados con --words o --weight y a post-tool.', 'Maximum percentage of the original size allocated to listings filtered with --words or --weight and to post-tool.'],
     'output.related_tokens': ['Espacio para «related»', 'Room for “related”', 'Tokens del anexo con definiciones que usa el código mostrado. 0 lo apaga.', 'Tokens for the annex with definitions used by the shown code. 0 turns it off.'],
     'output.related_max': ['Definiciones relacionadas', 'Related definitions', 'Cuántas definiciones puede sumar el anexo «related». 0 lo apaga.', 'How many definitions the “related” annex can add. 0 turns it off.'],
     'output.often_used_max': ['Archivos sugeridos', 'Suggested files', 'Cuántos archivos relacionados se sugieren después de una búsqueda («often used with»). 0 lo apaga.', 'How many related files are suggested after a search (“often used with”). 0 turns it off.'],
     'memory.relations_mb': ['Tope de espacio', 'Space limit', 'Cuánto puede ocupar en disco. Al llenarse se olvidan primero las relaciones menos usadas.', 'How much disk it may take. When full, the least used relations go first.'],
     'memory.recent_secs': ['Memoria corta', 'Short-term memory', 'Cuánto recuerda Unicorn lo que ya le entregó a cada agente. Si el agente vuelve a buscar dentro de este tiempo, ve primero lo que no vio.', 'How long Unicorn remembers what it already gave each agent. If the agent searches again within this time, it sees what it missed first.'],
-    'output.massive_trigger': ['Desde cuándo es masiva', 'When an output is massive', 'Una salida que supera este múltiplo de su tope (respuesta, texto de una página, respuesta de API o recall) es masiva y recibe más espacio.', 'An output over this multiple of its limit (answer, page text, API answer or recall) is massive and gets more room.'],
-    'output.after_trigger': ['Desde cuándo se achica un comando propio', 'When the agent’s own commands are shrunk', 'Salida de un comando que el agente corrió sin Unicorn (un script, un pipe) con coincidencias o rutas. Hasta este múltiplo del tope de la respuesta solo se reordena: lo más relacionado primero, sin sacar nada. Más grande, se achica con los topes de Salida.', 'Output of a command the agent ran without Unicorn (a script, a pipe) with matches or paths. Up to this multiple of the answer limit it is only reordered: most related first, nothing removed. Larger, it is shrunk with the Output limits.'],
-    'output.massive_factor': ['Techo de una salida masiva', 'Ceiling of a massive output', 'Hasta cuántas veces su tope puede ocupar una salida masiva. Es un techo: si lo relevante es menos, se entrega menos.', 'How many times its limit a massive output may take. It is a ceiling: if less is relevant, less is shown.'],
     'search.test_weight': ['Peso de los tests', 'Weight of tests', 'Cuánto pesan los archivos de tests de tu proyecto (por ejemplo foo_test.rs) frente al resto del código. 1 = igual; menos, aparecen más abajo.', 'How much your project’s test files (for example foo_test.rs) weigh against the rest of the code. 1 = the same; lower, they rank further down.'],
     'search.noise_weight': ['Peso de archivos generados', 'Weight of generated files', 'Archivos que no se escriben a mano: generados, de terceros (vendor) y lockfiles. 1 = igual que el resto.', 'Files not written by hand: generated, third-party (vendor) and lock files. 1 = same as the rest.'],
     'search.docs_weight': ['Peso de la documentación', 'Weight of docs', 'Cuánto pesan README y .md cuando buscás código. 1 = igual que el código.', 'How much README and .md files weigh when you search code. 1 = same as code.'],
@@ -68,7 +68,7 @@
     'search.max_files': ['Archivos que se ordenan', 'Files that get ranked', 'Cuántos archivos se ordenan por relevancia; el resto queda en el orden de la herramienta. Más es más preciso y más lento.', 'How many files are ranked by relevance; the rest keep the tool order. More is more precise and slower.'],
     'search.exclude': ['Exclusiones', 'Exclusions', 'Rutas que nunca se muestran, una por línea, con la sintaxis de .gitignore (dist/, *.min.js). Leer un archivo por nombre no se filtra.', 'Paths that are never shown, one per line, with .gitignore syntax (dist/, *.min.js). Reading a file by name is not filtered.'],
     'recall.topics': ['Temas por consulta', 'Topics per query', 'Cuántos temas devuelve unicorn recall.', 'How many topics unicorn recall returns.'],
-    'recall.tokens': ['Tope de una consulta', 'Query limit', 'Tokens de la respuesta de unicorn recall, repartidos entre los temas.', 'Tokens of the unicorn recall answer, shared among the topics.'],
+    'recall.tokens': ['Techo de una consulta', 'Query ceiling', 'Techo indicativo en tokens para unicorn recall (corta limpio por línea, sin rellenar).', 'Indicative token ceiling for unicorn recall (stops cleanly on line boundaries, without padding).'],
     'sessions_cloud.response_secs': ['Espera por proveedor', 'Wait per provider', 'Segundos que puede tardar un proveedor en empezar a responder. Si se pasa, sigue el próximo.', 'Seconds a provider may take to start answering. Past that, the next one is used.'],
     'sessions_cloud.penalty_minutes': ['Pausa tras un fallo', 'Pause after a failure', 'Minutos sin usar un proveedor después de un fallo ocasional o una demora.', 'Minutes without using a provider after an occasional failure or a delay.'],
     'sessions_cloud.quota_hours': ['Pausa sin cupo', 'Out-of-quota pause', 'Horas sin usar un proveedor que se quedó sin cupo o rechazó la clave. Si dice cuándo se renueva, vale eso.', 'Hours without using a provider that ran out of quota or rejected the key. If it says when it renews, that wins.'],
@@ -81,9 +81,8 @@
     'semantic.idle_minutes': ['Modelos en memoria', 'Models kept in memory', 'Minutos que los modelos quedan cargados después de la última búsqueda (~330 MB). 0 los carga en cada búsqueda.', 'Minutes the models stay loaded after the last search (~330 MB). 0 loads them on every search.'],
     'web.top': ['Resultados con extracto', 'Results with excerpt', 'Resultados web que se muestran con un extracto de la página.', 'Web results shown with an excerpt of the page.'],
     'web.suggestions': ['Resultados en una línea', 'One-line results', 'Resultados web extra que se muestran solo con título y enlace.', 'Extra web results shown with title and link only.'],
-    'web.content_tokens': ['Texto de una página', 'Text of a page', 'Tokens del texto de una página o de los extractos de una búsqueda.', 'Tokens of the text of a page or of the excerpts of a search.'],
     'web.footer_tokens': ['Pie de la respuesta web', 'Web answer footer', 'Tokens para lo omitido y los enlaces relacionados. 0 lo apaga.', 'Tokens for what was omitted and related links. 0 turns it off.'],
-    'web.answer_tokens': ['Respuesta de una API', 'API answer', 'Tokens de la respuesta de una API inteligente, cuando hay clave.', 'Tokens of a smart API answer, when there is a key.'],
+    'web.answer_tokens': ['Respuesta de una API', 'API answer', 'Techo indicativo en tokens de la respuesta de una API inteligente, cuando hay clave.', 'Indicative token ceiling of a smart API answer, when there is a key.'],
     'web.answer_top': ['Fuentes con extracto', 'Sources with excerpt', 'Con respuesta de API: resultados que también se muestran con extracto.', 'With an API answer: results also shown with an excerpt.'],
     'web.answer_suggestions': ['Fuentes en una línea', 'One-line sources', 'Con respuesta de API: resultados extra solo con título y enlace.', 'With an API answer: extra results with title and link only.'],
     'web.answer_content_tokens': ['Extractos junto a la API', 'Excerpts next to the API', 'Con respuesta de API: tokens de los extractos de las fuentes.', 'With an API answer: tokens of the source excerpts.'],
@@ -109,17 +108,16 @@
 
   const units: Record<string, [string, string]> = {
     tokens: ['tokens', 'tokens'], results: ['resultados', 'results'], files: ['archivos', 'files'], lines: ['líneas', 'lines'],
-    secs: ['s', 's'], minutes: ['min', 'min'], hours: ['h', 'h'], bytes: ['KB', 'KB'], mb: ['MB', 'MB'], searches: ['búsquedas', 'searches'], weight: ['', ''], times: ['×', '×'],
+    secs: ['s', 's'], minutes: ['min', 'min'], hours: ['h', 'h'], bytes: ['KB', 'KB'], mb: ['MB', 'MB'], searches: ['búsquedas', 'searches'], weight: ['', ''], percent: ['%', '%'],
   }
 
   // los bytes se muestran en KB: 1048576 es más difícil de leer que 1024
   const shown = (s: Setting, v: number) => (s.unit === 'bytes' ? v / 1024 : v)
   const stored = (s: Setting, v: number) => (s.unit === 'bytes' ? Math.round(v * 1024) : v)
   const step = (s: Setting) => shown(s, s.step)
-  // los pesos y los múltiplos de paso fino tienen un rango corto con decimales: se leen mejor
-  // con deslizador que tecleados
-  const slider = (s: Setting) => s.unit === 'weight' || (s.unit === 'times' && s.step < 0.5)
-  const sliderText = (s: Setting, v: number) => (s.unit === 'times' ? `${v.toFixed(1)}×` : v.toFixed(2))
+  // los pesos tienen un rango corto con decimales: se leen mejor con deslizador que tecleados
+  const slider = (s: Setting) => s.unit === 'weight'
+  const sliderText = (_s: Setting, v: number) => v.toFixed(2)
 
   const visible = $derived((items ?? []).filter((s) => s.tab === tab))
   const grouped = $derived.by(() => {

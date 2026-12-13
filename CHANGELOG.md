@@ -2,6 +2,21 @@
 
 English | [Español](CHANGELOG.ES.md)
 
+## [0.5.16] - 2026-12-13
+
+### Changed
+
+- Output no longer has a fixed limit of ~1,000 tokens: it grows with the size of the original, with a safety ceiling of 5,000 tokens, and is not padded when little is relevant.
+- Without `--words` or `--weight`, a search returns the lines reordered, with no code excerpts, plus the suggested files.
+- `cat` and documents come out whole up to the ceiling; web pages return everything that answers.
+- `unicorn recall` uses up to 1,500 tokens.
+- The Output settings changed: a `unicorn.toml` in the previous format is replaced with the defaults on install.
+
+### Fixed
+
+- A huge line (minified JSON or code) no longer exceeds the output ceiling.
+- Grouped listings keep the total number of matches.
+
 ## [0.5.15] - 2026-12-12
 
 ### Added

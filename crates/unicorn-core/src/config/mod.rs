@@ -6,15 +6,15 @@
 //!
 //! ```toml
 //! [output]
-//! content_tokens = 700    # nivel 1: los mejores con contenido
-//! total_tokens = 1000     # nivel 1 + nivel 2
-//! max_candidates = 10     # resultados con contenido
-//! related_tokens = 120    # anexo de definiciones que usa el código mostrado (0 = sin anexo)
-//! related_max = 3         # definiciones del anexo `-- related:` (0 = sin anexo)
-//! often_used_max = 3      # archivos de `-- often used with:` (0 = sin sugerencias)
-//! massive_trigger = 9     # salida masiva: desde 9 × su tope normal (4 a 12)
-//! massive_factor = 2.5    # techo de una salida masiva: 2,5 × su tope normal (2 a 4, de a 0,5)
-//! after_trigger = 1.2     # post-tool: hasta 1,2 × total_tokens solo reordena; más, achica (1 a 2,5, de a 0,1)
+//! min_tokens = 600           # piso: hasta acá no recorta por porcentaje (solo reordena)
+//! max_tokens = 5000          # techo de seguridad indicativo para toda salida
+//! search_high_percent = 40   # techo porcentual de la etapa de alta relevancia
+//! search_rest_percent = 20   # techo porcentual de la etapa de baja relevancia
+//! list_percent = 40          # techo porcentual de listados filtrados
+//! max_candidates = 10        # resultados con contenido
+//! related_tokens = 120       # anexo de definiciones que usa el código mostrado (0 = sin anexo)
+//! related_max = 3            # definiciones del anexo `-- related:` (0 = sin anexo)
+//! often_used_max = 3         # archivos de `-- often used with:` (0 = sin sugerencias)
 //!
 //! [search]
 //! max_files = 300         # archivos de la salida que se rankean
@@ -26,7 +26,7 @@
 //!
 //! [recall]
 //! topics = 3
-//! tokens = 600
+//! tokens = 1500
 //!
 //! [semantic]              # solo en el archivo del usuario
 //! candidates = 30         # candidatos léxicos por ventana que reordena Blink
@@ -69,16 +69,15 @@
 //! candidates = 10
 //! timeout_secs = 5
 //! page_bytes = 4194304
-//! content_tokens = 700   # texto de la página o de los extractos de la búsqueda sin API
 //! footer_tokens = 50     # pie: lo omitido y los enlaces relacionados
 //! top = 3                # búsqueda sin API: resultados con extracto
 //! suggestions = 5        # búsqueda sin API: resultados en una línea
 //! api_penalty_minutes = 20 # pausa de una API web tras un fallo ocasional (1 a 1440)
 //! api_quota_hours = 24   # pausa sin cupo o con la clave rechazada (1 a 168)
-//! answer_tokens = 900    # respuesta de una API inteligente
+//! answer_tokens = 1500   # techo indicativo de la respuesta de una API inteligente
 //! answer_top = 1         # con respuesta de API: resultados con extracto
 //! answer_suggestions = 4
-//! answer_content_tokens = 300
+//! answer_content_tokens = 300 # con respuesta de API: tokens de los extractos
 //! ```
 //!
 //! El modelo y la URL de cada API van aparte, en `apis.toml` (ver `sources::apis`).
@@ -89,13 +88,21 @@ pub const FILE: &str = "unicorn.toml";
 
 const DEFAULT_LANGUAGE: &str = "en";
 
-/// Topes de la salida de 2 niveles.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Políticas de tamaño y anexos de la salida (`[output]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Output {
-    /// Tokens del nivel 1 (los mejores con contenido).
-    pub content_tokens: usize,
-    /// Tokens de toda la salida (nivel 1 + nivel 2 + línea final).
-    pub total_tokens: usize,
+    /// Piso mínimo de tokens: por debajo no se aplica recorte porcentual, y por encima el techo
+    /// proporcional nunca cae por debajo de este valor.
+    pub min_tokens: usize,
+    /// Techo de seguridad indicativo en tokens para salidas grandes (búsqueda, listados, web,
+    /// documentos y volcados sin filtro).
+    pub max_tokens: usize,
+    /// Porcentaje máximo del original asignado a la etapa de alta relevancia en búsquedas.
+    pub search_high_percent: usize,
+    /// Porcentaje máximo del original asignado a la etapa de baja relevancia en búsquedas.
+    pub search_rest_percent: usize,
+    /// Porcentaje máximo del original asignado a listados filtrados.
+    pub list_percent: usize,
     /// Resultados con contenido como máximo.
     pub max_candidates: usize,
     /// Tokens del anexo `-- related:` (definiciones que usa el código mostrado); 0 lo apaga.
@@ -104,64 +111,21 @@ pub struct Output {
     pub related_max: usize,
     /// Archivos de `-- often used with:` como máximo; 0 apaga la sugerencia.
     pub often_used_max: usize,
-    /// Desde cuántas veces su tope normal una salida es masiva (ver [`massive_budget`]).
-    pub massive_trigger: usize,
-    /// Techo de una salida masiva, en veces su tope normal.
-    pub massive_factor: f32,
-    /// Desde cuántas veces `total_tokens` el post-tool achica la salida de un comando que la IA
-    /// corrió por su cuenta; por debajo solo la reordena (ver [`after_budget`](Output::after_budget)).
-    pub after_trigger: f32,
 }
 
 impl Default for Output {
     fn default() -> Self {
         Self {
-            content_tokens: 700,
-            total_tokens: 1000,
+            min_tokens: 600,
+            max_tokens: 5000,
+            search_high_percent: 40,
+            search_rest_percent: 20,
+            list_percent: 40,
             max_candidates: 10,
             related_tokens: 120,
             related_max: 3,
             often_used_max: 3,
-            massive_trigger: 9,
-            massive_factor: 2.5,
-            after_trigger: 1.2,
         }
-    }
-}
-
-/// Desde cuántas veces su tope una salida deja de entrar en él: por debajo, el tope normal.
-const MASSIVE_FROM: f32 = 2.0;
-
-impl Output {
-    /// El techo para una salida cruda de `raw` tokens cuyo tope normal es `base`. Una salida
-    /// enorme recortada al tope normal pierde demasiado; con este techo entra más de lo
-    /// relevante. Es un techo, no una meta: quien lo usa entrega solo lo que vale la pena.
-    ///
-    /// Hasta 2 × `base` vale `base`; desde `massive_trigger` × `base`, `massive_factor` × `base`;
-    /// en el medio crece en línea recta, para que una salida un poco más chica nunca reciba menos
-    /// que una un poco más grande.
-    pub fn massive_budget(&self, base: usize, raw: usize) -> usize {
-        let (base_f, raw_f) = (base as f32, raw as f32);
-        let from = base_f * MASSIVE_FROM;
-        let trigger = base_f * (self.massive_trigger as f32).max(MASSIVE_FROM);
-        let ceiling = base_f * self.massive_factor.max(1.0);
-        if raw_f <= from {
-            return base;
-        }
-        if raw_f >= trigger || trigger <= from {
-            return ceiling.round() as usize;
-        }
-        let share = (raw_f - from) / (trigger - from);
-        (base_f + (ceiling - base_f) * share).round() as usize
-    }
-
-    /// El techo para achicar la salida de `raw` tokens de un comando que la IA corrió por su
-    /// cuenta: los mismos topes que una respuesta de Unicorn (con el de una salida masiva). `None`
-    /// si no pasa de `after_trigger` × `total_tokens`: entra casi entera, y recortarla o sumarle
-    /// extractos la haría perder resultados o pesar más; solo se reordena.
-    pub fn after_budget(&self, raw: usize) -> Option<usize> {
-        (raw as f32 > self.total_tokens as f32 * self.after_trigger)
-            .then(|| self.massive_budget(self.total_tokens, raw))
     }
 }
 
@@ -303,14 +267,12 @@ pub struct WebLimits {
     /// Tamaño máximo de una página descargada. 4 MB: las especificaciones de una sola página
     /// (RFC 9110, 1,2 MB) entran enteras y leerlas tarda lo mismo que cortadas a 1 MB.
     pub page_bytes: usize,
-    /// Tokens del texto que se entrega de una página (o de los extractos de una búsqueda).
-    pub content_tokens: usize,
     /// Tokens del pie: lo omitido y los enlaces relacionados.
     pub footer_tokens: usize,
     /// Búsqueda sin respuesta de API: resultados con extracto y en una línea.
     pub top: usize,
     pub suggestions: usize,
-    /// Tokens de la respuesta de una API inteligente.
+    /// Techo indicativo en tokens de la respuesta de una API inteligente.
     pub answer_tokens: usize,
     /// Con respuesta de API: resultados con extracto, en una línea y tokens de los extractos.
     pub answer_top: usize,
@@ -326,11 +288,10 @@ impl Default for WebLimits {
             candidates: 10,
             timeout: Duration::from_secs(5),
             page_bytes: 4 * 1024 * 1024,
-            content_tokens: 700,
             footer_tokens: 50,
             top: 3,
             suggestions: 5,
-            answer_tokens: 900,
+            answer_tokens: 1500,
             answer_top: 1,
             answer_suggestions: 4,
             answer_content_tokens: 300,

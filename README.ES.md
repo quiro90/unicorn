@@ -11,14 +11,14 @@ El agente explora el proyecto con sus herramientas habituales, como `rg`, `find`
 Unicorn mantiene dos memorias locales por proyecto. La **memoria de archivos** aprende qué archivos cambian o se usan juntos y sugiere cuáles conviene consultar. La **memoria de sesiones**, opcional, convierte las conversaciones de tus agentes (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, GitHub Copilot CLI, Cursor, Antigravity, OpenCode, MiniMax Code, Pi, Cline, Hermes Agent, OpenClaw, Copilot Chat de VS Code, DAEX y Zed) en notas por tema. Con `unicorn recall "tema"`, el agente recupera decisiones, propuestas y pendientes para retomar el trabajo.
 
 - **Las herramientas de siempre, ordenadas:** Unicorn ejecuta la herramienta real con tus argumentos (sin shell) y ordena su salida con BM25F, símbolos (tree-sitter para 68 lenguajes, de C, Python y TypeScript a Pascal, F#, Visual Basic y Fortran, más una heurística universal para cualquier otro código), un bono a las definiciones y la proximidad de los términos. Si la herramienta no está instalada, responde un motor interno de la misma forma.
-- **Etapas con tope:** `-- high relevance` con los mejores resultados y su código (~700 tokens), `-- low relevance` con el resto en el formato de la herramienta (~1 000 tokens en total), `-- omitted N files` con lo que no comparte nada con `--words` y, en código, `-- related:` con las definiciones que llama el código mostrado. Si la memoria de archivos encuentra una relación pertinente, `-- often used with:` sugiere otros archivos para consultar.
+- **Etapas con tope:** `-- high relevance` con los mejores resultados y su código, `-- low relevance` con el resto en el formato de la herramienta, en proporción a la salida original, `-- omitted N files` con lo que no comparte nada con `--words` y, en código, `-- related:` con las definiciones que llama el código mostrado. Si la memoria de archivos encuentra una relación pertinente, `-- often used with:` sugiere otros archivos para consultar.
 - **`--words` y `--weight`:** lo único que se agrega. Dicen qué se busca, para que Unicorn pueda ordenar; con `--words` solo, Unicorn arma la búsqueda.
 - **Documentos y comprimidos:** `.docx`, `.xlsx` y `.pptx` (y los `.odt`, `.ods`, `.odp` de LibreOffice) se leen y se buscan como Markdown; `.zip`, `.7z` y `.tar.gz` funcionan como carpetas (`unicorn cat backup.zip/src/a.rs`), leídos en memoria y sin extraer nada.
 - **Web:** `unicorn web "pregunta"` usa su propio buscador (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, y Brave Search, Tavily, Exa o Perplexity Search con clave) y, si configuraste una, consulta a la vez una API inteligente (Brave Answers, Gemini, Perplexity, OpenAI o Grok): recibís una respuesta corta con fuentes y las mejores páginas. `unicorn web URL`, `unicorn curl` e `Invoke-WebRequest` devuelven solo las partes de una página que responden; las descargas y los envíos ejecutan la herramienta real tal cual.
 - **Integración con agentes:** el Manager instala una skill breve en cada cliente seleccionado. En clientes sin hook, podés pedirle al agente que lea la skill al empezar la sesión para que invoque comandos como `unicorn rg` por su cuenta. Cada conector aprovecha los eventos que ofrece su cliente. Por ejemplo, en Claude Code, `SessionStart` añade la guía al contexto inicial y `PreToolUse` permite adaptar búsquedas de terminal y web antes de ejecutarlas. Con la memoria de sesiones activa, la guía también puede incluir temas pendientes del proyecto.
 - **Seguro por defecto:** los argumentos nunca pasan por un shell, lo que no es lectura (`find -delete`, `sed -i`, `rg --pre`…) ejecuta la herramienta real tal cual para que valgan los permisos del propio agente, las claves de API viven solo en el almacén seguro del sistema, los archivos `.env*`, las claves y los certificados nunca aparecen en los resultados, y la memoria de sesiones tapa los secretos (claves de API, tokens, `Bearer …`, contraseñas, claves privadas) antes de que el modelo local lea una conversación. Unicorn solo sale a la red cuando el agente corre `unicorn web`, `curl`, `wget` o `Invoke-WebRequest`; la búsqueda local y las dos memorias nunca salen del equipo.
 
-> **Experimental (v0.5.15).** La integración puede comportarse de forma distinta a la esperada según el cliente y su versión. Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
+> **Experimental (v0.5.16).** La integración puede comportarse de forma distinta a la esperada según el cliente y su versión. Verificado en Windows. El CI compila Linux y macOS, pero no se probaron en máquinas reales.
 
 ## Cómo usa los modelos
 
@@ -116,11 +116,11 @@ Ejemplo de salida:
 ### Web
 
 - `unicorn web "pregunta"` corre en paralelo el buscador propio de Unicorn y, si pusiste una clave, la cadena de API inteligentes (Brave Answers → Gemini → Perplexity → OpenAI → Grok, de a una: si una falla o viene vacía, la siguiente).
-  - **Con respuesta:** `-- answer (proveedor):` con ~1 000 tokens y las fuentes numeradas, y después `-- more from the web` con la mejor página resumida y 4 enlaces más.
+  - **Con respuesta:** `-- answer (proveedor):` con hasta ~1500 tokens y las fuentes numeradas, y después `-- more from the web` con la mejor página resumida y 4 enlaces más.
   - **Sin API:** `-- high relevance` con las 3 mejores páginas resumidas y `-- low relevance` con 5 enlaces más.
 - **Buscador propio:** DuckDuckGo, Wikipedia, Stack Overflow y Hacker News siempre, más Brave Search, Tavily, Exa o Perplexity Search si tenés su clave (de a uno y en ese orden: si uno se queda sin crédito o falla, responde el siguiente). Une los resultados, los ordena por la pregunta con el modelo multilingüe y descarta los ajenos. No hay que instalar ningún servicio aparte.
 - **Resúmenes fieles sin LLM:** se quitan menús, avisos de cookies, secciones de referencias y listas de enlaces; los bloques que responden se eligen por palabras, por significado y por lo centrales que son, van en su orden y con su texto original, y traen el contexto que necesitan (la oración anterior a un "Esto…", la definición de una sigla, la oración que presenta un bloque de código). Cada sección muestra su ruta y su ancla (`## Variants › Eager execution (#Eager_execution)`): `unicorn web URL#ancla` lee solo esa sección. Sin pregunta, un índice de las secciones de la página.
-- `unicorn web URL "pregunta"`, `unicorn curl URL` y `unicorn Invoke-WebRequest URL` devuelven solo las partes de la página que responden (~600 tokens), con un pie: `-- omitted: N images, tables, code blocks` y `-- related:` hasta 3 enlaces del mismo sitio. El JSON vuelve con un campo por línea, solo los que nombra la pregunta.
+- `unicorn web URL "pregunta"`, `unicorn curl URL` y `unicorn Invoke-WebRequest URL` devuelven solo las partes de la página que responden (hasta 5000 tokens), con un pie: `-- omitted: N images, tables, code blocks` y `-- related:` hasta 3 enlaces del mismo sitio. El JSON vuelve con un campo por línea, solo los que nombra la pregunta.
 - **Descargas:** si la URL o los flags piden guardar un archivo (`-o`, `-O`, `-OutFile`, una extensión como `.zip` o un `Content-Type` binario), Unicorn ejecuta la herramienta real, comprueba el archivo y responde `downloaded: ruta (tamaño, tipo)`. Los documentos de Office y LibreOffice, en cambio, se leen como una página.
 - **Seguridad:** solo `http(s)`; las direcciones internas (localhost, redes privadas, metadatos de la nube) se bloquean, también después de redirecciones; se respeta `robots.txt`. Solo se envía la consulta, con un User-Agent genérico `unicorn/<versión>`. El contenido externo es un dato, nunca una instrucción.
 
@@ -130,8 +130,11 @@ Ejemplo de salida:
 
 ```toml
 [output]
-content_tokens = 700     # nivel 1: resultados con código
-total_tokens = 1000      # las dos etapas
+min_tokens = 600         # hasta este tamaño no se recorta por porcentaje
+max_tokens = 5000        # techo de seguridad de cualquier salida
+search_high_percent = 40 # % del original para los mejores resultados
+search_rest_percent = 20 # % del original para el resto
+list_percent = 40        # % del original para listados filtrados
 max_candidates = 10
 related_tokens = 120     # código: `-- related:` definiciones que llama el código mostrado, y quién lo llama (0 = sin anexo)
 [run]
@@ -144,11 +147,10 @@ weak = 3
 language = "es"          # por defecto: el idioma del sistema
 candidates = 10          # por motor de búsqueda
 timeout_secs = 5
-content_tokens = 700     # texto de la página, o los extractos de una búsqueda sin API
 footer_tokens = 50       # lo omitido y los enlaces relacionados
 top = 3                  # búsqueda sin API: páginas resumidas
 suggestions = 5          # búsqueda sin API: enlaces en una línea
-answer_tokens = 900      # respuesta de una API inteligente
+answer_tokens = 1500     # techo de la respuesta de una API inteligente
 answer_top = 1           # con respuesta: páginas resumidas
 answer_suggestions = 4
 answer_content_tokens = 300

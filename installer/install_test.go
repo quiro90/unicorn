@@ -40,12 +40,12 @@ func TestInstallLeavesBinaryConfigAndPath(t *testing.T) {
 
 func TestInstallKeepsTheRestOfUnicornToml(t *testing.T) {
 	env, _ := testEnvironment(t)
-	writeText(t, unicornConfigPath(env.home), "[output]\ntotal_tokens = 900\n")
+	writeText(t, unicornConfigPath(env.home), "[output]\nmax_tokens = 4000\n")
 	if _, err := install(Plan{Lang: spanish}, env, &recordingUI{}); err != nil {
 		t.Fatal(err)
 	}
 	got := readText(t, unicornConfigPath(env.home))
-	if !strings.Contains(got, "total_tokens = 900") || !strings.Contains(got, "language = 'es'") {
+	if !strings.Contains(got, "max_tokens = 4000") || !strings.Contains(got, "language = 'es'") {
 		t.Errorf("unicorn.toml:\n%s", got)
 	}
 }

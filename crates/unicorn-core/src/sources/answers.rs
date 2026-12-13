@@ -15,8 +15,7 @@ use super::apis::{Apis, PERPLEXITY_EFFORTS};
 use super::keys::Auth;
 use super::penalty::{self, Classifier, Penalties};
 use super::{Client, KeyStore, Policy, SourceClient};
-use crate::config::Output;
-use crate::tokens::{chars_for, tokens_for};
+use crate::tokens::chars_for;
 
 /// Tiempo máximo de una respuesta: buscan y redactan, tardan más que una búsqueda.
 const TIMEOUT: Duration = Duration::from_secs(25);
@@ -351,22 +350,22 @@ impl AnswerClient {
         self.provider.name
     }
 
-    /// Pregunta por `max_tokens` y devuelve el texto recortado a ese tope o, si la API respondió
-    /// mucho más (una salida masiva), al techo de `output`; vacío es un error.
-    pub fn ask(&self, question: &str, max_tokens: usize, output: &Output) -> Result<Answer> {
+    /// Pregunta por `max_tokens` y devuelve el texto dentro de ese techo indicativo (cortado en
+    /// límite de oración o línea); vacío es un error.
+    pub fn ask(&self, question: &str, max_tokens: usize) -> Result<Answer> {
         let (path, body) = (self.provider.request)(question, &self.model, max_tokens);
         let url = format!("{}{path}", self.base);
         let body = body.to_string();
         let page = self.client.post_json(&url, &body)?;
-        self.parse_answer(&page.text(), max_tokens, output)
+        self.parse_answer(&page.text(), max_tokens)
             .inspect_err(|_| {
                 self.client.discard_invalid(&url, Some(&body), &page);
             })
     }
 
-    fn parse_answer(&self, text: &str, max_tokens: usize, output: &Output) -> Result<Answer> {
+    fn parse_answer(&self, text: &str, max_tokens: usize) -> Result<Answer> {
         let mut answer = (self.provider.parse)(text)?;
-        answer.text = cut(&answer.text, max_tokens, output);
+        answer.text = cut(&answer.text, max_tokens);
         if answer.text.is_empty() {
             bail!("empty answer");
         }
@@ -375,12 +374,10 @@ impl AnswerClient {
     }
 }
 
-/// La respuesta dentro de `max_tokens`; si la API respondió muchas veces más (no respetó el
-/// pedido), dentro del techo masivo de `output`: ya es un resumen y cortarla al tope normal
-/// pierde demasiado.
-fn cut(text: &str, max_tokens: usize, output: &Output) -> String {
-    let raw = tokens_for(text.chars().count());
-    tidy(text, output.massive_budget(max_tokens, raw))
+/// La respuesta dentro del techo indicativo `max_tokens`, cortada limpiamente en fin de oración
+/// o de línea.
+fn cut(text: &str, max_tokens: usize) -> String {
+    tidy(text, max_tokens)
 }
 
 /// Sin líneas vacías repetidas ni espacios al final, y dentro de `max_tokens` (cortado en el
@@ -434,17 +431,11 @@ pub fn configured(client: &Client, keys: &dyn KeyStore, apis: &Apis) -> Vec<Answ
 
 /// La primera respuesta útil de la cadena, de a una API por vez; `None` si no hay ninguna
 /// configurada o todas fallaron.
-pub fn first_answer(
-    chain: &[AnswerClient],
-    question: &str,
-    max_tokens: usize,
-    output: &Output,
-) -> Option<Answer> {
+pub fn first_answer(chain: &[AnswerClient], question: &str, max_tokens: usize) -> Option<Answer> {
     first_answer_with_penalty(
         chain,
         question,
         max_tokens,
-        output,
         &Penalties::from(&crate::config::WebLimits::default()),
     )
 }
@@ -453,13 +444,12 @@ pub(crate) fn first_answer_with_penalty(
     chain: &[AnswerClient],
     question: &str,
     max_tokens: usize,
-    output: &Output,
     penalties: &Penalties,
 ) -> Option<Answer> {
     chain.iter().find_map(|c| {
         c.client
             .api_attempt(penalties, c.provider.classifier, || {
-                c.ask(question, max_tokens, output)
+                c.ask(question, max_tokens)
             })
             .ok()
     })
@@ -545,21 +535,12 @@ mod tests {
     }
 
     #[test]
-    fn a_massive_answer_is_cut_at_a_higher_ceiling() {
-        let output = Output::default();
+    fn a_long_answer_is_cut_cleanly_at_the_indicative_ceiling() {
         let sentence = "The runtime polls each task once. ";
-        // por debajo de 2× el tope: el tope normal
-        let medium = cut(&sentence.repeat(120), 900, &output);
-        assert!(
-            medium.chars().count() <= chars_for(900) + 1,
-            "{}",
-            medium.len()
-        );
-        // ~20× el tope: hasta 2,5 ×, cortado en una oración
-        let huge = cut(&sentence.repeat(2200), 900, &output);
-        let n = huge.chars().count();
-        assert!(n > chars_for(2000) && n <= chars_for(2250) + 1, "{n}");
-        assert!(huge.ends_with(".…"), "{huge}");
+        let long = cut(&sentence.repeat(400), 1500);
+        let n = long.chars().count();
+        assert!(n <= chars_for(1500) + 1, "{n}");
+        assert!(long.ends_with(".…"), "{long}");
     }
 
     #[test]

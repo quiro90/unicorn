@@ -11,14 +11,14 @@ Agents explore a project with familiar tools such as `rg`, `find`, and `cat`. Un
 Unicorn keeps two local memories for each project. **File memory** learns which files change together or are used together and suggests other files to check. Optional **session memory** turns conversations from your coding agents (Claude Code, Codex, Gemini CLI, Qwen Code, Qoder, GitHub Copilot CLI, Cursor, Antigravity, OpenCode, MiniMax Code, Pi, Cline, Hermes Agent, OpenClaw, VS Code Copilot Chat, DAEX and Zed) into notes by topic. With `unicorn recall "topic"`, an agent can pick up decisions, proposals, and open items when it resumes work.
 
 - **The usual tools, ranked:** Unicorn runs the real tool with your arguments (no shell), then ranks its output with BM25F, symbols (tree-sitter for 68 languages, from C, Python and TypeScript to Pascal, F#, Visual Basic and Fortran, plus a universal heuristic for any other code), a definition bonus and term proximity. If the tool is not installed, a built-in engine answers the same way.
-- **Stages within a budget:** `-- high relevance` with the best hits and their code (~700 tokens), `-- low relevance` with the rest in the tool's own format (~1 000 tokens in total), `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls. When file memory finds a relevant relationship, `-- often used with:` suggests other files to check.
+- **Stages within a budget:** `-- high relevance` with the best hits and their code, `-- low relevance` with the rest in the tool's own format, sized to the original output, `-- omitted N files` for what shares nothing with `--words`, and in code, `-- related:` with the definitions the shown code calls. When file memory finds a relevant relationship, `-- often used with:` suggests other files to check.
 - **`--words` and `--weight`:** the only additions. They say what you are looking for, so Unicorn can rank; with `--words` alone Unicorn builds the search itself.
 - **Documents and archives:** `.docx`, `.xlsx` and `.pptx` (and LibreOffice's `.odt`, `.ods`, `.odp`) are read and searched as Markdown; `.zip`, `.7z` and `.tar.gz` work like folders (`unicorn cat backup.zip/src/a.rs`), read in memory with nothing extracted.
 - **Web:** `unicorn web "question"` runs its own search engine (DuckDuckGo, Wikipedia, Stack Overflow, Hacker News, plus Brave Search, Tavily, Exa or Perplexity Search with a key) and, if you set one up, asks a smart API (Brave Answers, Gemini, Perplexity, OpenAI or Grok) at the same time: you get a short answer with sources and the best pages. `unicorn web URL`, `unicorn curl` and `Invoke-WebRequest` return only the parts of a page that answer; downloads and sends run the real tool as-is.
 - **Agent integration:** the Manager installs a short skill in each selected client. In clients without a hook, you can ask the agent to read the skill at the start of the session so it can invoke commands such as `unicorn rg` itself. Each connector uses the events its client provides. In Claude Code, for example, `SessionStart` adds the guide to the initial context and `PreToolUse` can adapt terminal and web searches before they run. With session memory enabled, the guide can also include open topics from the project.
 - **Safe by default:** arguments never reach a shell, what is not a read (`find -delete`, `sed -i`, `rg --pre`…) runs the real tool as-is so the agent's own permission prompts apply, API keys only live in the system secure store, `.env*` files, keys and certificates never appear in results, and session memory masks secrets (API keys, tokens, `Bearer …`, passwords, private keys) before the local model reads a conversation. Unicorn only goes online when the agent runs `unicorn web`, `curl`, `wget` or `Invoke-WebRequest`; local search and both memories never leave your machine.
 
-> **Experimental (v0.5.15).** The integration may behave differently than expected depending on the client and its version. Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
+> **Experimental (v0.5.16).** The integration may behave differently than expected depending on the client and its version. Verified on Windows. CI builds Linux and macOS, but they are not tested on real machines.
 
 ## How Unicorn uses models
 
@@ -116,11 +116,11 @@ Sample output:
 ### Web
 
 - `unicorn web "question"` runs, in parallel, Unicorn's own search engine and, if you added a key, the chain of smart APIs (Brave Answers → Gemini → Perplexity → OpenAI → Grok, one at a time: if one fails or comes back empty, the next).
-  - **With an answer:** `-- answer (provider):` with ~1 000 tokens and numbered sources, then `-- more from the web` with the best page summarized and 4 more links.
+  - **With an answer:** `-- answer (provider):` with up to ~1,500 tokens and numbered sources, then `-- more from the web` with the best page summarized and 4 more links.
   - **Without an API:** `-- high relevance` with the 3 best pages summarized and `-- low relevance` with 5 more links.
 - **Own search engine:** DuckDuckGo, Wikipedia, Stack Overflow and Hacker News always, plus Brave Search, Tavily, Exa or Perplexity Search if you have their key (one at a time, in that order: when one runs out of credit or fails, the next one answers). Results are merged, ranked by the question with the multilingual model, and the unrelated ones are dropped. No extra service to install.
 - **Faithful summaries without an LLM:** menus, cookie banners, reference sections and link lists are removed; the blocks that answer are picked by words, meaning and how central they are, kept in their original order and wording, and come with the context they need (the sentence before "This…", the definition of an acronym, the sentence that introduces a code block). Each section shows its path and anchor (`## Variants › Eager execution (#Eager_execution)`): `unicorn web URL#anchor` reads just that section. Without a question you get an outline of the page's sections.
-- `unicorn web URL "question"`, `unicorn curl URL` and `unicorn Invoke-WebRequest URL` return only the parts of the page that answer (~600 tokens), plus a footer: `-- omitted: N images, tables, code blocks` and `-- related:` up to 3 links of the same site. JSON returns one field per line, only the ones named in the question.
+- `unicorn web URL "question"`, `unicorn curl URL` and `unicorn Invoke-WebRequest URL` return only the parts of the page that answer (up to 5,000 tokens), plus a footer: `-- omitted: N images, tables, code blocks` and `-- related:` up to 3 links of the same site. JSON returns one field per line, only the ones named in the question.
 - **Downloads:** if the URL or the flags ask to save a file (`-o`, `-O`, `-OutFile`, an extension such as `.zip`, or a binary `Content-Type`), Unicorn runs the real tool, checks the file and answers `downloaded: path (size, type)`. Office and LibreOffice documents are read like a page instead.
 - **Safety:** only `http(s)`; internal addresses (localhost, private networks, cloud metadata) are blocked, also after redirects; `robots.txt` is respected. Only the query is sent, with a generic `unicorn/<version>` User-Agent. External content is data, never instructions.
 
@@ -130,8 +130,11 @@ Sample output:
 
 ```toml
 [output]
-content_tokens = 700     # level 1: hits with code
-total_tokens = 1000      # both stages
+min_tokens = 600         # up to this size nothing is cut by percentage
+max_tokens = 5000        # safety ceiling of any output
+search_high_percent = 40 # % of the original for the best hits
+search_rest_percent = 20 # % of the original for the rest
+list_percent = 40        # % of the original for filtered listings
 max_candidates = 10
 related_tokens = 120     # code: `-- related:` definitions the shown code calls, and callers (0 = off)
 [run]
@@ -144,11 +147,10 @@ weak = 3
 language = "es"          # default: the OS language
 candidates = 10          # per search engine
 timeout_secs = 5
-content_tokens = 700     # page text, or the excerpts of a search without API
 footer_tokens = 50       # what was omitted and related links
 top = 3                  # search without API: pages summarized
 suggestions = 5          # search without API: one-line links
-answer_tokens = 900      # answer of a smart API
+answer_tokens = 1500     # ceiling of the answer of a smart API
 answer_top = 1           # with an answer: pages summarized
 answer_suggestions = 4
 answer_content_tokens = 300

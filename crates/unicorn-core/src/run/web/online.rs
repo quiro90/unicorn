@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::*;
+use crate::budget::keep_if_smaller;
 use crate::distill::{self, Doc, Kind, Picked, pick_with, question_terms};
 use crate::model::{Query, normalize_url};
 use crate::neural::NeuralOptions;
@@ -311,7 +312,7 @@ fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
         doc.url = format!("{}#{anchor}", doc.url);
     }
     let limits = &config.web.limits;
-    let (mut picked, warning) = summarize_page(&doc, q, page_budget(&doc, config));
+    let (mut picked, warning) = summarize_page(&doc, q, config.output.max_tokens);
     doc.warnings.extend(warning);
     let text = std::mem::take(&mut picked.text);
     let status = if q.trim().is_empty() || picked.answered {
@@ -320,16 +321,13 @@ fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
         Status::Weak
     };
     let tally = strikes::record(cwd, status, &config.strikes);
-    Ok(page(&doc, q, &text, &picked, &tally, limits.footer_tokens))
-}
-
-/// Tokens para el texto de una página: `web.content_tokens` o, si la página es enorme, más
-/// (`output.massive_factor`). Es un techo: la reducción entrega lo que responde.
-fn page_budget(doc: &Document, config: &Config) -> usize {
-    let raw = crate::tokens::tokens_for(doc.content.chars().count());
-    config
-        .output
-        .massive_budget(config.web.limits.content_tokens, raw)
+    let rendered = page(&doc, q, &text, &picked, &tally, limits.footer_tokens);
+    Ok(prefer_clean_original(
+        &doc,
+        rendered,
+        &tally,
+        config.output.max_tokens,
+    ))
 }
 
 /// Una página guardada en disco, resumida como `web URL "pregunta"` pero sin red ni strikes:
@@ -337,15 +335,38 @@ fn page_budget(doc: &Document, config: &Config) -> usize {
 pub fn saved_page(url: &str, html: String, q: &str, config: &Config) -> String {
     let mut doc = crate::sources::html_document(url, html);
     let limits = &config.web.limits;
-    let (mut picked, warning) = summarize_page(&doc, q, page_budget(&doc, config));
+    let (mut picked, warning) = summarize_page(&doc, q, config.output.max_tokens);
     doc.warnings.extend(warning);
     let text = std::mem::take(&mut picked.text);
-    let tally = strikes::Tally {
-        status: Status::Ok,
-        streak: 0,
-        limit: 0,
-    };
-    page(&doc, q, &text, &picked, &tally, limits.footer_tokens)
+    let tally = strikes::Tally::NEUTRAL;
+    let rendered = page(&doc, q, &text, &picked, &tally, limits.footer_tokens);
+    prefer_clean_original(&doc, rendered, &tally, config.output.max_tokens)
+}
+
+/// Invariante «nunca más pesado que el original»: en una lectura de página completa sin avisos
+/// ni ancla, si el resultado destilado + pie pesa más que el Markdown limpio original (y este
+/// cabe en `max_tokens`), entrega el Markdown limpio original.
+fn prefer_clean_original(
+    doc: &Document,
+    rendered: String,
+    tally: &strikes::Tally,
+    max_tokens: usize,
+) -> String {
+    if fragment(&doc.url).is_some() || !doc.warnings.is_empty() || doc.content.trim().is_empty() {
+        return rendered;
+    }
+    let raw_chars = doc.content.chars().count();
+    if crate::tokens::tokens_for(raw_chars) > max_tokens {
+        return rendered;
+    }
+    keep_if_smaller(rendered, raw_chars, || {
+        let mut original = format!("{}\n", doc.content.trim_end());
+        if let Some(stop) = super::super::page::stop_line(tally) {
+            original.push_str(&stop);
+            original.push('\n');
+        }
+        original
+    })
 }
 
 /// Los bloques de una página guardada, tal como los puntúa la extracción (calibración).
@@ -685,7 +706,6 @@ fn answer_or_wsm(q: &str, cwd: &Path, config: &Config, apis: &Apis) -> Result<St
                 &chain,
                 q,
                 limits.answer_tokens,
-                &config.output,
                 &Penalties::from(limits),
             )
         });
@@ -699,7 +719,7 @@ fn answer_or_wsm(q: &str, cwd: &Path, config: &Config, apis: &Apis) -> Result<St
             &[],
             limits.top,
             limits.suggestions,
-            limits.content_tokens,
+            config.output.max_tokens,
         );
         note_web(found.raw_chars);
         return Ok(render_wsm(&found, cwd, config));
@@ -959,14 +979,35 @@ mod tests {
 </body></html>"#;
 
     #[test]
-    fn a_huge_page_gets_a_higher_ceiling_and_a_small_one_the_usual() {
+    fn the_clean_original_keeps_the_stop_line() {
+        let mut page = doc("https://example.dev/a");
+        page.content = "Short page.".into();
+        let tally = strikes::Tally {
+            status: Status::Weak,
+            streak: 3,
+            limit: 3,
+        };
+        let out = prefer_clean_original(&page, "x".repeat(200), &tally, 5000);
+        assert!(out.starts_with("Short page.\nSTOP: "), "{out}");
+    }
+
+    #[test]
+    fn a_short_page_is_delivered_whole_and_a_huge_page_respects_max_tokens() {
         let config = Config::default();
-        let mut small = doc("https://example.dev/a");
-        assert_eq!(page_budget(&small, &config), 700);
-        small.content = "word ".repeat(4 * 700 * 9);
-        assert_eq!(page_budget(&small, &config), 1750);
-        // una página enorme sin pregunta: con el techo masivo entra más del texto
-        // pasajes distintos entre sí: los repetidos se descartan
+        // página corta: nunca más pesada que el original limpio
+        let short_doc = crate::sources::html_document("https://example.dev/short", SAVED.into());
+        let short_out = saved_page("https://example.dev/short", SAVED.into(), "", &config);
+        assert!(
+            short_out.contains("draft model to propose tokens"),
+            "{short_out}"
+        );
+        assert!(
+            short_out.chars().count() <= short_doc.content.chars().count() + 1,
+            "{short_out}"
+        );
+
+        // página enorme sin pregunta: el techo indicativo max_tokens (5000) permite mucho más
+        // que el viejo límite fijo de 700
         let words = [
             "scheduler",
             "worker",
@@ -996,7 +1037,6 @@ mod tests {
             .collect();
         let html = format!("<html><body><h1>Tokio</h1>{html}</body></html>");
         let page = crate::sources::html_document("https://example.dev/tokio", html);
-        assert_eq!(page_budget(&page, &config), 1750);
         let size = |tokens: usize| -> usize {
             summarize(&page, "", tokens)
                 .text
@@ -1004,8 +1044,8 @@ mod tests {
                 .map(|t| t.chars().count())
                 .sum()
         };
-        let (usual, roomy) = (size(700), size(1750));
-        assert!(roomy > usual * 3 / 2, "{usual} {roomy}");
+        let (small_cap, default_cap) = (size(700), size(config.output.max_tokens));
+        assert!(default_cap > small_cap * 3, "{small_cap} {default_cap}");
     }
 
     fn doc(url: &str) -> Document {

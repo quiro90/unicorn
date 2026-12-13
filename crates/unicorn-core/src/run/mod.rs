@@ -14,6 +14,7 @@ mod exclude;
 mod exec;
 mod found;
 mod glob;
+mod group_paths;
 mod page;
 mod real;
 mod related;
@@ -32,7 +33,6 @@ use anyhow::Result;
 
 use self::args::Arg;
 use self::found::{Content, Found, Output};
-use self::page::plural;
 use self::strikes::Status;
 use self::tool::{Family, Tool};
 use crate::config::Config;
@@ -347,7 +347,6 @@ fn local(
         intent: &intent,
         cwd,
         config,
-        after_run: false,
         recent: recent.as_ref(),
     };
     note_found(&out.found);
@@ -452,23 +451,12 @@ struct Paging<'a> {
     intent: &'a analyze::Intent,
     cwd: &'a Path,
     config: &'a Config,
-    /// Salida de un comando que la IA ya corrió ([`after`]): no la pidió a Unicorn, así que no
-    /// cuenta como búsqueda (sin strikes ni `TRY`/`STOP`) ni suma anexos.
-    after_run: bool,
-    /// Lo que ya se le dio a este agente; `None` en la salida de un comando ya corrido, que
-    /// maneja [`after`].
+    /// Lo que ya se le dio a este agente.
     recent: Option<&'a Recent>,
 }
 
 impl Paging<'_> {
     fn record(&self, status: Status) -> strikes::Tally {
-        if self.after_run {
-            return strikes::Tally {
-                status: Status::Ok,
-                streak: 0,
-                limit: u32::MAX,
-            };
-        }
         strikes::record(self.cwd, status, &self.config.strikes)
     }
 
@@ -494,7 +482,7 @@ impl Paging<'_> {
             vec![]
         };
         let limits = &self.config.output;
-        let searched = status == Status::Ok && !self.after_run;
+        let searched = status == Status::Ok;
         let annex = |top: &[analyze::Unit]| {
             if !searched {
                 return page::Annex::default();
@@ -514,17 +502,8 @@ impl Paging<'_> {
             lines.extend(line);
             page::Annex { lines, suggested }
         };
-        let mut page = page::lines(
-            self.out,
-            hits,
-            &ranked,
-            intent,
-            limits,
-            self.config.run.max_lines,
-            &tally,
-            &names,
-            annex,
-        );
+        let request = self.request(intent, &tally);
+        let mut page = page::lines(&request, hits, &ranked, &names, annex);
         // la memoria aprende de la etapa alta y de lo sugerido que se vio
         if searched && !page.top.is_empty() {
             crate::stats::note_memory(page.top.clone(), page.suggested.clone());
@@ -579,9 +558,9 @@ impl Paging<'_> {
             plural(files.len(), "file", "files"),
             self.out.engine
         );
-        let (text, listed) = self.paths(status, &head, &items, omitted);
-        items.truncate(listed);
-        (already.unwrap_or_default() + &text, items)
+        let (text, shown) = self.paths(status, &head, &items, omitted);
+        let listed = shown.into_iter().map(|i| items[i].clone()).collect();
+        (already.unwrap_or_default() + &text, listed)
     }
 
     fn counts(&self, counts: &[(String, u64)]) -> (String, Vec<String>) {
@@ -602,30 +581,38 @@ impl Paging<'_> {
             plural(counts.len(), "file", "files"),
             self.out.engine
         );
-        let (text, listed) = self.paths(status, &head, &items, omitted);
-        order.truncate(listed);
-        (already.unwrap_or_default() + &text, order)
+        let (text, shown) = self.paths(status, &head, &items, omitted);
+        let listed = shown.into_iter().map(|i| order[i].clone()).collect();
+        (already.unwrap_or_default() + &text, listed)
     }
 
-    /// Página de rutas (archivos o conteos) ya ordenadas, y cuántas entraron.
+    /// Página de rutas (archivos o conteos) ya ordenadas, y los índices de las que se ven.
     fn paths(
         &self,
         status: Status,
         head: &str,
         items: &[String],
         omitted: usize,
-    ) -> (String, usize) {
+    ) -> (String, Vec<usize>) {
         let tally = self.record(status);
         let omitted = page::omitted_line(omitted, ("file", "files"), self.intent);
-        page::paths(
-            self.out,
-            head,
-            items,
-            omitted,
-            &self.config.output,
-            self.config.run.max_lines,
-            &tally,
-        )
+        page::paths(&self.request(self.intent, &tally), head, items, omitted)
+    }
+
+    /// Lo que comparten las páginas de una respuesta de Unicorn.
+    fn request<'a>(
+        &'a self,
+        intent: &'a analyze::Intent,
+        tally: &'a strikes::Tally,
+    ) -> page::Request<'a> {
+        page::Request {
+            out: self.out,
+            intent,
+            limits: &self.config.output,
+            max_lines: self.config.run.max_lines,
+            tally,
+            policy: page::Policy::Answer,
+        }
     }
 
     fn content(&self, c: &Content) -> String {
@@ -667,6 +654,11 @@ impl Paging<'_> {
             page::content_words(out, c, &kept, omitted, intent, limits, &tally)
         }
     }
+}
+
+/// `1 file` / `3 files`.
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Rutas ordenadas por relevancia, sin las que no tienen relación (desde 2, si queda alguna), la

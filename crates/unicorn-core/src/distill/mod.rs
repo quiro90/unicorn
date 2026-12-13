@@ -22,6 +22,8 @@ mod text;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::budget::KNEE;
+
 pub use doc::{Block, Doc, Kind};
 pub use text::sentences;
 use text::{chunks, focus, lead};
@@ -41,14 +43,15 @@ const SAME_TOPIC: f32 = 0.8;
 const SEMANTIC_WEIGHT: f32 = 0.6;
 /// Peso de la importancia general (TextRank, 0 a 1) en el orden.
 const CENTRAL_WEIGHT: f32 = 0.15;
-/// Corte por caída: entra lo que llega a esta fracción del mejor puntaje, mientras haya lugar.
-const KNEE: f32 = 0.35;
 /// Sin ninguna palabra de la pregunta, un bloque necesita al menos esta similitud calibrada.
 const SEMANTIC_FLOOR: f32 = 0.5;
 /// Bloques que se vectorizan como máximo (una página larga de documentación tiene ~200).
 const MAX_EMBEDDED: usize = 300;
 /// Oraciones del comienzo de cada sección en el resumen sin pregunta.
 const LEAD_SENTENCES: usize = 2;
+/// Tope de ventana para partir párrafos largos en oraciones, independiente del techo global
+/// `max_tokens` (evita ventanas gigantes cuando `max_tokens = 5000`).
+const MAX_PARAGRAPH_WINDOW: usize = 350;
 
 /// Lo elegido de una página y lo que quedó afuera.
 #[derive(Debug, Default, Clone)]
@@ -121,6 +124,16 @@ pub fn pick_with(
             / Model::Text.high();
     }
     if terms.is_empty() {
+        // Si la página limpia entra entera en el techo, se entrega completa sin resumirla.
+        if fits_whole(&all, max_tokens) {
+            let chosen: Vec<_> = all
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.kind != Kind::Heading)
+                .map(|(i, b)| (i, b.text.clone()))
+                .collect();
+            return render(&all, chosen, true);
+        }
         let chosen = outline(&all, max_tokens, &central);
         return render(&all, chosen, true);
     }
@@ -227,11 +240,21 @@ fn cost(text: &str) -> usize {
     estimate_tokens(text) + 1
 }
 
-/// Bloques sin ruido; un párrafo largo, partido en grupos de oraciones enteras si no entra en un
-/// tercio del tope (el recorte a las oraciones con la pregunta va después del motor semántico).
+/// `true` si todos los bloques de contenido de `all` entran enteros en `max_tokens`.
+fn fits_whole(all: &[Block], max_tokens: usize) -> bool {
+    let total: usize = all
+        .iter()
+        .filter(|b| b.kind != Kind::Heading)
+        .map(|b| cost(&b.text))
+        .sum();
+    total <= max_tokens
+}
+
+/// Bloques sin ruido; un párrafo largo, partido en grupos de oraciones enteras si no entra en
+/// su ventana (acotada independientemente de `max_tokens`).
 /// También el bloque del documento de cada uno: el contexto no se pega a través de uno eliminado.
 fn prepare(doc: &Doc, terms: &[String], max_tokens: usize) -> (Vec<Block>, Vec<usize>) {
-    let limit = (max_tokens / 3).max(40);
+    let limit = (max_tokens / 3).clamp(40, MAX_PARAGRAPH_WINDOW);
     let mut blocks = Vec::new();
     let mut origins = Vec::new();
     for (i, b) in doc

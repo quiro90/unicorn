@@ -5,8 +5,11 @@ use crate::index::DIR_NAME;
 #[test]
 fn defaults_without_files() {
     let cfg = Config::parse(None, None, Some("es-AR".into())).unwrap();
-    assert_eq!(cfg.output.content_tokens, 700);
-    assert_eq!(cfg.output.total_tokens, 1000);
+    assert_eq!(cfg.output.min_tokens, 600);
+    assert_eq!(cfg.output.max_tokens, 5000);
+    assert_eq!(cfg.output.search_high_percent, 40);
+    assert_eq!(cfg.output.search_rest_percent, 20);
+    assert_eq!(cfg.output.list_percent, 40);
     assert_eq!(cfg.output.max_candidates, 10);
     assert_eq!(cfg.run.max_lines, 15_000);
     assert_eq!(cfg.memory.recent_secs, 120);
@@ -24,10 +27,9 @@ recent_secs = 60",
     assert_eq!(cfg.strikes, Strikes { empty: 2, weak: 3 });
     assert_eq!(cfg.web.language, "es-AR");
     assert_eq!(cfg.web.limits, WebLimits::default());
-    assert_eq!(
-        (cfg.web.limits.answer_tokens, cfg.web.limits.content_tokens),
-        (900, 700)
-    );
+    assert_eq!(cfg.web.limits.answer_tokens, 1500);
+    assert_eq!(cfg.web.limits.answer_content_tokens, 300);
+    assert_eq!(cfg.recall.tokens, 1500);
     assert_eq!(Config::parse(None, None, None).unwrap().web.language, "en");
 }
 
@@ -57,11 +59,11 @@ fn ui_language_is_es_or_en_and_follows_the_system_without_the_key() {
 
 #[test]
 fn project_wins_field_by_field() {
-    let user = "[output]\ncontent_tokens = 500\ntotal_tokens = 900\n[web]\nlanguage = \"es\"";
-    let project = "[output]\ntotal_tokens = 2000\n[strikes]\nweak = 4\n[web]\ncandidates = 7\ntimeout_secs = 2.5";
+    let user = "[output]\nmin_tokens = 500\nmax_tokens = 4000\n[web]\nlanguage = \"es\"";
+    let project = "[output]\nmax_tokens = 6000\n[strikes]\nweak = 4\n[web]\ncandidates = 7\ntimeout_secs = 2.5";
     let cfg = Config::parse(Some(user), Some(project), Some("en".into())).unwrap();
-    assert_eq!(cfg.output.content_tokens, 500);
-    assert_eq!(cfg.output.total_tokens, 2000);
+    assert_eq!(cfg.output.min_tokens, 500);
+    assert_eq!(cfg.output.max_tokens, 6000);
     assert_eq!(cfg.strikes.weak, 4);
     assert_eq!(cfg.strikes.empty, 2);
     assert_eq!(cfg.web.language, "es");
@@ -92,7 +94,16 @@ fn rejects_unknown_fields_and_bad_values() {
     for bad in [
         "typo = 1",
         "[output]\nmax_candidates = 0",
-        "[output]\ncontent_tokens = 2000",
+        // claves del formato anterior: sin retrocompatibilidad
+        "[output]\ncontent_tokens = 700",
+        "[output]\ntotal_tokens = 1000",
+        "[output]\nmassive_trigger = 9",
+        "[output]\nmassive_factor = 2.5",
+        "[output]\nafter_trigger = 1.2",
+        "[web]\ncontent_tokens = 700",
+        // reglas cruzadas del nuevo formato
+        "[output]\nmin_tokens = 2000\nmax_tokens = 1500",
+        "[output]\nsearch_high_percent = 60\nsearch_rest_percent = 50",
         "[run]\ntimeout_secs = 0",
         "[run]\nmax_lines = 0",
         "[strikes]\nempty = 0",
@@ -203,10 +214,12 @@ fn every_number_has_a_bound_and_the_defaults_fit() {
 
 #[test]
 fn every_bound_accepts_its_edges_and_rejects_outside() {
-    // content_tokens no puede superar a total_tokens: cada borde va con su pareja holgada
+    // min_tokens <= max_tokens y search_high_percent + search_rest_percent <= 100
     let pair = |key: &str| match key {
-        "output.content_tokens" => "\ntotal_tokens = 6000",
-        "output.total_tokens" => "\ncontent_tokens = 200",
+        "output.min_tokens" => "\nmax_tokens = 16000",
+        "output.max_tokens" => "\nmin_tokens = 200",
+        "output.search_high_percent" => "\nsearch_rest_percent = 0",
+        "output.search_rest_percent" => "\nsearch_high_percent = 10",
         _ => "",
     };
     let parse = |key: &str, value: f64, float: bool| {
@@ -249,25 +262,6 @@ fn every_bound_accepts_its_edges_and_rejects_outside() {
 }
 
 #[test]
-fn massive_budget_ramps_from_the_base_to_the_ceiling() {
-    let o = Config::default().output;
-    assert_eq!((o.massive_trigger, o.massive_factor), (9, 2.5));
-    // hasta 2 × el tope, el tope; desde 9 ×, 2,5 ×; en el medio, en línea recta
-    assert_eq!(o.massive_budget(1000, 1500), 1000);
-    assert_eq!(o.massive_budget(1000, 2000), 1000);
-    assert_eq!(o.massive_budget(1000, 5500), 1750);
-    assert_eq!(o.massive_budget(1000, 9000), 2500);
-    assert_eq!(o.massive_budget(1000, 900_000), 2500);
-    assert!(o.massive_budget(1000, 8900) <= o.massive_budget(1000, 9000));
-    // relativo al tope de cada salida
-    assert_eq!(o.massive_budget(300, 2700), 750);
-    // de a 0,5
-    let cfg = Config::parse(Some("[output]\nmassive_factor = 3.5"), None, None).unwrap();
-    assert_eq!(cfg.output.massive_budget(700, 100_000), 2450);
-    assert!(Config::parse(Some("[output]\nmassive_factor = 2.7"), None, None).is_err());
-}
-
-#[test]
 fn search_recall_and_semantic_reach_the_config() {
     let user = "[output]\nrelated_max = 0\noften_used_max = 5\n\
                     [search]\ntest_weight = 1\nexclude = [\"dist/\", \"*.min.js\"]\n\
@@ -281,7 +275,7 @@ fn search_recall_and_semantic_reach_the_config() {
         cfg.recall,
         Recall {
             topics: 1,
-            tokens: 600
+            tokens: 1500
         }
     );
     assert_eq!(cfg.semantic.engine_idle(), None);
@@ -324,12 +318,13 @@ fn the_catalog_lists_every_setting_with_default_and_value() {
     assert_eq!(
         (
             steps("output.max_candidates"),
+            steps("output.min_tokens"),
+            steps("output.max_tokens"),
+            steps("output.search_high_percent"),
             steps("search.docs_weight"),
-            steps("output.massive_factor"),
-            steps("output.after_trigger"),
             steps("web.page_bytes"),
         ),
-        (1.0, 0.05, 0.5, 0.1, 65536.0)
+        (1.0, 100.0, 500.0, 5.0, 0.05, 65536.0)
     );
 }
 
@@ -339,26 +334,11 @@ fn every_value_goes_in_its_step() {
         assert!(b.fits_step(b.min) && b.fits_step(b.max), "{}", b.key);
     }
     let parse = |text: &str| Config::parse(Some(text), None, None);
-    assert!(parse("[output]\nafter_trigger = 1.5").is_ok());
-    let err = parse("[output]\nafter_trigger = 1.25").unwrap_err();
-    assert!(err.to_string().contains("steps of 0.1"), "{err}");
+    assert!(parse("[output]\nsearch_high_percent = 45").is_ok());
+    let err = parse("[output]\nsearch_high_percent = 42").unwrap_err();
+    assert!(err.to_string().contains("steps of 5"), "{err}");
     assert!(parse("[search]\ntest_weight = 0.33").is_err());
-    assert!(parse("[output]\nafter_trigger = 2.6").is_err());
-}
-
-#[test]
-fn after_budget_reorders_up_to_the_trigger_and_then_uses_the_usual_limits() {
-    let o = Config::default().output;
-    assert_eq!(o.after_trigger, 1.2);
-    // hasta 1,2 × el tope: solo reordenar
-    assert_eq!(o.after_budget(600), None);
-    assert_eq!(o.after_budget(1200), None);
-    // más: el tope de siempre y, si es masiva, el de una salida masiva
-    assert_eq!(o.after_budget(1300), Some(1000));
-    assert_eq!(o.after_budget(5500), Some(1750));
-    assert_eq!(o.after_budget(90_000), Some(2500));
-    let cfg = Config::parse(Some("[output]\nafter_trigger = 2"), None, None).unwrap();
-    assert_eq!(cfg.output.after_budget(1900), None);
+    assert!(parse("[output]\nmin_tokens = 650").is_err());
 }
 
 #[test]

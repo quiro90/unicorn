@@ -130,25 +130,30 @@ fn a_large_output_stays_within_the_budget_in_two_levels() {
             .collect();
         std::fs::write(dir.join(format!("f{i:03}.rs")), body).unwrap();
     }
-    for argv in [
-        s(&["grep", "-rn", "decode", "."]),
-        s(&["rg", "-n", "decode", "--words", "decode"]),
-    ] {
-        let out = execute_in(&argv, &dir).unwrap();
-        // tope total de 1000 tokens, con margen para la línea de estado y el pie
-        assert!(
-            estimate_tokens(&out) <= 1000 + 60,
-            "{} tokens\n{out}",
-            estimate_tokens(&out)
-        );
-        assert!(out.starts_with("-- high relevance ("), "{out}");
-        assert!(out.contains("\n[1] "), "nivel 1 con contenido\n{out}");
-        assert!(out.contains("\n-- low relevance:\n"), "etapa baja\n{out}");
-        assert!(
-            out.contains("more matches in"),
-            "línea final con lo que quedó afuera\n{out}"
-        );
-    }
+    // sin --words: reordena y frena limpiamente en max_tokens (sin dos etapas)
+    let plain = execute_in(&s(&["grep", "-rn", "decode", "."]), &dir).unwrap();
+    assert!(
+        estimate_tokens(&plain) <= 5000 + 80,
+        "{} tokens\n{plain}",
+        estimate_tokens(&plain)
+    );
+    assert!(!plain.starts_with("-- high relevance ("), "{plain}");
+    assert!(plain.contains("more matches in"), "{plain}");
+
+    // con --words: dos etapas acotadas al techo de seguridad max_tokens
+    let out = execute_in(&s(&["rg", "-n", "decode", "--words", "decode"]), &dir).unwrap();
+    assert!(
+        estimate_tokens(&out) <= 5000 + 80,
+        "{} tokens\n{out}",
+        estimate_tokens(&out)
+    );
+    assert!(out.starts_with("-- high relevance ("), "{out}");
+    assert!(out.contains("\n[1] "), "nivel 1 con contenido\n{out}");
+    assert!(out.contains("\n-- low relevance:\n"), "etapa baja\n{out}");
+    assert!(
+        out.contains("more matches in"),
+        "línea final con lo que quedó afuera\n{out}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -231,7 +236,6 @@ fn files_with_no_relation_are_omitted_from_two() {
         &dir,
     )
     .unwrap();
-    assert!(out.starts_with("-- high relevance ("), "{out}");
     assert!(out.contains("hit.rs"), "{out}");
     assert!(!out.contains("other0.rs"), "{out}");
     assert!(
@@ -353,7 +357,7 @@ fn measuring_counts_what_the_page_showed() {
         execute_in(&rank, &cwd).unwrap(),
         "medir no cambia la salida"
     );
-    assert!(sample.files > 0 && sample.parts > 0, "{sample:?}");
+    assert!(sample.files > 0, "{sample:?}");
     assert!(!sample.fingerprint.is_empty(), "{sample:?}");
     assert_eq!(sample.chars_out, out.chars().count());
     assert_eq!(sample.kind, Kind::Search);
@@ -389,18 +393,20 @@ fn high_matches(out: &str) -> usize {
 #[test]
 fn a_long_block_shows_the_line_with_the_value() {
     let dir = temp_dir("longblock");
+    project_config(&dir, "[output]\nmax_tokens = 1500\n");
     let filler = format!("    // {}\n", "detail ".repeat(14));
+    // bloque mayor a max_tokens (1500): fuerza la abreviación conservando la línea con el valor
     let body = format!(
         "fn configure() {{\n{}    let refresh_delay = 731;\n{}}}\n",
-        filler.repeat(16),
-        filler.repeat(16)
+        filler.repeat(30),
+        filler.repeat(30)
     );
     std::fs::write(dir.join("long.rs"), body).unwrap();
     let out = execute_in(&s(&["cat", "long.rs", "--words", "refresh_delay"]), &dir).unwrap();
-    // el bloque no entra: la línea con el valor, numerada, y la firma para orientar
-    assert!(out.contains("18:    let refresh_delay = 731;"), "{out}");
+    // el bloque no entra entero: la línea con el valor, numerada, y la firma para orientar
+    assert!(out.contains("32:    let refresh_delay = 731;"), "{out}");
     assert!(out.contains("1-fn configure() {"), "{out}");
-    assert!(out.contains("[1] long.rs:1-35"), "{out}");
+    assert!(out.contains("[1] long.rs:1-63"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -614,7 +620,7 @@ fn archives_are_listed_searched_and_read_like_folders() {
         &dir,
     )
     .unwrap();
-    assert!(out.contains("backup.zip/src/a.rs:1"), "{out}");
+    assert!(out.contains("fn factura() {}"), "{out}");
     let out = execute_in(&s(&["cat", "backup.zip/src/a.rs#factura"]), &dir).unwrap();
     assert!(out.contains("fn factura() {}"), "{out}");
 

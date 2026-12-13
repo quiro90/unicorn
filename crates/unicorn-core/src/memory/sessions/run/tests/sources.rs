@@ -492,7 +492,6 @@ fn notes_of_the_new_clients_are_found_by_recall() {
             project: &root.to_string_lossy(),
             session: "",
             limits: crate::config::Recall::default(),
-            output: crate::config::Output::default(),
         };
         recall(&f.memory(), &query, &|_| None, 0).contains("Se eligió SQLite.")
     };

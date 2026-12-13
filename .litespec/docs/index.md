@@ -27,6 +27,8 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 
 ## Pendientes abiertos
 
+- **Salida adaptativa:** medir con `bench/general/` (documentos, web y Godot) la reducción de turnos y el balance total de tokens frente a los topes fijos anteriores ([cli.md](cli.md#salida-por-etapas-runpagers-budgetrs)).
+
 - **Documentos y comprimidos:** probarlos con archivos reales y el hook reinstalado, medir en release el recorrido rápido que junta documentos y comprimidos para las herramientas reales ([cli.md](cli.md#documentos-y-comprimidos-content)), y confirmar los tests en Ubuntu y macOS con la CI de la próxima release.
 - **Estructura de código en todos los lenguajes:** medir con las pruebas automatizadas con agentes cómo rinde en proyectos reales fuera de Rust, Dart y C# (68 con gramática, 24 por heurística), el tamaño del binario en release y las búsquedas con `bench/`; ajustar consultas y heurística según lo que salga ([busqueda.md](busqueda.md), [spec](../archived/2612061715-unicorn-lenguajes/spec.md)).
 - **Modelos de las API:** probar con claves reales los modelos por defecto nuevos (OpenAI `gpt-6-luna`, Perplexity `effort: "fast"`) y correr la batería en vivo de `unicorn web` con y sin API: 8 búsquedas que consumen crédito, más 2 páginas ([fuentes.md](fuentes.md), [spec](../archived/2612070514-unicorn-modelos-api/spec.md), [batería](../archived/2612101358-recall-y-web/07-verificacion-apis.md)).

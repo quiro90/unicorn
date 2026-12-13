@@ -1,22 +1,35 @@
-//! Salida por etapas, con un mensaje corto al inicio de cada una:
-//! `-- high relevance` (lo mejor con contenido, hasta `content_tokens`), `-- low relevance` (el
-//! resto en el formato de la herramienta, hasta `total_tokens`), y al final lo omitido, lo que
-//! quedó afuera por tope y, si corresponde, `TRY`/`STOP`.
+//! Salida adaptativa por etapas, con un mensaje corto al inicio de cada una:
+//! `-- high relevance` (lo mejor con contenido), `-- low relevance` (el resto en el formato de
+//! la herramienta), y al final lo omitido, lo que quedó afuera por tope y, si corresponde,
+//! `TRY`/`STOP`.
+//!
+//! Toda decisión de tamaño pasa por [`crate::budget`]: techos proporcionales para búsquedas y
+//! listados filtrados, techo indicativo [`take_lines`] para documentos y volcados sin filtro,
+//! y la invariante universal [`keep_if_smaller`] («nunca más pesado que el original»).
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use super::analyze::{Intent, RankedLines, Unit, excerpt};
 use super::found::{Content, Hit, Output};
+use super::group_paths;
+use super::plural;
 use super::strikes::{Status, Tally};
+use crate::budget::{KNEE, Proportional, SearchBudgets, below_knee, keep_if_smaller, take_lines};
 use crate::config::Output as Limits;
 use crate::model::Ranked;
-use crate::tokens::{chars_for, clip};
+use crate::tokens::{chars_for, clip, tokens_for};
 
 /// Caracteres de una línea mostrada.
 const LINE_CHARS: usize = 200;
 /// Tokens reservados para el pie (avisos, omitidos, `-- N more`, `TRY`/`STOP`).
 const FOOTER_TOKENS: usize = 70;
+/// Freno de relevancia en etapa baja: por debajo de esta fracción del mejor puntaje (si la unidad
+/// además no está relacionada) se omite de `-- low relevance:`.
+const LOW_KNEE: f32 = 0.15;
+/// Tope compacto de refuerzos (`-- low relevance:`) en lectura de documentos con `--words`.
+const DOC_REINFORCEMENT_TOKENS: usize = 160;
 
-/// Página en construcción con su presupuesto.
+/// Página en construcción con su presupuesto de cuerpo.
 struct Page {
     body: String,
     /// Caracteres de `body`: se suman al escribir, así `fits` no recuenta todo el cuerpo.
@@ -26,12 +39,17 @@ struct Page {
 }
 
 impl Page {
-    fn new(limits: &Limits) -> Self {
+    fn with_budget(total_tokens: usize) -> Self {
+        let body_tokens = if total_tokens > FOOTER_TOKENS {
+            total_tokens - FOOTER_TOKENS
+        } else {
+            total_tokens
+        };
         Page {
             body: String::new(),
             body_chars: 0,
             foot: vec![],
-            total_chars: chars_for(limits.total_tokens.saturating_sub(FOOTER_TOKENS)),
+            total_chars: chars_for(body_tokens),
         }
     }
 
@@ -49,6 +67,16 @@ impl Page {
         self.body.push_str(text);
     }
 
+    /// Suma el anexo si tiene algo y entra; lo que no se vio no cuenta como sugerido.
+    fn push_annex(&mut self, annex: &Annex) -> bool {
+        let text: String = annex.lines.iter().map(|line| format!("{line}\n")).collect();
+        let shown = !text.is_empty() && self.fits(&text);
+        if shown {
+            self.push(&text);
+        }
+        shown
+    }
+
     fn finish(self) -> String {
         let mut s = self.body;
         for f in self.foot {
@@ -57,11 +85,6 @@ impl Page {
         }
         s
     }
-}
-
-/// `1 file` / `3 files`.
-pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Con qué se buscó la relación, para el mensaje de omitidos.
@@ -159,28 +182,19 @@ pub fn error(out: &Output, message: &str) -> String {
 }
 
 /// Salida de una herramienta que no se rankea (escrituras, envíos): stdout y stderr tal cual,
-/// con el tope total, y el código de salida si falló.
+/// con el techo indicativo `max_tokens`, y el código de salida si falló.
 pub fn direct(name: &str, ran: &super::exec::Ran, limits: &Limits) -> String {
-    let budget = chars_for(limits.total_tokens.saturating_sub(FOOTER_TOKENS));
-    let mut s = format!("-- {name} ran as-is:\n");
-    let mut shown = 0;
-    let mut used = s.chars().count();
+    let ceiling = limits.max_tokens.saturating_sub(FOOTER_TOKENS).max(1);
     let stderr: Vec<&str> = ran.stderr.lines().collect();
-    for l in ran
-        .lines
-        .iter()
-        .map(String::as_str)
-        .chain(stderr.iter().copied())
-    {
-        if used + l.chars().count() + 1 > budget {
-            break;
-        }
-        let line = clip(l, LINE_CHARS);
-        used += line.chars().count() + 1;
-        s.push_str(&line);
-        s.push('\n');
-        shown += 1;
-    }
+    let lines = ran.lines.iter().map(String::as_str);
+    let taken = take_lines(
+        lines
+            .chain(stderr.iter().copied())
+            .map(|l| clip(l, LINE_CHARS)),
+        ceiling,
+    );
+    let mut s = format!("-- {name} ran as-is:\n{}", taken.text);
+    let shown = taken.lines;
     let total = ran.lines.len() + stderr.len();
     if shown < total || ran.cut {
         s.push_str(&format!(
@@ -219,118 +233,330 @@ pub struct LinesPage {
     pub suggested: Vec<String>,
 }
 
-/// `rg`/`grep`/`Select-String`.
-#[allow(clippy::too_many_arguments)]
+/// Quién arma la página y, con eso, cómo se acota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// Respuesta de Unicorn: techos según el tamaño original y, sin señal de relevancia, solo
+    /// reordenar. Los extractos nunca pesan más que la salida de la herramienta.
+    Answer,
+    /// `post-tool`: achicar al techo que ya calculó quien llama, que compara contra stdout.
+    Reduce(usize),
+}
+
+/// Lo que comparten las páginas de resultados.
+pub struct Request<'a> {
+    pub out: &'a Output,
+    pub intent: &'a Intent,
+    pub limits: &'a Limits,
+    pub max_lines: usize,
+    pub tally: &'a Tally,
+    pub policy: Policy,
+}
+
+/// Las coincidencias de una búsqueda y cómo quedaron ordenadas.
+struct Matches<'a> {
+    hits: &'a [Hit],
+    ranked: &'a RankedLines,
+    try_names: &'a [String],
+}
+
+impl Matches<'_> {
+    /// Las coincidencias reales (sin contexto), de la más a la menos relacionada.
+    fn in_order(&self) -> impl Iterator<Item = usize> {
+        self.ranked
+            .units
+            .iter()
+            .flat_map(|u| u.hits.iter().copied())
+            .filter(|&i| !self.hits[i].context)
+    }
+
+    fn count(&self) -> usize {
+        self.hits.iter().filter(|h| !h.context).count()
+    }
+
+    /// `N matches in F files`.
+    fn totals(&self) -> String {
+        let files: BTreeSet<&str> = self.hits.iter().map(|h| h.path.as_str()).collect();
+        format!(
+            "{} in {}",
+            plural(self.count(), "match", "matches"),
+            plural(files.len(), "file", "files")
+        )
+    }
+}
+
+/// `rg`/`grep`/`Select-String`: dos etapas (los mejores con su código y el resto como líneas),
+/// o solo las líneas reordenadas cuando no hay con qué medir la relevancia o los extractos
+/// pesarían más que el original.
 pub fn lines(
-    out: &Output,
+    request: &Request,
     hits: &[Hit],
     ranked: &RankedLines,
-    intent: &Intent,
-    limits: &Limits,
-    max_lines: usize,
-    tally: &Tally,
     try_names: &[String],
     related: impl FnOnce(&[Unit]) -> Annex,
 ) -> LinesPage {
-    let matches = hits.iter().filter(|h| !h.context).count();
-    if matches == 0 {
+    let matches = Matches {
+        hits,
+        ranked,
+        try_names,
+    };
+    if matches.count() == 0 {
         return LinesPage {
-            text: no_results(out, tally),
+            text: no_results(request.out, request.tally),
             ..LinesPage::default()
         };
     }
-    let files: BTreeSet<&str> = hits.iter().map(|h| h.path.as_str()).collect();
-    let mut page = Page::new(limits);
-    let content_chars = chars_for(limits.content_tokens);
-    let head = |count| {
-        format!(
-            "-- high relevance ({count} of {} in {}):\n",
-            plural(matches, "match", "matches"),
-            plural(files.len(), "file", "files")
-        )
+    let raw_chars = request.out.found.raw_chars();
+    let budgets = match request.policy {
+        Policy::Reduce(total) => Some(SearchBudgets::split(request.limits, total)),
+        Policy::Answer if !request.intent.has_ranking_words() => {
+            // la memoria de archivos vale también sin --words: los anexos parten de los mejores
+            let best = ranked.units.len().min(request.limits.max_candidates);
+            let annex = related(&ranked.units[..best]);
+            return reordered_lines(request, &matches, annex);
+        }
+        Policy::Answer => Proportional::search_budgets(request.limits, tokens_for(raw_chars)),
     };
+    // por debajo del piso no se recorta por porcentaje; igual rige max_tokens
+    let ceiling = request.limits.max_tokens;
+    let budgets = budgets.unwrap_or(SearchBudgets {
+        high_tokens: ceiling,
+        rest_tokens: ceiling,
+        total_tokens: ceiling,
+    });
+    let staged = staged_lines(request, &matches, budgets, related);
+    // los anexos no cuentan y se conservan: son lo que la IA no tendría
+    if request.policy == Policy::Answer && raw_chars > 0 && staged.excerpt_chars > raw_chars {
+        return reordered_lines(request, &matches, staged.annex);
+    }
+    staged.page
+}
+
+/// La página en dos etapas, con lo que hace falta para decidir si conviene.
+struct Staged {
+    page: LinesPage,
+    /// Caracteres de la página sin los anexos.
+    excerpt_chars: usize,
+    annex: Annex,
+}
+
+fn staged_lines(
+    request: &Request,
+    matches: &Matches,
+    budgets: SearchBudgets,
+    related: impl FnOnce(&[Unit]) -> Annex,
+) -> Staged {
+    let mut page = Page::with_budget(budgets.total_tokens);
+    let high = high_stage(
+        &mut page,
+        request,
+        matches,
+        chars_for(budgets.high_tokens),
+        related,
+    );
+    let listed = low_stage(
+        &mut page,
+        request,
+        matches,
+        &high,
+        chars_for(budgets.rest_tokens),
+    );
+    let visible: BTreeSet<usize> = high.shown.iter().chain(&listed).copied().collect();
+    let shown_files: BTreeSet<&str> = visible
+        .iter()
+        .filter(|&&i| !matches.hits[i].context)
+        .map(|&i| matches.hits[i].path.as_str())
+        .collect();
+    crate::stats::note_page(shown_files.len(), high.top.len());
+    let left: Vec<usize> = matches
+        .in_order()
+        .filter(|i| !visible.contains(i))
+        .collect();
+    search_foot(&mut page, request, matches, &left);
+    let text = page.finish();
+    Staged {
+        excerpt_chars: text.chars().count() - high.annex_chars,
+        page: LinesPage {
+            text,
+            shown: shown_files.into_iter().map(str::to_owned).collect(),
+            top: high.top,
+            suggested: high.suggested,
+        },
+        annex: high.annex,
+    }
+}
+
+/// Lo que dejó la etapa alta.
+#[derive(Default)]
+struct HighStage {
+    /// Índices de las coincidencias a la vista.
+    shown: BTreeSet<usize>,
+    /// Archivo de cada bloque mostrado.
+    top: Vec<String>,
+    annex: Annex,
+    /// Lo que ocupa el anexo en la página (0 si no entró).
+    annex_chars: usize,
+    suggested: Vec<String>,
+}
+
+fn high_stage(
+    page: &mut Page,
+    request: &Request,
+    matches: &Matches,
+    content_chars: usize,
+    related: impl FnOnce(&[Unit]) -> Annex,
+) -> HighStage {
+    let head = |count: usize| format!("-- high relevance ({count} of {}):\n", matches.totals());
     let room = content_chars.min(
         page.total_chars
-            .saturating_sub(head(matches).chars().count()),
+            .saturating_sub(head(matches.count()).chars().count()),
     );
-    let (high, shown, visible) =
-        high_relevance(&ranked.units, hits, intent, limits.max_candidates, room);
-    let level1 = visible.len();
-    let top: Vec<String> = visible.iter().map(|u| u.path.clone()).collect();
-    let mut suggested = vec![];
-    if level1 > 0 {
-        let in_high = shown.iter().filter(|&&i| !hits[i].context).count();
-        page.set_body(head(in_high) + &high);
-        let annex = related(&visible);
-        let text: String = annex.lines.iter().map(|line| format!("{line}\n")).collect();
-        if !text.is_empty() && page.fits(&text) {
-            page.push(&text);
-            suggested = annex.suggested;
-        }
+    let (high, shown, visible) = high_relevance(
+        &matches.ranked.units,
+        matches.hits,
+        request.intent,
+        request.limits.max_candidates,
+        room,
+    );
+    if visible.is_empty() {
+        return HighStage::default();
     }
-    // etapa baja: el resto de las coincidencias, en el formato de la herramienta
-    let rest: Vec<usize> = ranked
+    let in_high = shown.iter().filter(|&&i| !matches.hits[i].context).count();
+    page.set_body(head(in_high) + &high);
+    let annex = related(&visible);
+    let without_annex = page.body_chars;
+    let annex_shown = page.push_annex(&annex);
+    HighStage {
+        shown,
+        top: visible.iter().map(|u| u.path.clone()).collect(),
+        annex_chars: page.body_chars - without_annex,
+        suggested: if annex_shown {
+            annex.suggested.clone()
+        } else {
+            vec![]
+        },
+        annex,
+    }
+}
+
+/// Etapa baja: las coincidencias que superan el freno de relevancia y caben en `room`, en el
+/// formato de la herramienta. Devuelve los índices listados.
+fn low_stage(
+    page: &mut Page,
+    request: &Request,
+    matches: &Matches,
+    high: &HighStage,
+    room: usize,
+) -> Vec<usize> {
+    let best_score = matches.ranked.units.first().map_or(0.0, |u| u.score);
+    let eligible: Vec<usize> = matches
+        .ranked
         .units
         .iter()
+        .filter(|u| {
+            !request.intent.has_ranking_words()
+                || u.related
+                || !below_knee(u.score, best_score, LOW_KNEE)
+        })
         .flat_map(|u| u.hits.iter().copied())
-        .filter(|&i| !hits[i].context && !shown.contains(&i))
+        .filter(|&i| !matches.hits[i].context && !high.shown.contains(&i))
         .collect();
-    let mut listed = 0;
-    if !rest.is_empty() {
-        let head = if level1 > 0 {
-            "-- low relevance:\n".to_owned()
-        } else {
-            format!(
-                "-- {} in {}:\n",
-                plural(matches, "match", "matches"),
-                plural(files.len(), "file", "files")
-            )
-        };
-        if page.fits(&head) {
-            page.push(&head);
-            for &i in &rest {
-                let h = &hits[i];
-                let line = format!("{}:{}:{}\n", h.path, h.line, clip(h.text.trim_end(), 160));
-                if !page.fits(&line) {
-                    break;
-                }
-                page.push(&line);
-                listed += 1;
-            }
-        }
+    let head = if high.top.is_empty() {
+        format!("-- {}:\n", matches.totals())
+    } else {
+        "-- low relevance:\n".to_owned()
+    };
+    let mut listed = vec![];
+    if room == 0 || eligible.is_empty() || !page.fits(&head) {
+        return listed;
     }
-    let shown_files: BTreeSet<&str> = shown
-        .iter()
-        .chain(&rest[..listed])
-        .filter(|&&i| !hits[i].context)
-        .map(|&i| hits[i].path.as_str())
-        .collect();
-    crate::stats::note_page(shown_files.len(), level1);
-    if let Some(line) = omitted_line(ranked.omitted_files, ("file", "files"), intent) {
+    page.push(&head);
+    let mut used = 0;
+    for i in eligible {
+        let h = &matches.hits[i];
+        let line = format!("{}:{}:{}\n", h.path, h.line, clip(h.text.trim_end(), 160));
+        let len = line.chars().count();
+        if used + len > room || !page.fits(&line) {
+            break;
+        }
+        page.push(&line);
+        used += len;
+        listed.push(i);
+    }
+    listed
+}
+
+/// Pie de una búsqueda: lo omitido, lo que quedó afuera y lo común.
+fn search_foot(page: &mut Page, request: &Request, matches: &Matches, left: &[usize]) {
+    let omitted = matches.ranked.omitted_files;
+    if let Some(line) = omitted_line(omitted, ("file", "files"), request.intent) {
         page.foot.push(line);
     }
-    let left: Vec<usize> = rest[listed..].to_vec();
     if !left.is_empty() {
-        let files: BTreeSet<&str> = left.iter().map(|&i| hits[i].path.as_str()).collect();
-        page.foot.push(format!(
-            "-- {} more {} in {} (narrow with -g, a path or --words)",
-            left.len(),
-            if left.len() == 1 { "match" } else { "matches" },
-            plural(files.len(), "file", "files")
-        ));
+        page.foot.push(more_matches(matches.hits, left));
     }
-    let shown: Vec<String> = shown_files.into_iter().map(str::to_owned).collect();
-    common_foot(&mut page, out, max_lines, tally, try_names);
+    common_foot(
+        page,
+        request.out,
+        request.max_lines,
+        request.tally,
+        matches.try_names,
+    );
+}
+
+/// Coincidencias en el formato de la herramienta (`archivo:línea:texto`), reordenadas, acotadas
+/// al techo indicativo `max_tokens` y seguidas de `annex`.
+fn reordered_lines(request: &Request, matches: &Matches, annex: Annex) -> LinesPage {
+    let limits = request.limits;
+    let ordered: Vec<usize> = matches.in_order().collect();
+    let lines = ordered.iter().map(|&i| {
+        let h = &matches.hits[i];
+        let text = clip(h.text.trim_end(), LINE_CHARS);
+        format!("{}:{}:{text}", h.path, h.line)
+    });
+    let taken = take_lines(
+        lines,
+        limits.max_tokens.saturating_sub(FOOTER_TOKENS).max(1),
+    );
+
+    let mut page = Page::with_budget(limits.max_tokens);
+    page.set_body(taken.text);
+    let mut shown_files: BTreeSet<&str> = BTreeSet::new();
+    let mut top: Vec<String> = vec![];
+    for &i in &ordered[..taken.lines] {
+        let path = matches.hits[i].path.as_str();
+        if shown_files.insert(path) && top.len() < limits.max_candidates {
+            top.push(path.to_owned());
+        }
+    }
+    let suggested = if page.push_annex(&annex) {
+        annex.suggested
+    } else {
+        vec![]
+    };
+    crate::stats::note_page(shown_files.len(), 0);
+    search_foot(&mut page, request, matches, &ordered[taken.lines..]);
     LinesPage {
         text: page.finish(),
-        shown,
+        shown: shown_files.into_iter().map(str::to_owned).collect(),
         top,
         suggested,
     }
 }
 
-/// Etapa alta: los bloques de mayor puntaje que entran en `room`. Devuelve el texto, los
-/// índices de `hits` que quedaron a la vista y las unidades mostradas (con su cuerpo visible).
+/// `-- N more matches in F files`: lo que quedó afuera por tope.
+fn more_matches(hits: &[Hit], left: &[usize]) -> String {
+    let files: BTreeSet<&str> = left.iter().map(|&i| hits[i].path.as_str()).collect();
+    format!(
+        "-- {} more {} in {} (narrow with -g, a path or --words)",
+        left.len(),
+        if left.len() == 1 { "match" } else { "matches" },
+        plural(files.len(), "file", "files")
+    )
+}
+
+/// Etapa alta: los bloques de mayor puntaje que superan el freno de relevancia y entran en `room`.
+/// Devuelve el texto, los índices de `hits` que quedaron a la vista y las unidades mostradas.
 fn high_relevance(
     units: &[Unit],
     hits: &[Hit],
@@ -341,8 +567,16 @@ fn high_relevance(
     let mut high = String::new();
     let mut shown: BTreeSet<usize> = BTreeSet::new();
     let mut visible = Vec::new();
+    let best_score = units.first().map_or(0.0, |u| u.score);
     for unit in units {
         if visible.len() >= max_candidates {
+            break;
+        }
+        // Freno de relevancia: tras incluir el mejor bloque, frena cuando el puntaje cae fuerte.
+        if !visible.is_empty()
+            && intent.has_ranking_words()
+            && below_knee(unit.score, best_score, KNEE)
+        {
             break;
         }
         let symbol = unit
@@ -423,33 +657,79 @@ fn high_relevance(
 }
 
 /// `find`, `ls`, `Get-ChildItem`, `rg -l`, `-c`: una línea por elemento en el orden dado, con
-/// `head` como mensaje de la etapa.
+/// `head` como mensaje de la etapa. Devuelve la página y los índices de `items` a la vista (al
+/// agrupar por carpeta no son los primeros).
 pub fn paths(
-    out: &Output,
+    request: &Request,
     head: &str,
     items: &[String],
     omitted: Option<String>,
-    limits: &Limits,
-    max_lines: usize,
-    tally: &Tally,
-) -> (String, usize) {
+) -> (String, Vec<usize>) {
     if items.is_empty() && omitted.is_none() {
-        return (no_results(out, tally), 0);
+        return (no_results(request.out, request.tally), vec![]);
     }
-    let mut page = Page::new(limits);
+    let limits = request.limits;
+    let raw_chars = request.out.found.raw_chars();
+    let raw_tokens = tokens_for(raw_chars);
+    // sin --words ni --weight no hay nada que recortar por relevancia: rige el techo de
+    // seguridad y, al superarlo, se agrupa para mostrar el árbol
+    let unfiltered = request.policy == Policy::Answer && !request.intent.has_ranking_words();
+    let ceiling = match request.policy {
+        Policy::Reduce(tokens) => tokens,
+        Policy::Answer if unfiltered => limits.max_tokens,
+        Policy::Answer => {
+            Proportional::list_ceiling(limits, raw_tokens).unwrap_or(limits.max_tokens)
+        }
+    };
+
+    let mut page = Page::with_budget(ceiling);
+    let shown = if unfiltered && raw_tokens > ceiling {
+        grouped_body(&mut page, head, items, ceiling)
+    } else {
+        listed_body(&mut page, head, items, !unfiltered)
+    };
+    crate::stats::note_page(shown.len(), 0);
+    if let Some(line) = omitted {
+        page.foot.insert(0, line);
+    }
+    common_foot(
+        &mut page,
+        request.out,
+        request.max_lines,
+        request.tally,
+        &[],
+    );
+    let formatted = page.finish();
+
+    if unfiltered || request.policy != Policy::Answer || raw_chars == 0 {
+        return (formatted, shown);
+    }
+    let text = keep_if_smaller(formatted, raw_chars, || {
+        let cap = limits.max_tokens.saturating_sub(FOOTER_TOKENS).max(1);
+        take_lines(items, cap).text
+    });
+    (text, shown)
+}
+
+/// El listado agrupado por carpeta; devuelve los índices nombrados.
+fn grouped_body(page: &mut Page, head: &str, items: &[String], ceiling: usize) -> Vec<usize> {
+    let grouped = group_paths::grouped(items, ceiling.saturating_sub(FOOTER_TOKENS).max(1));
+    page.set_body(format!("{head}\n{}", grouped.text));
+    grouped.shown
+}
+
+/// Una línea por elemento; con `bounded`, hasta donde entre (al menos uno). Lo que queda afuera
+/// se cuenta en el pie.
+fn listed_body(page: &mut Page, head: &str, items: &[String], bounded: bool) -> Vec<usize> {
     page.set_body(format!("{head}\n"));
     let mut listed = 0;
     for item in items {
         let line = format!("{}\n", clip(item, LINE_CHARS));
-        if !page.fits(&line) {
+        if bounded && listed > 0 && !page.fits(&line) {
             break;
         }
         page.push(&line);
         listed += 1;
-    }
-    crate::stats::note_page(listed, 0);
-    if let Some(line) = omitted {
-        page.foot.push(line);
     }
     if listed < items.len() {
         page.foot.push(format!(
@@ -457,8 +737,7 @@ pub fn paths(
             items.len() - listed
         ));
     }
-    common_foot(&mut page, out, max_lines, tally, &[]);
-    (page.finish(), listed)
+    (0..listed).collect()
 }
 
 /// `40 s ago` / `2 min ago`.
@@ -478,8 +757,7 @@ pub fn already_shown(paths: &[&str], age_secs: u64, nothing_new: bool) -> String
     let ago = ago(age_secs);
     if nothing_new {
         return format!(
-            "-- no other results than those shown {ago}; change the pattern, the folder or --words
-"
+            "-- no other results than those shown {ago}; change the pattern, the folder or --words\n"
         );
     }
     let mut names = paths
@@ -492,27 +770,23 @@ pub fn already_shown(paths: &[&str], age_secs: u64, nothing_new: bool) -> String
         names.push_str(&format!(" (+{})", paths.len() - NAMES));
     }
     format!(
-        "-- {} already shown {ago}, now last: {names}
-",
+        "-- {} already shown {ago}, now last: {names}\n",
         plural(paths.len(), "file", "files")
     )
 }
 
-/// `cat`/`head`/`tail`/`sed -n`/`Get-Content` sin `--words`: el contenido tal cual, con tope.
+/// `cat`/`head`/`tail`/`sed -n`/`Get-Content` sin `--words`: el contenido limpio completo
+/// mientras no supere el techo indicativo `output.max_tokens`.
 pub fn content_plain(out: &Output, c: &Content, limits: &Limits) -> String {
-    let budget = chars_for(limits.total_tokens.saturating_sub(FOOTER_TOKENS));
-    let mut s = String::new();
-    let mut shown = 0;
-    let mut used = 0;
-    for l in &c.lines {
-        let len = l.chars().count();
-        if used + len + 1 > budget {
-            break;
-        }
-        used += len + 1;
-        s.push_str(l);
-        s.push('\n');
-        shown += 1;
+    let ceiling = limits.max_tokens.saturating_sub(FOOTER_TOKENS).max(1);
+    let taken = take_lines(&c.lines, ceiling);
+    let shown = taken.lines;
+    let mut s = taken.text;
+    if taken.clipped {
+        s.push_str(&format!(
+            "-- line {} cut at the ceiling; use --words to get only what answers\n",
+            c.first_line
+        ));
     }
     if shown < c.lines.len() {
         let next = c.first_line as usize + shown;
@@ -526,12 +800,54 @@ pub fn content_plain(out: &Output, c: &Content, limits: &Limits) -> String {
             )),
             None => s.push_str(&format!("-- cut after {shown} lines\n")),
         }
+        if c.path.as_deref().is_some_and(has_headings)
+            && let Some(sections) = remaining_headings(&c.lines[shown..])
+        {
+            s.push_str(&sections);
+            s.push('\n');
+        }
     }
     for n in &out.notes {
         s.push_str(n);
         s.push('\n');
     }
     s
+}
+
+/// Markdown, o un documento que se lee como Markdown: en el código, `#` no es un título.
+fn has_headings(path: &str) -> bool {
+    let path = Path::new(path);
+    crate::content::office::Kind::of(&path.to_string_lossy()).is_some()
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx"))
+}
+
+/// Índice breve de encabezados Markdown/Office que quedaron después del corte.
+fn remaining_headings(lines: &[String]) -> Option<String> {
+    let mut titles: Vec<&str> = vec![];
+    let mut in_code = false;
+    for line in lines {
+        let trimmed = line.trim();
+        in_code ^= trimmed.starts_with("```");
+        if !in_code && let Some(rest) = trimmed.strip_prefix('#') {
+            let title = rest.trim_start_matches('#').trim();
+            if !title.is_empty() && !titles.contains(&title) {
+                titles.push(title);
+                if titles.len() >= 8 {
+                    break;
+                }
+            }
+        }
+    }
+    if titles.is_empty() {
+        return None;
+    }
+    Some(clip(
+        &format!("-- other sections: {}", titles.join(" | ")),
+        LINE_CHARS,
+    ))
 }
 
 /// Una fila de un bloque: línea, separador (`:` coincidencia, `-` contexto) y texto.
@@ -565,8 +881,9 @@ fn render_rows(title: &str, rows: &[Row]) -> String {
     out
 }
 
-/// Lectura con `--words`: las partes que responden (etapa alta) y las otras secciones como
-/// `ARCHIVO:A-B` (etapa baja). `omitted` = partes sin relación que no se listan.
+/// Lectura con `--words`: guiada por matching y relevancia (sin tope chico de tokens), acotada al
+/// techo indicativo `output.max_tokens`, con refuerzos compactos en `-- low relevance:` y la
+/// guarda [`keep_if_smaller`].
 pub fn content_words(
     out: &Output,
     c: &Content,
@@ -577,8 +894,7 @@ pub fn content_words(
     tally: &Tally,
 ) -> String {
     let path = c.path.as_deref().unwrap_or("-");
-    let mut page = Page::new(limits);
-    let content_chars = chars_for(limits.content_tokens);
+    let mut page = Page::with_budget(limits.max_tokens);
     let from = c.first_line;
     let to = from + c.lines.len().saturating_sub(1) as u32;
     let header = |count| {
@@ -587,10 +903,10 @@ pub fn content_words(
             plural(count, "part", "parts")
         )
     };
-    let room = content_chars.min(
-        page.total_chars
-            .saturating_sub(header(parts.len()).chars().count()),
-    );
+    let room = page
+        .total_chars
+        .saturating_sub(header(parts.len()).chars().count());
+    let best_score = parts.first().map_or(0.0, |r| r.score);
     let mut high = String::new();
     let mut level1 = 0;
     let mut rest = vec![];
@@ -602,6 +918,11 @@ pub fn content_words(
             .symbol
             .as_deref()
             .map_or(String::new(), |s| format!(" {s}"));
+        let weak = level1 > 0 && below_knee(r.score, best_score, KNEE);
+        if weak || level1 >= limits.max_candidates {
+            rest.push(format!("{path}:{a}-{b}{symbol}"));
+            continue;
+        }
         let title = format!("[{}] {path}:{a}-{b}{symbol}\n", level1 + 1);
         let left = room.saturating_sub(high.chars().count());
         let mut block = title.clone();
@@ -632,7 +953,7 @@ pub fn content_words(
                 block = short;
             }
         }
-        if level1 < limits.max_candidates && block.chars().count() <= left {
+        if block.chars().count() <= left {
             high.push_str(&block);
             level1 += 1;
         } else {
@@ -647,72 +968,114 @@ pub fn content_words(
     }
     crate::stats::note_page(1, level1);
     if !rest.is_empty() {
-        page.push("-- low relevance:\n");
-        let mut listed = 0;
-        for r in &rest {
-            let line = format!("{r}\n");
-            if !page.fits(&line) {
-                break;
+        let rest_cap = chars_for(DOC_REINFORCEMENT_TOKENS);
+        let mut rest_used = 0;
+        let head = "-- low relevance:\n";
+        if page.fits(head) {
+            page.push(head);
+            let mut listed = 0;
+            for r in &rest {
+                let line = format!("{r}\n");
+                let len = line.chars().count();
+                if rest_used + len > rest_cap || !page.fits(&line) {
+                    break;
+                }
+                page.push(&line);
+                rest_used += len;
+                listed += 1;
             }
-            page.push(&line);
-            listed += 1;
-        }
-        if listed < rest.len() {
-            page.foot
-                .push(format!("-- {} more parts", rest.len() - listed));
+            if listed < rest.len() {
+                page.foot
+                    .push(format!("-- {} more parts", rest.len() - listed));
+            }
         }
     }
     if let Some(line) = omitted_line(omitted, ("part", "parts"), intent) {
         page.foot.insert(0, line);
     }
     common_foot(&mut page, out, 0, tally, &[]);
-    page.finish()
+    let formatted = page.finish();
+    let raw_chars = out.found.raw_chars();
+    if raw_chars > 0 {
+        keep_if_smaller(formatted, raw_chars, || {
+            let mut foot = vec![];
+            strikes_foot(&mut foot, tally, &[]);
+            let mut plain = content_plain(out, c, limits);
+            foot.iter()
+                .for_each(|line| plain.push_str(&format!("{line}\n")));
+            plain
+        })
+    } else {
+        formatted
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::run::found::Found;
-    use crate::run::strikes::Status;
 
-    /// Una página de una coincidencia con un anexo de `annex_line` que sugiere `b.rs`.
+    /// El pedido de una respuesta de Unicorn, sin strikes.
+    fn answer<'a>(out: &'a Output, intent: &'a Intent, limits: &'a Limits) -> Request<'a> {
+        Request {
+            out,
+            intent,
+            limits,
+            max_lines: 100,
+            tally: &Tally::NEUTRAL,
+            policy: Policy::Answer,
+        }
+    }
+
+    /// Una página con suficientes coincidencias como para que la salida con extractos sea menor
+    /// al crudo y el anexo de `annex_line` que sugiere `b.rs` pueda entrar o quedar afuera.
     fn page_with_annex(annex_line: &str) -> LinesPage {
-        let hits = vec![Hit {
+        let mut hits = vec![Hit {
             path: "a.rs".into(),
             line: 3,
             text: "fn decode() {}".into(),
             context: false,
         }];
-        let ranked = RankedLines {
-            units: vec![Unit {
-                path: "a.rs".into(),
-                lines: [3, 3],
+        let mut units = vec![Unit {
+            path: "a.rs".into(),
+            lines: [3, 3],
+            symbol: None,
+            score: 10.0,
+            hits: vec![0],
+            body: None,
+            coverage: 1.0,
+            related: true,
+        }];
+        for i in 1..40 {
+            hits.push(Hit {
+                path: format!("other_{i}.rs"),
+                line: i as u32,
+                text: format!("// unrelated filler line number {i} with padding text"),
+                context: false,
+            });
+            units.push(Unit {
+                path: format!("other_{i}.rs"),
+                lines: [i as u32, i as u32],
                 symbol: None,
-                score: 1.0,
-                hits: vec![0],
+                score: 0.5,
+                hits: vec![i],
                 body: None,
-                coverage: 1.0,
-                related: true,
-            }],
+                coverage: 0.0,
+                related: false,
+            });
+        }
+        let ranked = RankedLines {
+            units,
             ranked: vec![],
             omitted_files: 0,
             nothing_related: false,
         };
         let out = Output::new(Found::Lines(hits.clone()), "rg");
-        let intent = Intent::new(&["decode".into()], &[], &[]);
-        let tally = Tally {
-            status: Status::Ok,
-            streak: 0,
-            limit: u32::MAX,
-        };
+        let intent = Intent::new(&["decode".into()], &["decode".into()], &[]);
         lines(
-            &out,
+            &answer(&out, &intent, &Limits::default()),
             &hits,
             &ranked,
-            &intent,
-            &Limits::default(),
-            100,
-            &tally,
             &[],
             |_| Annex {
                 lines: vec![annex_line.to_owned()],
@@ -732,10 +1095,267 @@ mod tests {
         assert_eq!(fits.suggested, ["b.rs"]);
         assert_eq!(fits.top, ["a.rs"]);
         // un anexo que no entra no se muestra ni cuenta como sugerido; la etapa alta sí
-        let huge = format!("-- often used with: {}", "x".repeat(20_000));
+        let huge = format!("-- often used with: {}", "x".repeat(40_000));
         let cut = page_with_annex(&huge);
         assert!(!cut.text.contains("often used with"), "{}", cut.text);
         assert!(cut.suggested.is_empty());
         assert_eq!(cut.top, ["a.rs"]);
+    }
+
+    #[test]
+    fn lines_without_words_reorders_without_two_stage_cutting() {
+        let hits = vec![
+            Hit {
+                path: "a.rs".into(),
+                line: 1,
+                text: "fn alpha() {}".into(),
+                context: false,
+            },
+            Hit {
+                path: "b.rs".into(),
+                line: 2,
+                text: "fn beta() {}".into(),
+                context: false,
+            },
+        ];
+        let ranked = RankedLines {
+            units: vec![
+                Unit {
+                    path: "b.rs".into(),
+                    lines: [2, 2],
+                    symbol: None,
+                    score: 2.0,
+                    hits: vec![1],
+                    body: None,
+                    coverage: 1.0,
+                    related: true,
+                },
+                Unit {
+                    path: "a.rs".into(),
+                    lines: [1, 1],
+                    symbol: None,
+                    score: 1.0,
+                    hits: vec![0],
+                    body: None,
+                    coverage: 1.0,
+                    related: true,
+                },
+            ],
+            ranked: vec![],
+            omitted_files: 0,
+            nothing_related: false,
+        };
+        let out = Output::new(Found::Lines(hits.clone()), "rg");
+        let intent = Intent::new(&["fn".into()], &[], &[]);
+        let page = lines(
+            &answer(&out, &intent, &Limits::default()),
+            &hits,
+            &ranked,
+            &[],
+            |_| Annex::default(),
+        );
+        assert!(!page.text.contains("-- high relevance"), "{}", page.text);
+        assert!(
+            page.text.starts_with("b.rs:2:fn beta() {}"),
+            "{}",
+            page.text
+        );
+        assert!(page.text.contains("a.rs:1:fn alpha() {}"), "{}", page.text);
+    }
+
+    #[test]
+    fn content_plain_delivers_medium_document_whole_and_lists_headings_when_cut() {
+        let medium = Content {
+            path: Some("doc.md".into()),
+            first_line: 1,
+            lines: (1..=80)
+                .map(|i| format!("line {i}: some readable text content here"))
+                .collect(),
+            total_lines: Some(80),
+        };
+        let out = Output::new(Found::Content(medium.clone()), "cat");
+        let text = content_plain(&out, &medium, &Limits::default());
+        assert!(!text.contains("-- cut at line"), "{text}");
+        assert!(text.contains("line 80:"), "{text}");
+
+        // Documento enorme que supera max_tokens: corta limpio y lista encabezados restantes.
+        let mut huge_lines: Vec<String> = (1..=1200)
+            .map(|i| format!("paragraph {i}: {}", "word ".repeat(8)))
+            .collect();
+        huge_lines.push("# Architecture".into());
+        huge_lines.push("## Storage".into());
+        let huge = Content {
+            path: Some("big.md".into()),
+            first_line: 1,
+            lines: huge_lines,
+            total_lines: Some(1202),
+        };
+        let out = Output::new(Found::Content(huge.clone()), "cat");
+        let text = content_plain(&out, &huge, &Limits::default());
+        assert!(text.contains("-- cut at line"), "{text}");
+        assert!(
+            text.contains("-- other sections: Architecture | Storage"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_small_search_keeps_the_annex_when_the_excerpts_would_weigh_more() {
+        let hits = vec![Hit {
+            path: "a.rs".into(),
+            line: 1,
+            text: "fn decode() {}".into(),
+            context: false,
+        }];
+        let ranked = RankedLines {
+            units: vec![Unit {
+                path: "a.rs".into(),
+                lines: [1, 1],
+                symbol: None,
+                score: 1.0,
+                hits: vec![0],
+                body: None,
+                coverage: 1.0,
+                related: true,
+            }],
+            ranked: vec![],
+            omitted_files: 0,
+            nothing_related: false,
+        };
+        let out = Output::new(Found::Lines(hits.clone()), "rg");
+        let intent = Intent::new(&["decode".into()], &["decode".into()], &[]);
+        let page = lines(
+            &answer(&out, &intent, &Limits::default()),
+            &hits,
+            &ranked,
+            &[],
+            |_| Annex {
+                lines: vec!["-- often used with: b.rs".into()],
+                suggested: vec!["b.rs".into()],
+            },
+        );
+        assert_eq!(
+            page.text,
+            "a.rs:1:fn decode() {}\n-- often used with: b.rs\n"
+        );
+        assert_eq!(page.suggested, ["b.rs"]);
+    }
+
+    #[test]
+    fn the_annex_does_not_count_against_the_excerpts_and_needs_no_words() {
+        let hits: Vec<Hit> = (0..9)
+            .map(|i| Hit {
+                path: format!("file_{i}.rs"),
+                line: 3,
+                text: format!("fn decode_{i}() {{}} // some padding to weigh like a real line"),
+                context: false,
+            })
+            .collect();
+        let units = (0..9)
+            .map(|i| Unit {
+                path: format!("file_{i}.rs"),
+                lines: [3, 3],
+                symbol: None,
+                score: if i == 0 { 10.0 } else { 0.5 },
+                hits: vec![i],
+                body: None,
+                coverage: 1.0,
+                related: i == 0,
+            })
+            .collect();
+        let ranked = RankedLines {
+            units,
+            ranked: vec![],
+            omitted_files: 0,
+            nothing_related: false,
+        };
+        let out = Output::new(Found::Lines(hits.clone()), "rg");
+        let annex = format!("-- often used with: {}", "b.rs ".repeat(200));
+        let page = |intent: Intent| {
+            lines(
+                &answer(&out, &intent, &Limits::default()),
+                &hits,
+                &ranked,
+                &[],
+                |_| Annex {
+                    lines: vec![annex.clone()],
+                    suggested: vec!["b.rs".into()],
+                },
+            )
+        };
+        let with_words = page(Intent::new(&["decode".into()], &["decode".into()], &[]));
+        assert!(
+            with_words.text.starts_with("-- high relevance ("),
+            "{}",
+            with_words.text
+        );
+        assert!(with_words.text.contains("often used with"));
+        let plain = page(Intent::new(&["fn".into()], &[], &[]));
+        assert!(plain.text.starts_with("file_0.rs:3:"), "{}", plain.text);
+        assert!(plain.text.contains("often used with"), "{}", plain.text);
+        assert_eq!(plain.suggested, ["b.rs"]);
+    }
+
+    #[test]
+    fn code_comments_are_not_listed_as_sections() {
+        let code = Content {
+            path: Some("big.rs".into()),
+            first_line: 1,
+            lines: (1..=1200)
+                .map(|i| format!("let value_{i} = compute({i}); // padding text here"))
+                .chain(["#[derive(Debug)]".into(), "# note".into()])
+                .collect(),
+            total_lines: Some(1202),
+        };
+        let out = Output::new(Found::Content(code.clone()), "cat");
+        let text = content_plain(&out, &code, &Limits::default());
+        assert!(text.contains("-- cut at line"), "{text}");
+        assert!(!text.contains("other sections"), "{text}");
+    }
+
+    #[test]
+    fn a_single_huge_line_is_cut_at_the_ceiling() {
+        let minified = Content {
+            path: Some("min.json".into()),
+            first_line: 1,
+            lines: vec!["a".repeat(400_000)],
+            total_lines: Some(1),
+        };
+        let out = Output::new(Found::Content(minified.clone()), "cat");
+        let limits = Limits::default();
+        let text = content_plain(&out, &minified, &limits);
+        assert!(
+            text.chars().count() < chars_for(limits.max_tokens),
+            "{}",
+            text.len()
+        );
+        assert!(text.contains("-- line 1 cut at the ceiling"));
+    }
+
+    #[test]
+    fn a_grouped_count_listing_keeps_its_total() {
+        let items: Vec<String> = (0..1200)
+            .map(|i| format!("src/a_rather_long_module_name_{i}.rs:1"))
+            .collect();
+        let counts = (0..1200)
+            .map(|i| (format!("src/a_rather_long_module_name_{i}.rs"), 1))
+            .collect();
+        let out = Output::new(Found::Counts(counts), "rg");
+        let limits = Limits {
+            max_tokens: 1500,
+            ..Limits::default()
+        };
+        let (text, shown) = paths(
+            &answer(&out, &Intent::new(&["needle".into()], &[], &[]), &limits),
+            "-- 1200 matches in 1200 files (rg):",
+            &items,
+            None,
+        );
+        assert!(
+            text.starts_with("-- 1200 matches in 1200 files (rg):\n"),
+            "{text}"
+        );
+        assert!(text.contains("(grouped by folder)"), "{text}");
+        assert!(!shown.is_empty() && shown.len() < items.len());
     }
 }

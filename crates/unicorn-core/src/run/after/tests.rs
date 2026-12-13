@@ -260,7 +260,7 @@ fn many_paths_without_topic_are_grouped_by_folder() {
         out.text
     );
     assert!(out.text.contains(
-        "src/a/ (1000): file_0000.rs, file_0001.rs, file_0002.rs, file_0003.rs, file_0004.rs, …"
+        "src/a/ (1000): file_0000.rs, file_0001.rs, file_0002.rs, file_0003.rs, file_0004.rs, "
     ));
     assert!(out.text.contains("docs/ (500)"));
 }
@@ -361,7 +361,7 @@ fn a_massive_output_gets_more_room_and_a_medium_one_the_usual() {
         medium.tokens_after,
         massive.tokens_after
     );
-    assert!(massive.tokens_after <= 2700, "{}", massive.tokens_after);
+    assert!(massive.tokens_after <= 5200, "{}", massive.tokens_after);
 }
 
 #[test]
@@ -417,11 +417,18 @@ fn what_the_agent_already_saw_leaves_the_next_output() {
     assert!(first.text.contains("file_0000.rs"), "{}", first.text);
     // otro comando del mismo agente dentro de la ventana: lo no visto
     let only_a: String = many("src/a", 1500).join("\n");
+    let seen = first
+        .text
+        .lines()
+        .find(|line| line.starts_with("src/a/ "))
+        .map_or(0, |line| line.matches("file_").count());
+    assert!(seen > 0, "{}", first.text);
     let second = run("a", 40, &only_a);
     assert!(
-        second
-            .text
-            .contains("-- already shown 40 s ago; showing the 1495 paths not shown then"),
+        second.text.contains(&format!(
+            "-- already shown 40 s ago; showing the {} paths not shown then",
+            1500 - seen
+        )),
         "{}",
         second.text
     );
@@ -580,10 +587,13 @@ fn a_reduction_heavier_than_the_original_is_dropped_with_its_copy() {
         })
         .collect();
     let mut config = Config::default();
-    // un tope holgado: la cabecera más las mismas líneas pesan más que la original sea cual sea
-    // el largo de la carpeta temporal (corta en Linux, larga en Windows y macOS)
-    config.output.total_tokens = 500;
-    config.output.after_trigger = 0.1;
+    // piso muy bajo y porcentaje al 100 % para forzar el modo achicar con espacio disponible:
+    // la cabecera más las coincidencias pesan al menos lo mismo que el original y se descartan
+    // junto con la copia
+    config.output.min_tokens = 10;
+    config.output.max_tokens = 500;
+    config.output.search_high_percent = 80;
+    config.output.search_rest_percent = 20;
     let ran = Ran {
         command: "grep -rn decode .",
         cwd: p.cwd(),

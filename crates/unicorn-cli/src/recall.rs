@@ -54,7 +54,6 @@ pub fn run(a: RecallArgs) -> Result<String> {
         project: &root,
         session: &session,
         limits: config.recall,
-        output: config.output,
     };
     Ok(recall(&dir, &query, &vector, now))
 }

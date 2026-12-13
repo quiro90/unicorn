@@ -41,6 +41,13 @@ pub struct Tally {
 }
 
 impl Tally {
+    /// La de lo que no cuenta como búsqueda: nunca pide `TRY` ni `STOP`.
+    pub const NEUTRAL: Tally = Tally {
+        status: Status::Ok,
+        streak: 0,
+        limit: u32::MAX,
+    };
+
     /// Se llegó al tope: hay que contestar con lo que se tiene.
     pub fn stop(&self) -> bool {
         matches!(self.status, Status::Weak | Status::Empty) && self.streak >= self.limit

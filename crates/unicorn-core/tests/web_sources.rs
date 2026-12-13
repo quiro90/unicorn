@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use unicorn_core::config::{Config, Output, WebConfig};
+use unicorn_core::config::{Config, WebConfig};
 use unicorn_core::sources::answers::{AnswerClient, PROVIDERS, configured, first_answer};
 use unicorn_core::sources::apis::Apis;
 use unicorn_core::sources::{
@@ -647,7 +647,7 @@ fn custom_priority_runs_one_provider_per_group_until_success_or_failure() {
     q.paths.clear();
     q.web = vec![PAID_CHAIN.into(), "hackernews".into()];
     thread::scope(|scope| {
-        let answer = scope.spawn(|| first_answer(&chain, "rust", 100, &Output::default()));
+        let answer = scope.spawn(|| first_answer(&chain, "rust", 100));
         let search = scope.spawn(|| registry.retrieve(&q, Arc::new(NoLocal)));
         for started in [answer_started, search_started, native_started] {
             started.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -663,7 +663,7 @@ fn custom_priority_runs_one_provider_per_group_until_success_or_failure() {
         assert_eq!(answer.join().unwrap().unwrap().provider, "gemini");
     });
     assert_eq!(
-        first_answer(&chain, "another question", 100, &Output::default())
+        first_answer(&chain, "another question", 100)
             .unwrap()
             .provider,
         "gemini"
@@ -850,11 +850,7 @@ fn malformed_answer_is_not_reused_from_cache() {
     let server = Server::start(&[("/v1/responses", "empty_search.json")]);
     let client = answering("openai", &server);
     for _ in 0..2 {
-        assert!(
-            client
-                .ask("same question", 100, &Output::default())
-                .is_err()
-        );
+        assert!(client.ask("same question", 100).is_err());
     }
     assert_eq!(server.requests().len(), 2);
 }
@@ -912,7 +908,7 @@ fn the_answer_chain_stops_at_the_first_useful_answer() {
     let gemini = Server::start(&[("/v1beta/models/", "answer_gemini.json")]);
     let openai = Server::start(&[("/v1/responses", "answer_openai.json")]);
     let chain = [answering("gemini", &gemini), answering("openai", &openai)];
-    let a = first_answer(&chain, "who won euro 2024", 1000, &Output::default()).unwrap();
+    let a = first_answer(&chain, "who won euro 2024", 1000).unwrap();
     assert_eq!(a.provider, "gemini");
     assert_eq!(a.text, "Spain won Euro 2024.");
     assert_eq!(
@@ -938,20 +934,8 @@ fn the_default_models_are_the_lightest() {
         Server::start(&[("/v1/responses", "answer_openai.json")]),
         Server::start(&[("/v1/responses", "answer_openai.json")]),
     );
-    first_answer(
-        &[answering("openai", &openai)],
-        "x",
-        100,
-        &Output::default(),
-    )
-    .unwrap();
-    first_answer(
-        &[answering("perplexity", &perplexity)],
-        "x",
-        100,
-        &Output::default(),
-    )
-    .unwrap();
+    first_answer(&[answering("openai", &openai)], "x", 100).unwrap();
+    first_answer(&[answering("perplexity", &perplexity)], "x", 100).unwrap();
     let head = &openai.heads()[0];
     assert!(head.contains(r#""model":"gpt-6-luna""#), "{head}");
     let head = &perplexity.heads()[0];
@@ -974,7 +958,7 @@ fn apis_toml_chooses_the_model_and_url_or_turns_an_api_off() {
     // grok quedó apagado por su entrada inválida
     let names: Vec<_> = chain.iter().map(AnswerClient::name).collect();
     assert_eq!(names, ["openai"]);
-    let a = first_answer(&chain, "latest tokio", 1000, &Output::default()).unwrap();
+    let a = first_answer(&chain, "latest tokio", 1000).unwrap();
     assert_eq!(a.provider, "openai");
     let head = &server.heads()[0];
     assert!(head.contains(r#""model":"gpt-6.1-terra""#), "{head}");
@@ -986,13 +970,7 @@ fn apis_toml_chooses_the_model_and_url_or_turns_an_api_off() {
         server.base
     ));
     let keys = MemoryKeyStore::default().with("UNICORN_KEY_PERPLEXITY", "k");
-    first_answer(
-        &configured(&client, &keys, &apis),
-        "x",
-        100,
-        &Output::default(),
-    )
-    .unwrap();
+    first_answer(&configured(&client, &keys, &apis), "x", 100).unwrap();
     let head = &server.heads()[0];
     assert!(head.contains(r#""model":"openai/gpt-6-luna""#) && !head.contains("effort"));
 }
@@ -1009,7 +987,7 @@ fn a_failing_answer_api_passes_to_the_next_and_the_rest_wait() {
         answering("openai", &openai),
         answering("grok", &grok),
     ];
-    let a = first_answer(&chain, "latest tokio", 1000, &Output::default()).unwrap();
+    let a = first_answer(&chain, "latest tokio", 1000).unwrap();
     assert_eq!(a.provider, "openai");
     assert_eq!(brave.requests().len(), 1);
     assert_eq!(openai.requests().len(), 1);
@@ -1022,11 +1000,10 @@ fn a_failing_answer_api_passes_to_the_next_and_the_rest_wait() {
         first_answer(
             &[answering("gemini", &a), answering("perplexity", &b)],
             "x",
-            100,
-            &Output::default()
+            100
         )
         .is_none()
     );
     // sin ninguna configurada, tampoco
-    assert!(first_answer(&[], "x", 100, &Output::default()).is_none());
+    assert!(first_answer(&[], "x", 100).is_none());
 }

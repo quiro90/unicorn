@@ -14,15 +14,15 @@ use crate::memory::sessions::cloud;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawOutput {
-    content_tokens: Option<usize>,
-    total_tokens: Option<usize>,
+    min_tokens: Option<usize>,
+    max_tokens: Option<usize>,
+    search_high_percent: Option<usize>,
+    search_rest_percent: Option<usize>,
+    list_percent: Option<usize>,
     max_candidates: Option<usize>,
     related_tokens: Option<usize>,
     related_max: Option<usize>,
     often_used_max: Option<usize>,
-    massive_trigger: Option<usize>,
-    massive_factor: Option<f32>,
-    after_trigger: Option<f32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -74,7 +74,6 @@ struct RawWeb {
     candidates: Option<usize>,
     timeout_secs: Option<f64>,
     page_bytes: Option<usize>,
-    content_tokens: Option<usize>,
     footer_tokens: Option<usize>,
     top: Option<usize>,
     suggestions: Option<usize>,
@@ -289,18 +288,21 @@ impl Config {
         let cfg = Config {
             ui,
             output: Output {
-                content_tokens: raw.output.content_tokens.unwrap_or(d.output.content_tokens),
-                total_tokens: raw.output.total_tokens.unwrap_or(d.output.total_tokens),
+                min_tokens: raw.output.min_tokens.unwrap_or(d.output.min_tokens),
+                max_tokens: raw.output.max_tokens.unwrap_or(d.output.max_tokens),
+                search_high_percent: raw
+                    .output
+                    .search_high_percent
+                    .unwrap_or(d.output.search_high_percent),
+                search_rest_percent: raw
+                    .output
+                    .search_rest_percent
+                    .unwrap_or(d.output.search_rest_percent),
+                list_percent: raw.output.list_percent.unwrap_or(d.output.list_percent),
                 max_candidates: raw.output.max_candidates.unwrap_or(d.output.max_candidates),
                 related_tokens: raw.output.related_tokens.unwrap_or(d.output.related_tokens),
                 related_max: raw.output.related_max.unwrap_or(d.output.related_max),
                 often_used_max: raw.output.often_used_max.unwrap_or(d.output.often_used_max),
-                massive_trigger: raw
-                    .output
-                    .massive_trigger
-                    .unwrap_or(d.output.massive_trigger),
-                massive_factor: raw.output.massive_factor.unwrap_or(d.output.massive_factor),
-                after_trigger: raw.output.after_trigger.unwrap_or(d.output.after_trigger),
             },
             search: search(raw.search, d.search),
             recall: Recall {
@@ -347,10 +349,6 @@ impl Config {
                         "web.timeout_secs",
                     )?,
                     page_bytes: raw.web.page_bytes.unwrap_or(d.web.limits.page_bytes),
-                    content_tokens: raw
-                        .web
-                        .content_tokens
-                        .unwrap_or(d.web.limits.content_tokens),
                     footer_tokens: raw.web.footer_tokens.unwrap_or(d.web.limits.footer_tokens),
                     top: raw.web.top.unwrap_or(d.web.limits.top),
                     suggestions: raw.web.suggestions.unwrap_or(d.web.limits.suggestions),
@@ -385,8 +383,11 @@ impl Config {
                 bail!("{key} goes in steps of {}", number_text(b.step));
             }
         }
-        if self.output.content_tokens > self.output.total_tokens {
-            bail!("output: content_tokens cannot exceed total_tokens");
+        if self.output.min_tokens > self.output.max_tokens {
+            bail!("output: min_tokens cannot exceed max_tokens");
+        }
+        if self.output.search_high_percent + self.output.search_rest_percent > 100 {
+            bail!("output: search_high_percent + search_rest_percent cannot exceed 100");
         }
         validate_exclude(&self.search.exclude)?;
         if !matches!(self.ui.language.as_str(), "es" | "en") {

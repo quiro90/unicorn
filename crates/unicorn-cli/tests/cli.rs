@@ -19,11 +19,10 @@ fn unicorn(args: &[&str]) -> String {
 #[test]
 fn a_known_command_comes_back_ranked() {
     let out = unicorn(&["rg", "-n", "-i", "opacity", "--words", "set layer opacity"]);
-    assert!(out.starts_with("-- high relevance ("), "{out}");
-    assert!(
-        out.contains("\n[1] src/layer.rs:13-16 Layer::set_opacity\n"),
-        "{out}"
-    );
+    // en una salida chica, keep_if_smaller conserva el formato compacto reordenado con
+    // `set_opacity` primero
+    assert!(out.starts_with("src/layer.rs:14:"), "{out}");
+    assert!(out.contains("pub fn set_opacity"), "{out}");
 }
 
 /// Una definición por nombre (`ARCHIVO#nombre`) en lenguajes con gramática (Pascal, C++, PHP,
@@ -55,7 +54,10 @@ fn definitions_by_name_in_any_language() {
         &langs,
         &["rg", "-n", "zoom", "canvas.cpp", "--words", "canvas zoom"],
     );
-    assert!(rg.contains("canvas.cpp:24-26 paint::Canvas::zoom"), "{rg}");
+    assert!(
+        rg.contains("canvas.cpp:24:double Canvas::zoom() const {"),
+        "{rg}"
+    );
 }
 
 #[test]
@@ -138,7 +140,7 @@ fn queries_are_counted_without_their_text_or_changing_the_output() {
         !stats.contains("opacity"),
         "sin texto de consultas: {stats}"
     );
-    assert!(first.starts_with("-- high relevance ("), "{first}");
+    assert!(first.starts_with("src/layer.rs:14:"), "{first}");
 }
 
 #[test]
@@ -511,11 +513,11 @@ fn listed(page: &str) -> Vec<&str> {
 fn a_repeated_search_shows_first_what_the_agent_did_not_see() {
     let home = Home::new("recent-repeat");
     let root = many_files(&home, 300);
-    let find = ["find", ".", "-name", "*.rs"];
+    let find = ["find", ".", "-name", "*.rs", "--words", "module"];
     let first = home.run_as(&root, "a", &find);
     assert!(!first.contains("already shown"), "{first}");
     let second = home.run_as(&root, "a", &find);
-    assert!(second.starts_with("-- 56 files already shown "), "{second}");
+    assert!(second.contains("files already shown "), "{second}");
     let (one, two) = (listed(&first), listed(&second));
     assert!(!one.is_empty() && !two.is_empty());
     assert!(
@@ -655,4 +657,18 @@ fn the_cloud_catalog_lists_the_active_ones_first_and_never_a_key() {
             .unwrap()
             .contains("gpt-oss-20b")
     );
+}
+
+/// Un `unicorn.toml` del formato anterior es incompatible: al instalar, el Manager lo pisa.
+#[test]
+fn settings_of_the_previous_format_are_not_compatible() {
+    let home = Home::new("old-settings");
+    let file = home.0.join("old.toml");
+    let check = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        let path = file.to_string_lossy();
+        home.run(&["settings", "--check", &path, "--compatible"])
+    };
+    assert_eq!(check("[output]\ntotal_tokens = 1000\n").trim(), "false");
+    assert_eq!(check("[output]\nmax_tokens = 4000\n").trim(), "true");
 }

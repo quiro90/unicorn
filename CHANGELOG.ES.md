@@ -2,6 +2,21 @@
 
 [English](CHANGELOG.md) | Español
 
+## [0.5.16] - 2026-12-13
+
+### Cambiado
+
+- La salida ya no tiene un tope fijo de ~1000 tokens: crece con el tamaño del original, con un techo de seguridad de 5000 tokens, y sin rellenar si hay poco relevante.
+- Sin `--words` ni `--weight`, una búsqueda entrega las líneas reordenadas, sin extractos de código, con los archivos sugeridos.
+- `cat` y los documentos salen enteros hasta el techo; las páginas web entregan todo lo que responde.
+- `unicorn recall` usa hasta 1500 tokens.
+- Las opciones de Salida cambiaron: un `unicorn.toml` del formato anterior se reemplaza por los valores por defecto al instalar.
+
+### Corregido
+
+- Una línea enorme (JSON o código minificado) ya no supera el techo de salida.
+- Los listados agrupados conservan el total de coincidencias.
+
 ## [0.5.15] - 2026-12-12
 
 ### Añadido

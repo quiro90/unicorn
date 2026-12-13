@@ -1,5 +1,6 @@
 //! Núcleo de Unicorn: tipos de frontera, constructor de contexto y render.
 pub mod agent;
+pub mod budget;
 pub mod calendar;
 pub mod chunk;
 pub mod config;

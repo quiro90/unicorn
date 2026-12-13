@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use super::super::found::{Found, Output};
-use super::super::page;
 use crate::memory::recent::{Kind, Recent};
 
 /// Carpetas de dependencias, de compilación o de herramientas: casi nunca son lo que se busca y
@@ -35,7 +34,7 @@ pub(super) fn hide_noise(out: &mut Output) -> usize {
     for (dir, n) in &by_dir {
         out.notes.push(format!(
             "-- omitted {} under {dir} (dependencies or build output)",
-            page::plural(*n, "line", "lines")
+            super::super::plural(*n, "line", "lines")
         ));
     }
     by_dir.values().sum()

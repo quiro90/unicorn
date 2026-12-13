@@ -13,6 +13,7 @@ use super::relevance::Terms;
 use super::run::{DB, EVENTS, Shown};
 use super::store::{Store, from_blob, tags_from};
 use super::topics::{self, OPEN_MARKERS};
+use crate::budget::take_lines;
 use crate::calendar;
 use crate::tokens::estimate_tokens;
 
@@ -20,15 +21,18 @@ use crate::tokens::estimate_tokens;
 const BUSY: Duration = Duration::from_millis(20);
 /// Temas que muestra `recall` como mucho, por defecto (`[recall] topics`).
 pub const TOP: usize = 3;
-/// Tope de la salida, por defecto (`[recall] tokens`).
-pub const MAX_TOKENS: usize = 600;
+/// Techo indicativo de la salida, por defecto (`[recall] tokens`).
+pub const MAX_TOKENS: usize = 1500;
 /// Lo mínimo que tiene que quedar del tope para sumar otro tema (encabezado y una línea).
 const MIN_TOPIC_TOKENS: usize = 80;
 /// Tags del tema en el encabezado.
 const HEADER_TAGS: usize = 6;
-/// Líneas que muestra de cada tema como mucho: las más pertinentes, así un tema largo no se
-/// come el tope y entran otros temas. Un tema que no pasa de esto se muestra entero.
+/// Líneas que muestra de cada tema como mucho cuando se buscan varios temas por relevancia:
+/// así un tema largo no se come el techo y entran otros temas.
 const LINES_PER_TOPIC: usize = 5;
+/// Líneas que muestra cuando se pide un tema por su título (acotado igualmente por el techo
+/// indicativo `recall.tokens`).
+const LINES_PER_TITLE_TOPIC: usize = 25;
 /// Tope de la línea con los temas del alcance cuando nada responde.
 const HERE_TOKENS: usize = 80;
 /// Temas que nombra la línea de inicio como mucho.
@@ -47,10 +51,8 @@ pub struct Query<'a> {
     pub project: &'a str,
     /// Sesión del agente que pregunta, si se sabe (para no contar dos veces).
     pub session: &'a str,
-    /// Temas y tokens de la respuesta (`[recall]`).
+    /// Temas y techo indicativo de tokens de la respuesta (`[recall]`).
     pub limits: crate::config::Recall,
-    /// El techo de una salida masiva (`[output]`): una pregunta amplia encuentra muchos temas.
-    pub output: crate::config::Output,
 }
 
 /// Vector Blink de la consulta (multilingüe); `None` sin motor.
@@ -66,24 +68,21 @@ pub fn recall(dir: &Path, query: &Query, vector: QueryVector, now: u64) -> Strin
         return nothing_found(store.conn(), query);
     }
     let rendered: Vec<String> = found.iter().map(render).collect();
-    // una pregunta amplia («qué recordás de unicorn») encuentra muchos temas: con un techo
-    // masivo entra el índice de los que no se muestran en detalle
-    let raw: usize = rendered.iter().map(|r| estimate_tokens(r)).sum();
-    let budget = query.output.massive_budget(query.limits.tokens, raw);
+    let ceiling = query.limits.tokens;
     let mut out = String::new();
     let mut shown = Vec::new();
     for (topic, text) in found.iter().zip(&rendered).take(query.limits.topics) {
-        // cada tema entra recortado a lo que queda del tope, así aparecen varios
-        let left = query.limits.tokens.saturating_sub(estimate_tokens(&out));
-        if left < MIN_TOPIC_TOKENS {
+        let used = estimate_tokens(&out);
+        if !out.is_empty() && ceiling.saturating_sub(used) < MIN_TOPIC_TOKENS {
             break;
         }
+        let left = ceiling.saturating_sub(used);
         out.push_str(&clip(text, left));
         shown.push(topic.id);
     }
     let rest: Vec<&Found> = found.iter().filter(|t| !shown.contains(&t.id)).collect();
-    // con el tope consumido el índice igual nombra algunos: sin títulos no se puede pedir uno
-    let left = budget
+    // con el techo consumido el índice igual nombra algunos: sin títulos no se puede pedir uno
+    let left = ceiling
         .saturating_sub(estimate_tokens(&out))
         .max(HERE_TOKENS);
     out.push_str(&index(&rest, left));
@@ -340,7 +339,11 @@ fn by_relevance(
         }
         let best = lines.iter().filter_map(|l| l.score).reduce(f32::max);
         if let Some(best) = best {
-            found.push((best, topic(row, lines, pick)));
+            let max_lines = match pick {
+                Pick::Newest => LINES_PER_TITLE_TOPIC,
+                Pick::Relevance => LINES_PER_TOPIC,
+            };
+            found.push((best, topic(row, lines, pick, max_lines)));
         }
     }
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -358,7 +361,8 @@ fn by_date(c: &Connection, query: &Query) -> rusqlite::Result<Vec<Found>> {
             continue;
         }
         lines.iter_mut().for_each(|l| l.score = Some(1.0));
-        found.push(topic(row, lines, Pick::Newest));
+        // por período importan todos los temas, así que ninguno se extiende
+        found.push(topic(row, lines, Pick::Newest, LINES_PER_TOPIC));
     }
     found.sort_by(|a, b| b.last.cmp(&a.last));
     Ok(found)
@@ -436,20 +440,20 @@ fn lines(
 /// que no responde igual da contexto, y esconder dos líneas invita a salir a buscarlas. Uno
 /// grande muestra [`LINES_PER_TOPIC`] líneas: las mejor puntuadas o las más nuevas, según
 /// `pick`. Cuenta las notas del tema.
-fn topic(row: TopicRow, mut lines: Vec<Line>, pick: Pick) -> Found {
+fn topic(row: TopicRow, mut lines: Vec<Line>, pick: Pick, max_lines: usize) -> Found {
     let mut notes: Vec<i64> = lines.iter().map(|l| l.note).collect();
     notes.sort_unstable();
     notes.dedup();
     // vienen de la más nueva a la más vieja
     let last = lines.first().map(|l| l.at.clone()).unwrap_or_default();
     let total = lines.len();
-    if total > LINES_PER_TOPIC {
+    if total > max_lines {
         if pick == Pick::Relevance {
             lines.retain(|l| l.score.is_some());
             // `sort_by` es estable: a igual puntaje queda la más nueva
             lines.sort_by(|a, b| b.rank().total_cmp(&a.rank()));
         }
-        lines.truncate(LINES_PER_TOPIC);
+        lines.truncate(max_lines);
     }
     lines.sort_by(|a, b| b.at.cmp(&a.at));
     Found {
@@ -534,16 +538,13 @@ fn project_mark(topic: &Found) -> String {
         .map_or(String::new(), |root| format!(" · project: {root}"))
 }
 
-/// Recorta un texto a `max` tokens por líneas enteras.
+/// Recorta un texto al techo indicativo `max` tokens por líneas enteras, sin partir una línea
+/// por la mitad.
 fn clip(text: &str, max: usize) -> String {
-    let mut out = String::new();
-    for line in text.lines() {
-        if !out.is_empty() && estimate_tokens(&out) + estimate_tokens(line) > max {
-            out.push_str("  …\n");
-            break;
-        }
-        out.push_str(line);
-        out.push('\n');
+    let taken = take_lines(text.lines(), max);
+    let mut out = taken.text;
+    if taken.lines < text.lines().count() {
+        out.push_str("  …\n");
     }
     out
 }
@@ -647,7 +648,6 @@ mod tests {
             project: "/r",
             session: "agent",
             limits: crate::config::Recall::default(),
-            output: crate::config::Output::default(),
         }
     }
 
@@ -760,9 +760,9 @@ mod tests {
             .filter(|l| l.contains(" · 2026-12-05 · "))
             .count();
         assert!(listed > 10, "{out}");
-        // más que el tope normal, dentro del techo masivo
+        // dentro del techo indicativo de 1500 tokens (margen para cerrar limpio por línea)
         let tokens = estimate_tokens(&out);
-        assert!((700..=1500).contains(&tokens), "{tokens}\n{out}");
+        assert!((700..=1600).contains(&tokens), "{tokens}\n{out}");
         // una pregunta puntual queda en el tope normal, sin índice
         let small = fixture("sess-recall-narrow");
         let narrow = recall(&small, &ask("tema oscuro"), &none, 2);
@@ -770,6 +770,32 @@ mod tests {
             estimate_tokens(&narrow) <= 600 && !narrow.contains("more topic"),
             "{narrow}"
         );
+    }
+
+    #[test]
+    fn a_period_lists_every_topic_and_a_title_extends_one() {
+        let tmp = TempPath::new("sess-recall-title-and-period");
+        let mut s = store::Store::open(&tmp.join(DB)).unwrap();
+        s.write(|c| {
+            let p = store::project_id(c, "/r", true)?.unwrap();
+            let lines: Vec<String> = (0..12).map(|i| format!("Cache decision {i}.")).collect();
+            let mut n = note("Cache", &[], [1.0, 0.0], "2026-12-05T10:00:00Z");
+            n.note.lines = lines;
+            n.line_vectors = (0..12).map(|_| Some(vec![1.0, 0.0])).collect();
+            save(c, p, n, JOIN)?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        let none = |_: &str| None;
+        let listed = |out: &str| out.matches("Cache decision").count();
+        let by_title = recall(&tmp, &ask("cache"), &none, 1);
+        assert_eq!(listed(&by_title), 12, "{by_title}");
+        let mut period = ask("");
+        period.text = None;
+        period.since = calendar::parse_day("2026-12-01", 0);
+        let by_period = recall(&tmp, &period, &none, 2);
+        assert_eq!(listed(&by_period), LINES_PER_TOPIC, "{by_period}");
     }
 
     /// [`fixture`] más un tema de otro proyecto que responde a lo mismo que «Base de datos».

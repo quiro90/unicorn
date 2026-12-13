@@ -7,7 +7,7 @@ use std::path::Path;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use super::found::{Found, Output, tidy_path};
-use super::page::plural;
+use super::plural;
 
 /// Saca de `out` las rutas excluidas y deja un aviso con cuántos archivos se ocultaron. Una
 /// lectura (`cat ARCHIVO`) no se toca: la IA pidió ese archivo.
