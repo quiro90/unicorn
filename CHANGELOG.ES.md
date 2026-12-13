@@ -4,18 +4,24 @@
 
 ## [0.5.16] - 2026-12-13
 
+### Añadido
+
+- Opciones de Salida nuevas, ajustables en Avanzado: piso (600 tokens), techo de seguridad (5000) y el porcentaje del original que se da a lo de alta relevancia (40 %), al resto (20 %) y a los listados (40 %).
+
 ### Cambiado
 
-- La salida ya no tiene un tope fijo de ~1000 tokens: crece con el tamaño del original, con un techo de seguridad de 5000 tokens, y sin rellenar si hay poco relevante.
-- Sin `--words` ni `--weight`, una búsqueda entrega las líneas reordenadas, sin extractos de código, con los archivos sugeridos.
-- `cat` y los documentos salen enteros hasta el techo; las páginas web entregan todo lo que responde.
-- `unicorn recall` usa hasta 1500 tokens.
-- Las opciones de Salida cambiaron: un `unicorn.toml` del formato anterior se reemplaza por los valores por defecto al instalar.
+- La salida ya no tiene un tope fijo de ~1000 tokens: crece con el tamaño del original, entre el piso y el techo de seguridad. Es un techo, no una meta: si hay poco relevante, sale menos.
+- Sin `--words` ni `--weight`, una búsqueda entrega las líneas reordenadas, sin extractos de código, con las definiciones relacionadas y los archivos sugeridos.
+- `cat` y los documentos salen enteros hasta el techo de seguridad.
+- Las páginas web entregan todo lo que responde, hasta el techo de seguridad. Una página corta sale con su texto limpio.
+- La respuesta de una API web puede ocupar hasta 1500 tokens (antes, 900).
+- `unicorn recall` usa hasta 1500 tokens (antes, 600). Un tema pedido por su título muestra hasta 25 líneas en lugar de 5.
+- La salida de un comando que corrió el propio agente solo se reordena hasta los 600 tokens. Más grande, se achica en proporción a su tamaño.
+- Los listados agrupados aprovechan el espacio libre para mostrar más nombres de archivo por carpeta.
 
-### Corregido
+### Quitado
 
-- Una línea enorme (JSON o código minificado) ya no supera el techo de salida.
-- Los listados agrupados conservan el total de coincidencias.
+- Las opciones `content_tokens`, `total_tokens`, `massive_trigger`, `massive_factor` y `after_trigger` de `[output]`, y `content_tokens` de `[web]`. Un `unicorn.toml` del formato anterior se reemplaza por los valores por defecto al instalar.
 
 ## [0.5.15] - 2026-12-12
 

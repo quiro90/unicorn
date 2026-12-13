@@ -4,18 +4,24 @@ English | [Español](CHANGELOG.ES.md)
 
 ## [0.5.16] - 2026-12-13
 
+### Added
+
+- New Output settings, adjustable in Advanced: minimum (600 tokens), safety ceiling (5,000) and the share of the original given to high-relevance results (40%), the rest (20%) and listings (40%).
+
 ### Changed
 
-- Output no longer has a fixed limit of ~1,000 tokens: it grows with the size of the original, with a safety ceiling of 5,000 tokens, and is not padded when little is relevant.
-- Without `--words` or `--weight`, a search returns the lines reordered, with no code excerpts, plus the suggested files.
-- `cat` and documents come out whole up to the ceiling; web pages return everything that answers.
-- `unicorn recall` uses up to 1,500 tokens.
-- The Output settings changed: a `unicorn.toml` in the previous format is replaced with the defaults on install.
+- Output no longer has a fixed limit of ~1,000 tokens: it grows with the size of the original, between the minimum and the safety ceiling. It is a ceiling, not a target: when little is relevant, less comes out.
+- Without `--words` or `--weight`, a search returns the lines reordered, with no code excerpts, plus the related definitions and suggested files.
+- `cat` and documents come out whole up to the safety ceiling.
+- Web pages return everything that answers, up to the safety ceiling. A short page comes out as its clean text.
+- A web API answer can take up to 1,500 tokens (it was 900).
+- `unicorn recall` uses up to 1,500 tokens (it was 600). A topic asked for by its title shows up to 25 lines instead of 5.
+- The output of an agent's own command is only reordered up to 600 tokens. Above that it is reduced in proportion to its size.
+- Grouped listings use the spare room to show more file names per folder.
 
-### Fixed
+### Removed
 
-- A huge line (minified JSON or code) no longer exceeds the output ceiling.
-- Grouped listings keep the total number of matches.
+- The `content_tokens`, `total_tokens`, `massive_trigger`, `massive_factor` and `after_trigger` settings of `[output]`, and `content_tokens` of `[web]`. A `unicorn.toml` in the previous format is replaced with the defaults on install.
 
 ## [0.5.15] - 2026-12-12
 
