@@ -14,12 +14,19 @@ English | [Español](CHANGELOG.ES.md)
 - Searching and reading no longer hide sensitive files (`.env`, keys, certificates): what the agent asks to read comes out as it is. Secrets are only masked in session memory.
 - Session memory recognizes more secrets (passwords, keys, cards and bank details) and stops masking code, links, paths and hashes that are not secrets.
 - `unicorn recall` returns the points that best answer, complete and from any topic, plus a short list of other topics. Up to 3 topics from other projects come first in that list.
+- Exclusions are relative to the project root, also when searching from a subfolder. They also apply to the related definitions, the suggested files, the contents of archives and the output of the agent's own commands. The notice with the number of hidden files is gone.
+- In `unicorn recall`, a topic asked for by its exact title comes first. The answer ends with related tags to search with other words.
 - `unicorn recall` does not repeat points it recently showed to the same agent.
 - Session memory saves notes complete, with no limit on line length or number of lines.
 
 ### Removed
 
 - The `topics` and `tokens` settings of `[recall]`. A `unicorn.toml` that still has them does not load.
+- The `bench/` benchmark suite and its results. They were from earlier versions and partial; measuring with agents will be redesigned.
+
+### Fixed
+
+- Session memory notes that start in bold no longer lose the opening `**`.
 
 ## [0.5.16] - 2026-12-13
 

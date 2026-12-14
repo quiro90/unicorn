@@ -14,12 +14,19 @@
 - Buscar y leer ya no oculta archivos sensibles (`.env`, claves, certificados): lo que el agente pide leer sale tal cual. Los secretos solo se tapan en la memoria de sesiones.
 - La memoria de sesiones reconoce más secretos (contraseñas, claves, tarjetas y datos bancarios) y deja de tapar código, enlaces, rutas y hashes que no lo son.
 - `unicorn recall` entrega los puntos que mejor responden, completos y de cualquier tema, más una lista breve de otros temas. Hasta 3 temas de otros proyectos van primero en esa lista.
+- Las exclusiones valen desde la raíz del proyecto, también al buscar desde una subcarpeta. Se aplican además a las definiciones relacionadas, los archivos sugeridos, el contenido de los comprimidos y la salida de los comandos del propio agente. Ya no aparece el aviso con la cantidad de archivos ocultos.
+- En `unicorn recall`, un tema pedido por su título exacto sale primero. La respuesta termina con tags relacionados para buscar con otras palabras.
 - `unicorn recall` no repite los puntos que le mostró hace poco al mismo agente.
 - La memoria de sesiones guarda las notas completas, sin tope de largo por línea ni de cantidad de líneas.
 
 ### Quitado
 
 - Las opciones `topics` y `tokens` de `[recall]`. Un `unicorn.toml` que todavía las tenga no carga.
+- La suite de benchmarks `bench/` y sus resultados. Eran de versiones anteriores y parciales; la medición con agentes se va a replantear.
+
+### Corregido
+
+- Las notas de la memoria de sesiones que empiezan en negrita ya no pierden los `**` de apertura.
 
 ## [0.5.16] - 2026-12-13
 
