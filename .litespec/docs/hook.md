@@ -64,6 +64,20 @@ El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|
 - **Qué y cómo, separados** (`hook/`): `mod.rs` decide (`pre_tool`, `post_tool_main` y `session_start` devuelven un `Answer`: `Deny`, `Rewrite`, `Context` o `Replace`, sin formato); `agent.rs` es el único con el protocolo de cada agente (`Agent::render` escribe el JSON, `Agent::shell` la shell de su terminal, `shell_run` lee el evento de un comando ya corrido); `tools.rs` las herramientas nativas que se niegan (`tools::denial` da el motivo con el comando de Unicorn). Un formato nuevo o cambiado se toca solo en `render`.
 - **Decisión:** `respond_to` devuelve `Decision` (`Result<(tipo, Value), Pass>`): la respuesta ya en el formato del agente o el motivo por el que no responde (`Pass`: hook o agente desconocido, sin evento, sin `tool_name`, no es terminal, comando no reescribible…). `Unsupported` sale de un solo lugar: `render` cuando el agente no admite esa respuesta (Copilot en `pre-tool`, reemplazar la salida en quien no lo permite). `hook::answer` es el único que la registra e imprime; un stdout cerrado no hace panic.
 
+## Instalarlo a mano
+
+Sin el Manager, en Claude Code (`~/.claude/settings.json`), con `unicorn` en el PATH:
+
+```json
+{"hooks": {
+  "PreToolUse": [{"matcher": "Bash|PowerShell|Grep|Glob|WebSearch|WebFetch|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": "unicorn hook pre-tool --agent claude"}]}],
+  "PostToolUse": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": "unicorn hook post-tool --agent claude"}]}],
+  "SessionStart": [{"hooks": [{"type": "command", "command": "unicorn hook session-start --agent claude"}]}]
+}}
+```
+
+El Manager suma una entrada por cada extensión de documento o comprimido, para que `Read` no intente abrirlos. La skill se instala copiando `skills/unicorn/SKILL.md` a `.claude/skills/unicorn/` o a la carpeta de skills del cliente.
+
 ## Diagnóstico con `dev-log`
 
 Con una compilación `--debug` (`--features dev-log`), cada llamada deja en `~/.unicorn/logs/dev.jsonl` ([estado.md](estado.md)) una línea por paso, con `pid`, `proc` (`hook pre-tool`…) y `ms` desde el arranque: `start` (argv, cwd, exe, versión) → `input` (bytes, ms de lectura, error, si es JSON y el evento completo en `payload`) → `decision` (`kind`: `pass` con `reason`, o `deny`/`rewrite`/`context`/`replace` con la respuesta) → `output` (bytes, error de escritura) → `after` (ms de `record_tool`, `record_reduced` o la línea de memoria de sesiones) → `end` (código). En `post-tool`, además `reduce` (ms, comando, tokens antes y después). Un panic deja `panic` con mensaje y `archivo:línea`. Si un `pid` tiene `start` y no `end`, el proceso se colgó o lo cortaron; ese es el caso del aviso de Claude Code «a hook gave no usable answer».

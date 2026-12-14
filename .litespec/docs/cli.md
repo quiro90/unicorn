@@ -98,6 +98,85 @@ Si el agente repite una búsqueda dentro de la ventana de la [memoria corta](mem
 
 `~/.unicorn/unicorn.toml` y `.unicorn/unicorn.toml` del proyecto (el más cercano hacia arriba; `~/.unicorn` nunca cuenta como proyecto, ni con `UNICORN_HOME` redirigido), campo a campo (se fusionan las tablas antes de leerlas; una lista del proyecto reemplaza entera la del usuario; cada archivo se valida por separado y el error lo nombra): `[output]` (`min_tokens` 600, `max_tokens` 5000, `search_high_percent` 40, `search_rest_percent` 20, `list_percent` 40, `max_candidates` 10, `related_tokens` 120, `related_max` 3 y `often_used_max` 3), `[search]` (`max_files` 300, `test_weight` 0.6, `noise_weight` 0.5, `docs_weight` 0.75, `omit_unrelated_from` 2 y `exclude`, ver [busqueda.md](busqueda.md)), `[recall]` (`points` 16, `extracts` 8), `[semantic]` (`candidates` 30, `timeout_secs` 15, `idle_minutes` 2; solo en el archivo del usuario, [semantica.md](semantica.md)), `[run]`, `[strikes]`, `[web]` ([fuentes.md](fuentes.md); el modelo y la URL de cada API van aparte, en `apis.toml`), `[memory] relations_mb` (300 por defecto, entre 300 y 1024) y `recent_secs` (120, entre 30 y 900: [memoria corta](memoria.md#memoria-corta-memoryrecentrs-agentrs)), `[sessions]` (`enabled`, `server`, `model`, `args`, `budget_mb` 300–3072, `max_blocks` 20 por tanda, `max_minutes` 30 de la tanda base, `while_away` `true`: más tandas con la PC inactiva, ver [memoria.md](memoria.md#corrida-unicorn-memory-sessions-la-lanza-la-tarea-programada); solo en el archivo del usuario, en uno de proyecto es un error) y `[ui] language` (`es` o `en`, solo para `stats`; sin la clave, el del sistema: `es*` → `es`, si no `en`). Cada clave numérica tiene su rango en `config::BOUNDS` (lo usa también el Manager); un valor fuera de rango es un error. Los pesos internos calibrados con `admin eval` no se configuran. Dónde se busca: [estado.md](estado.md).
 
+Todas las claves son opcionales; estos son los valores por defecto, salvo `[sessions]` y `[sessions_cloud]`, que muestran una configuración de ejemplo:
+
+```toml
+[output]
+min_tokens = 600          # hasta este tamaño no se recorta por porcentaje
+max_tokens = 5000         # techo de seguridad de cualquier salida
+search_high_percent = 40  # % del original para los mejores resultados
+search_rest_percent = 20  # % del original para el resto
+list_percent = 40         # % del original para listados filtrados
+max_candidates = 10       # resultados con contenido
+related_tokens = 120      # anexo `-- related:` (0 = sin anexo)
+related_max = 3
+often_used_max = 3        # archivos de `-- often used with:` (0 = sin sugerencias)
+
+[search]
+exclude = ["*.min.js", ".git/", ".unicorn/"]
+max_files = 300
+test_weight = 0.6
+noise_weight = 0.5
+docs_weight = 0.75
+omit_unrelated_from = 2
+
+[recall]
+points = 16               # puntos principales
+extracts = 8              # temas secundarios (0 = ninguno)
+
+[semantic]                # solo en el archivo del usuario
+candidates = 30
+timeout_secs = 15
+idle_minutes = 2          # cuánto quedan los modelos en memoria (0 = sin daemon)
+
+[run]
+max_lines = 15000         # líneas de la herramienta que se analizan antes de ordenar
+timeout_secs = 20
+
+[strikes]
+empty = 2
+weak = 3
+
+[memory]
+relations_mb = 300        # tope de la memoria de archivos
+recent_secs = 120         # memoria corta
+
+[web]
+language = "es"           # sin la clave, el idioma del sistema
+candidates = 10           # por motor de búsqueda
+timeout_secs = 5
+page_bytes = 4194304
+footer_tokens = 50        # lo omitido y los enlaces relacionados
+top = 3                   # sin API: páginas resumidas
+suggestions = 5           # sin API: enlaces en una línea
+answer_tokens = 1500      # techo de la respuesta de una API inteligente
+answer_top = 1            # con respuesta: páginas resumidas
+answer_suggestions = 4
+answer_content_tokens = 300
+api_penalty_minutes = 20  # pausa de una API tras un fallo ocasional
+api_quota_hours = 24      # pausa sin cupo o con la clave rechazada
+
+[sessions]                # solo en el archivo del usuario; lo escribe el Manager
+enabled = true
+server = "/ruta/a/llama-server"
+model = "/ruta/a/gemma-4-E4B-it-Q5_K_M.gguf"
+args = ["-ngl", "99", "-ub", "256"]   # los elige la calibración
+budget_mb = 500           # tope de sessions.db
+max_blocks = 20           # por tanda
+max_minutes = 30          # la tanda base
+while_away = true         # con la PC inactiva y enchufada, sigue con más tandas
+
+[sessions_cloud]          # solo en el archivo del usuario
+enabled = true
+providers = ["groq", "google"]        # en orden de uso
+response_secs = 10
+penalty_minutes = 60
+quota_hours = 24
+
+[ui]
+language = "es"           # solo para `unicorn stats`
+```
+
 ## Estadísticas (`stats/`, `unicorn-cli/src/stats_view/`)
 
 - Módulos de `stats/`:

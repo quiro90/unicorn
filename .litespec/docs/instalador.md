@@ -193,6 +193,19 @@ Qué hace cada proveedor y cuándo se usa, en [memoria.md](memoria.md#sesiones-c
 - Logo: `assets/unicorn.logo.png` (cuadrado, de 256 px o más) es la única fuente. En Windows, los scripts generan en cada compilación `rsrc_windows_{amd64,arm64}.syso` con `go run ./cmd/syso` (ícono del `.exe`, más el manifiesto y la versión de `build/windows/`); sin los scripts, `go build` da un `.exe` sin ícono. Los scripts copian además el logo a `payload/unicorn.png` (ícono del `.desktop` de Linux), y la interfaz lo importa de `assets/` (`Logo.svelte`). En Linux, cgo con `libgtk-4-dev` y `libwebkitgtk-6.0-dev`.
 - No se versionan `out/`, `payload/` (salvo su `README.md`), los `.syso`, `frontend/dist/` ni `frontend/node_modules/`. Para la interfaz: `wails3 dev`.
 
+## Publicar una versión
+
+1. Subir `version` en `Cargo.toml` (`[workspace.package]`), los demás archivos que la llevan y los dos changelogs. El tag `vX.Y.Z` tiene que coincidir: los scripts rechazan una diferencia. Admite un sufijo de pre-release, como `-rc.1`.
+2. Con el commit en `main`, crear y subir el tag, y lanzar el workflow a mano (subir el tag no lo dispara):
+
+   ```
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   gh workflow run release.yml --ref vX.Y.Z
+   ```
+
+`.github/workflows/release.yml` corre las verificaciones de Rust, del frontend y de Go en Windows, Linux y macOS; si pasan, arma los paquetes de los tres sistemas en amd64 y arm64 y los publica en GitHub con `SHA256SUMS.txt`. Un tag con `-` sale como pre-release.
+
 ## Dónde está el código
 
 | Archivo | Qué |
