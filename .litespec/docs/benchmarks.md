@@ -1,23 +1,8 @@
 # Benchmarks
 
-Lo medido son pruebas de desarrollo, no resultados definitivos. La medición comparativa con agentes es un pendiente abierto ([index.md](index.md)).
+Hoy no hay una suite vigente para medir con agentes. La anterior se quitó porque sus corridas quedaron parciales y no permitían comparar.
 
-## Dónde está
-
-- **Suite:** [bench/general](../../bench/general/README.md). El mismo agente y modelo resuelven ocho casos, cada uno en dos perfiles aislados: sin Unicorn y con Unicorn. Siete son chicos y el octavo, G1, recorre Godot. [bench/MEDIR.md](../../bench/MEDIR.md) es el prompt que se le pasa al agente (Codex CLI, Claude Code, MiniMax Code u OpenCode) para que corra todo solo, sin desinstalar Unicorn. El adaptador de OpenCode ya se validó con un modelo real (el control de cada variante cierra); Claude Code y MiniMax siguen sin validarse.
-- **Medición parcial con OpenCode:** la corrida `2026-12-09_13-54-53Z_opencode_nvidia-mistralai-mistral-large-4-1t-a52b_cy25axz4` dejó 15 de 16 intentos: 3 comparables válidos (F1, F2 y W2 con Unicorn) y el resto inválidos por timeout o límite de llamadas con `--timeout 900`. El análisis, con las propuestas y las conclusiones, está en [analisis observaciones minimax code minimax M3.1 flash.md](../../analisis%20observaciones%20minimax%20code%20minimax%20M3.1%20flash.md). La medición completa de los 8 queda pendiente de repetir con un límite por sesión mayor.
-- **Corridas:** fuera del checkout, en `C:\unicorn-bench` (Windows) o `~/unicorn-bench` (`bench/general/paths.py`): `runs/<fecha UTC>_<agente>_<modelo>_<id>/`, con el corpus y los perfiles en `unicorn-bench/corpus/<corrida>/` y `unicorn-bench/profiles/<corrida>/`, que `clean.py` borra. La carpeta de la corrida queda denegada dentro del sandbox. Claude Code, MiniMax y OpenCode usan el login de siempre, con su configuración personal apagada por flags. Codex usa un login aislado, que se hace una vez por equipo en `unicorn-bench/codex-auth/`. El resumen de cada corrida (tablas y observaciones del agente) queda en el repo, en `bench/resultados/<corrida>.md`.
-- **Legitimidad:** un control por variante al inicio de la corrida.
-  - Lee un testigo dentro del corpus (con `unicorn cat` en el perfil con Unicorn) y debe fallar al leer uno de afuera.
-  - En el perfil nativo, cualquier rastro de hook, skill o Unicorn invalida la variante.
-  - El perfil con Unicorn carga la guía versionada como instrucciones de sistema, sin hooks.
-  - Ambos perfiles de Codex desactivan los plugins y su catálogo remoto. La auditoría admite los archivos de su caché residual solo con ambas opciones desactivadas y sigue verificando el resto del perfil y el corpus (`bench/general/profiles.py`).
-  - La auditoría busca instrucciones heredadas de Codex, Claude Code y OpenCode en las carpetas padre.
-  - El cliente externo escribe en su directorio de caso (el runtime entra a él al arrancar y el sandbox de Windows lo rechaza con EPERM en solo lectura). Por eso, después de cada tarea el runner comprueba que el material medido siga igual: si el cliente lo alteró, el intento queda inválido.
-  - Los permisos del sandbox de Windows van con el separador del sistema y conceden la raíz de trabajo en lectura: en formato POSIX el sandbox no resuelve las rutas, y con `:root = "deny"` ningún directorio se puede abrir. El material de los otros casos y de la otra variante queda denegado en cada perfil.
-- **Informe:** `RUN/report.md` y JSON por caso, variante e intento: calidad, llamadas, caracteres de salida, tiempos separados y hashes. W1, W2 y G1 piden revisión humana con `review.py`. No se generaliza a partir de una pasada.
-- **Costo:** una corrida completa son 18 sesiones: 2 controles y 16 tareas. La de G1 es la más cara. El preflight no llama a ningún modelo. La suite offline usa un cliente simulado.
-- **Histórico:** el kit anterior y sus mediciones están en el historial de Git, bajo `bench/archive/`, en el commit `a5e8afe`.
+**Los resultados de esta nota son antiguos, de versiones anteriores.** Los cambios grandes de la serie v0.5.x (salida adaptativa, `recall` por puntos, exclusiones) los dejaron desactualizados: sirven de referencia, no describen cómo rinde Unicorn hoy. Hay que replantear qué se mide y cómo ([pendiente](index.md#pendientes-abiertos)).
 
 ## Features de compilación para medir
 
@@ -40,7 +25,7 @@ Código que solo existe en compilaciones de desarrollo. Nunca va en una release:
   | P2 | `while_away = true` | No tocar la PC 12–15 min | Un solo `loaded`; tandas extra sin hueco |
   | P3 | `while_away = true` | Mover el mouse a los ~8 min y anotar la hora | Cuánto tarda el bloque en curso y la liberación (`stop` − `check` < 2 s) |
 
-  La ganancia en una hora se calcula y no hace falta correrla. Hoy son `60 / intervalo efectivo` bloques por hora, según el calendario de la tarea; con la PC inactiva, `3600 / s por bloque`. Los resultados históricos están en `bench/archive/dev/sesiones.md` (`a5e8afe`); los nuevos se anotan en el spec que los pida.
+  La ganancia en una hora se calcula y no hace falta correrla. Hoy son `60 / intervalo efectivo` bloques por hora, según el calendario de la tarea; con la PC inactiva, `3600 / s por bloque`. Los [resultados anteriores](#resultados-antiguos) son históricos; los nuevos se anotan en el spec que los pida.
 
 ## Reglas
 
@@ -48,9 +33,13 @@ Código que solo existe en compilaciones de desarrollo. Nunca va en una release:
 - Se publica todo, también donde Unicorn no gana. Las preguntas web se marcan como no reproducibles.
 - Los benchmarks largos se corren solo si el usuario los pide.
 
-## Conclusiones vigentes
+## Resultados antiguos
+
+De versiones anteriores; hay que volver a medirlos antes de apoyar una decisión en ellos.
 
 - Un turno extra cuesta más que un resultado largo: la meta es que la primera respuesta traiga la evidencia (llama.cpp 71 → 93 % entre los 3 primeros; repo desconocido 39 → 56 %, detrás de grep con 72 %).
 - En búsquedas puntuales Unicorn no siempre ahorra; donde más ahorra es en tareas de flujo con varias búsquedas (−18 % de costo con Sonnet en desarrollo y −27 % en reservadas al mejorar la salida).
 - Los sinónimos quedan activos por defecto (`eval` léxico R@10 0.80, MRR 0.56 en un repo privado).
 - La vía semántica solo reordena lo que el léxico encontró: en 5 de 13 preguntas lo decisivo quedaba fuera del top 30 léxico (pendiente "recall semántico").
+
+Las mediciones de las que salen esta nota y las que enlazan acá están solo en el historial de Git: `git show a5e8afe:bench/archive/dev/<archivo>`, con `BENCHMARKS.md`, `blink.md`, `memoria.md`, `multilingue.md` y `sesiones.md`.

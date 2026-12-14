@@ -1,6 +1,6 @@
 # Recall por puntos y notas sin recorte
 
-Estado `done` · Archivada el 14 de diciembre de 2026 a pedido de la persona («perfecto, archiva los spec entonces»). Pendientes: `check_recall.py` ([index.md](../../docs/index.md#pendientes-abiertos)), medir `OTHER_PROJECTS` y abrir la ventana del Manager ([memoria.md](../../docs/memoria.md#sin-verificar)).
+Estado `done` · Archivada el 14 de diciembre de 2026 a pedido de la persona («perfecto, archiva los spec entonces»). `check_recall.py` se quitó después con el resto de la suite. Pendientes: medir `OTHER_PROJECTS` y abrir la ventana del Manager ([memoria.md](../../docs/memoria.md#sin-verificar)).
 
 ## Objetivo
 

@@ -31,4 +31,4 @@ El lector usa el extractor al abrir una URL y al leer los resultados de una bús
 - **Reconstrucción:** orden original. Cada sección va con su ruta (sin el título de la página) y su ancla, `## Variants › Eager execution (#Eager_execution)`, para ampliar con `web URL#ancla`. Las demás secciones salen en `-- other sections:` con sus anclas. Si nada responde, sale el índice de secciones y la búsqueda cuenta como débil.
 - **Sin pregunta:** si la página limpia entra entera en el techo (`fits_whole`), se entrega completa; si lo supera, el comienzo de cada sección y, si sobra lugar, lo más central por TextRank. `distill::section` limita todo a una sección (`web URL#ancla`); si el ancla no existe, `distill::index` da solo el índice de secciones.
 
-Medición histórica: `bench/archive/dev/blink.md` (`a5e8afe`), sección «Reducción web 2026-12-04».
+Medición histórica: `blink.md`, sección «Reducción web 2026-12-04» ([resultados antiguos](benchmarks.md#resultados-antiguos)).

@@ -24,7 +24,6 @@ Only session memory and intelligent web search APIs use generative LLMs. Both ar
 | `skills/unicorn/SKILL.md` | Agent guide: LF line endings, under 450 tokens. |
 | `.litespec/docs/` | Living documentation. Start with `index.md`. |
 | `.litespec/specs/`, `.litespec/archived/` | Active and archived specifications. |
-| `bench/` | Benchmarks. Run outside the checkout. |
 
 ## Workflow
 

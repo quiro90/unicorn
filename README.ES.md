@@ -230,7 +230,6 @@ Todo queda en `out/` (no se versiona): `unicorn[.exe]` y `unicorn-manager[.exe]`
 | `crates/unicorn-cli` | Binario `unicorn` (CLI, `recall`, `stats`, `admin` y `hook`) |
 | `installer/` | Unicorn Manager: Go + Wails 3, frontend Svelte en `installer/frontend/` |
 | `skills/unicorn/SKILL.md` | Skill para agentes; el mismo texto es la guía que da el hook al iniciar sesión |
-| `bench/` | Suite de usos generales e histórico de benchmarks ([README](bench/README.md)) |
 | `.litespec/` | Specs y documentación viva ([índice](.litespec/docs/index.md)) |
 
 ## Licencia
