@@ -4,7 +4,8 @@
 //!
 //! La clave es el proyecto más la identidad del agente ([`crate::agent`]): dos sesiones en el
 //! mismo proyecto no se pisan. Sin identidad, la clave queda solo con el proyecto. Guarda rutas
-//! relativas a la raíz, nunca texto; ante cualquier error, no hay recuerdo y nada se rompe.
+//! relativas a la raíz y, de `recall`, ids de puntos; nunca texto. Ante cualquier error, no hay
+//! recuerdo y nada se rompe.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -15,13 +16,14 @@ const FILE: &str = "recent.json";
 /// sobra, y el archivo se lee en cada búsqueda.
 const MAX_ENTRIES: usize = 2000;
 
-/// Qué se le dio al agente: un resultado o una sugerencia de `-- often used with:`. Una
-/// sugerencia no cuenta como resultado ya visto.
+/// Qué se le dio al agente: un resultado, una sugerencia de `-- often used with:` (no cuenta como
+/// resultado ya visto) o un punto completo de `recall`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Shown,
     Suggested,
+    Recalled,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,7 +85,12 @@ impl Recent {
     /// Hace cuántos segundos se le dio `path` (relativa a `cwd`) a este agente; `None` si no se
     /// le dio dentro de la ventana.
     pub fn age(&self, kind: Kind, path: &str) -> Option<u64> {
-        let at = self.mine.get(&(kind, self.relative(path)?))?;
+        self.age_of_key(kind, &self.relative(path)?)
+    }
+
+    /// [`Recent::age`] de algo que no es una ruta.
+    pub fn age_of_key(&self, kind: Kind, key: &str) -> Option<u64> {
+        let at = self.mine.get(&(kind, key.to_owned()))?;
         Some(self.now.saturating_sub(*at))
     }
 
@@ -102,8 +109,13 @@ impl Recent {
 
     /// Anota que se le dieron `paths` (relativas a `cwd`) ahora.
     pub fn remember(&mut self, kind: Kind, paths: &[String]) {
-        let paths: Vec<String> = paths.iter().filter_map(|p| self.relative(p)).collect();
-        for path in paths {
+        let paths = paths.iter().filter_map(|p| self.relative(p)).collect();
+        self.remember_keys(kind, paths);
+    }
+
+    /// [`Recent::remember`] de cosas que no son rutas.
+    pub fn remember_keys(&mut self, kind: Kind, keys: Vec<String>) {
+        for path in keys {
             let (project, agent, now) = (&self.project, &self.agent, self.now);
             let found = self.entries.iter_mut().find(|e| {
                 e.project == *project && e.agent == *agent && e.kind == kind && e.path == path
@@ -140,6 +152,15 @@ impl Recent {
         super::to_root(&self.root, &self.cwd, &[path.to_owned()])
             .into_iter()
             .next()
+    }
+}
+
+/// `40 s ago` / `2 min ago`.
+pub(crate) fn ago(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs} s ago")
+    } else {
+        format!("{} min ago", secs / 60)
     }
 }
 
@@ -204,6 +225,21 @@ mod tests {
         let same = Recent::load_in(&file, &root.join("src/a"), "a", 120, 11);
         assert_eq!(same.age(Kind::Shown, "y.rs"), Some(1));
         assert_eq!(same.paths(Kind::Shown), vec!["src/a/y.rs".to_owned()]);
+    }
+
+    #[test]
+    fn recalled_points_and_paths_do_not_mix() {
+        let tmp = TempPath::new("recent-keys");
+        let root = project(&tmp);
+        let file = tmp.join(FILE);
+        let mut r = Recent::load_in(&file, &root, "a", 120, 10);
+        r.remember_keys(Kind::Recalled, vec!["7".to_owned()]);
+        r.save();
+        // desde una subcarpeta también: la clave no es una ruta
+        let r = Recent::load_in(&file, &root.join("src"), "a", 120, 15);
+        assert_eq!(r.age_of_key(Kind::Recalled, "7"), Some(5));
+        assert_eq!(r.age_of_key(Kind::Shown, "7"), None);
+        assert!(r.paths(Kind::Shown).is_empty());
     }
 
     #[test]

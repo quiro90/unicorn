@@ -22,11 +22,11 @@
 //! noise_weight = 0.5      # factor de generados, vendorizados y lockfiles
 //! docs_weight = 0.75      # factor de la documentación cuando el patrón pide código
 //! omit_unrelated_from = 2 # archivos sin relación con `--words` desde los que se omiten
-//! exclude = ["dist/**"]   # globs que nunca se muestran (relativos al directorio actual)
+//! exclude = ["*.min.js", ".git/", ".unicorn/"]   # no aparecen al explorar, salvo que se los nombre
 //!
 //! [recall]
-//! topics = 3
-//! tokens = 1500
+//! points = 16             # puntos completos, los más pertinentes de todos los temas
+//! extracts = 8            # temas más, con un extracto breve (0 = ninguno)
 //!
 //! [semantic]              # solo en el archivo del usuario
 //! candidates = 30         # candidatos léxicos por ventana que reordena Blink
@@ -342,7 +342,7 @@ pub struct Search {
     pub docs_weight: f32,
     /// Desde cuántos archivos sin relación con `--words` se omiten (con menos, van al final).
     pub omit_unrelated_from: usize,
-    /// Globs que nunca se muestran, relativos al directorio de la búsqueda.
+    /// Lo que no aparece al explorar ([`crate::exclude`]); la lectura directa no se filtra.
     pub exclude: Vec<String>,
 }
 
@@ -354,7 +354,7 @@ impl Default for Search {
             noise_weight: crate::score::NOISE_PENALTY,
             docs_weight: crate::run::analyze::DOCS_WHEN_CODE,
             omit_unrelated_from: crate::run::analyze::OMIT_FROM,
-            exclude: vec![],
+            exclude: crate::exclude::DEFAULT.map(str::to_owned).to_vec(),
         }
     }
 }
@@ -362,18 +362,18 @@ impl Default for Search {
 /// Globs de `[search] exclude` como mucho.
 pub const MAX_EXCLUDE: usize = 50;
 
-/// `unicorn recall`: temas y tokens de la respuesta (`[recall]`).
+/// `unicorn recall`: puntos completos y temas secundarios de la respuesta (`[recall]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Recall {
-    pub topics: usize,
-    pub tokens: usize,
+    pub points: usize,
+    pub extracts: usize,
 }
 
 impl Default for Recall {
     fn default() -> Self {
         Self {
-            topics: crate::memory::sessions::recall::TOP,
-            tokens: crate::memory::sessions::recall::MAX_TOKENS,
+            points: crate::memory::sessions::recall::POINTS,
+            extracts: crate::memory::sessions::recall::EXTRACTS,
         }
     }
 }

@@ -6,7 +6,7 @@ use super::super::found::Output;
 use super::super::group_paths;
 use super::super::page;
 use super::super::strikes::Tally;
-use super::Level;
+use super::{Level, Page};
 use crate::config::Config;
 use crate::tokenize::fold;
 use crate::tokens::chars_for;
@@ -24,7 +24,7 @@ pub(super) fn paths_page(
     config: &Config,
     budget_tokens: usize,
     hid_noise: bool,
-) -> (String, Level) {
+) -> Page {
     let limits = &config.output;
     let budget = chars_for(budget_tokens);
     let notes = || {
@@ -46,17 +46,31 @@ pub(super) fn paths_page(
             tally: &Tally::NEUTRAL,
             policy: page::Policy::Reduce(budget_tokens),
         };
-        let (text, _) = page::paths(&request, &head, &items, None);
-        return (text, Level::Ranked);
+        let (text, shown) = page::paths(&request, &head, &items, None);
+        return Page {
+            text,
+            level: Level::Ranked,
+            shown: shown.into_iter().map(|i| items[i].clone()).collect(),
+        };
     }
     let listed: String = paths.iter().map(|p| format!("{p}\n")).collect();
     if hid_noise && listed.chars().count() <= budget {
-        return (listed + &notes(), Level::Noise);
+        return Page {
+            text: listed + &notes(),
+            level: Level::Noise,
+            shown: paths.to_vec(),
+        };
     }
-    (
-        group_paths::grouped(paths, budget_tokens).text + &notes(),
-        Level::Grouped,
-    )
+    let grouped = group_paths::grouped(paths, budget_tokens);
+    Page {
+        text: grouped.text + &notes(),
+        level: Level::Grouped,
+        shown: grouped
+            .shown
+            .into_iter()
+            .map(|i| paths[i].clone())
+            .collect(),
+    }
 }
 
 /// `paths` de la más a la menos relacionada con el tema, o `None` si el tema no las separa.

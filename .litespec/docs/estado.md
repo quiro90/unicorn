@@ -27,7 +27,7 @@ Con el binario instalado las dos son `~/.unicorn`; difieren al correr un binario
 | `logs/dev.jsonl`, `logs/dev.old<N>.jsonl` | registro de diagnóstico, una línea JSON por evento (`devlog/`); al pasar 5 MB, `dev.jsonl` pasa al primer `dev.old<N>.jsonl` libre. **Solo existe con una compilación `--features dev-log`** ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir)); nunca se borra solo. Guarda comandos y entradas completas | todo proceso `unicorn` | la persona (y la borra a mano) |
 | `memory/sessions-setup.json`, `memory/calibrate/` | intervalo y última calibración; registros de cada prueba de `llama-server` | Manager, `sessions-calibrate` | Manager, la persona |
 | `llama/<vulkan\|cpu\|metal>/`, `models/gemma-4-e4b/`, `models/gemma-4-12b/` | `llama-server` y los modelos descargados de la memoria de sesiones | Manager | `unicorn memory sessions` |
-| `tmp/recent.json` | memoria corta: rutas mostradas o sugeridas a cada agente por proyecto durante `[memory] recent_secs` (sin texto) | CLI, hook | CLI, hook |
+| `tmp/recent.json` | memoria corta: rutas mostradas o sugeridas a cada agente por proyecto, e ids de los puntos que le dio `recall`, durante `[memory] recent_secs` (sin texto) | CLI, hook | CLI, hook |
 | `after/<n>.txt` | salida completa de un comando que el hook `post-tool` achicó, si el agente no la guardó en su propio archivo ([hook.md](hook.md)); se borran a las 24 h, al escribir una nueva. Puede tener lo mismo que el historial del agente | hook | la IA con `unicorn cat` |
 | `tmp/memory-eval/` | bases de prueba de `admin memory-eval` | CLI | CLI |
 | `tmp/sessions-eval/<label>/` | `report.md`, `notes.md`, `grading.csv`, `blocks.jsonl`, `sessions.db` y `llama-server.log` de `admin sessions-eval` | CLI | la persona |

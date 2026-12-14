@@ -2,6 +2,25 @@
 
 English | [Español](CHANGELOG.ES.md)
 
+## [0.5.17] - 2026-12-14
+
+### Added
+
+- `[search] exclude` hides `*.min.js`, `.git/` and `.unicorn/` by default. Exclusions only apply while exploring: a file or folder asked for by name is always shown. Your own list replaces the defaults.
+- `unicorn recall` settings, adjustable in Advanced: main points (16) and secondary topics (8).
+
+### Changed
+
+- Searching and reading no longer hide sensitive files (`.env`, keys, certificates): what the agent asks to read comes out as it is. Secrets are only masked in session memory.
+- Session memory recognizes more secrets (passwords, keys, cards and bank details) and stops masking code, links, paths and hashes that are not secrets.
+- `unicorn recall` returns the points that best answer, complete and from any topic, plus a short list of other topics. Up to 3 topics from other projects come first in that list.
+- `unicorn recall` does not repeat points it recently showed to the same agent.
+- Session memory saves notes complete, with no limit on line length or number of lines.
+
+### Removed
+
+- The `topics` and `tokens` settings of `[recall]`. A `unicorn.toml` that still has them does not load.
+
 ## [0.5.16] - 2026-12-13
 
 ### Added

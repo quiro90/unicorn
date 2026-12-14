@@ -35,9 +35,7 @@ pub struct SearchBudgets {
 impl SearchBudgets {
     /// Reparte `total_tokens` entre etapa alta y baja según `search_high_percent : search_rest_percent`.
     pub fn split(output: &Output, total_tokens: usize) -> Self {
-        let total_pct = output
-            .search_high_percent
-            .saturating_add(output.search_rest_percent);
+        let total_pct = search_percent(output);
         let high_tokens = total_tokens
             .saturating_mul(output.search_high_percent)
             .checked_div(total_pct)
@@ -48,6 +46,13 @@ impl SearchBudgets {
             total_tokens,
         }
     }
+}
+
+/// Parte de la salida original que ocupan las dos etapas juntas.
+fn search_percent(output: &Output) -> usize {
+    output
+        .search_high_percent
+        .saturating_add(output.search_rest_percent)
 }
 
 /// Cálculo de techos proporcionales sobre el tamaño de la entrada original.
@@ -89,9 +94,7 @@ impl Proportional {
     /// El piso `min_tokens` y el techo `max_tokens` acotan el presupuesto total, y ese total se
     /// reparte respetando la proporción `search_high_percent : search_rest_percent`.
     pub fn search_budgets(output: &Output, raw_tokens: usize) -> Option<SearchBudgets> {
-        let total_pct = output
-            .search_high_percent
-            .saturating_add(output.search_rest_percent);
+        let total_pct = search_percent(output);
         let total_tokens =
             Self::ceiling(raw_tokens, total_pct, output.min_tokens, output.max_tokens)?;
         Some(SearchBudgets::split(output, total_tokens))

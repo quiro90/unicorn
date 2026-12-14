@@ -2,6 +2,25 @@
 
 [English](CHANGELOG.md) | Español
 
+## [0.5.17] - 2026-12-14
+
+### Añadido
+
+- `[search] exclude` oculta por defecto `*.min.js`, `.git/` y `.unicorn/`. Las exclusiones solo valen al explorar: un archivo o carpeta que se pide por su nombre siempre se muestra. Una lista propia reemplaza a la de por defecto.
+- Opciones de `unicorn recall`, ajustables en Avanzado: puntos principales (16) y temas secundarios (8).
+
+### Cambiado
+
+- Buscar y leer ya no oculta archivos sensibles (`.env`, claves, certificados): lo que el agente pide leer sale tal cual. Los secretos solo se tapan en la memoria de sesiones.
+- La memoria de sesiones reconoce más secretos (contraseñas, claves, tarjetas y datos bancarios) y deja de tapar código, enlaces, rutas y hashes que no lo son.
+- `unicorn recall` entrega los puntos que mejor responden, completos y de cualquier tema, más una lista breve de otros temas. Hasta 3 temas de otros proyectos van primero en esa lista.
+- `unicorn recall` no repite los puntos que le mostró hace poco al mismo agente.
+- La memoria de sesiones guarda las notas completas, sin tope de largo por línea ni de cantidad de líneas.
+
+### Quitado
+
+- Las opciones `topics` y `tokens` de `[recall]`. Un `unicorn.toml` que todavía las tenga no carga.
+
 ## [0.5.16] - 2026-12-13
 
 ### Añadido

@@ -13,6 +13,7 @@ pub mod devlog;
 pub mod distill;
 pub mod engine;
 pub mod eval;
+pub mod exclude;
 pub mod expand;
 pub mod fuse;
 pub mod index;

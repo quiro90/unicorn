@@ -493,7 +493,14 @@ fn notes_of_the_new_clients_are_found_by_recall() {
             session: "",
             limits: crate::config::Recall::default(),
         };
-        recall(&f.memory(), &query, &|_| None, 0).contains("Se eligió SQLite.")
+        recall(
+            &f.memory(),
+            &query,
+            &|_| None,
+            crate::memory::recent::Recent::load(&f.memory(), 120),
+            0,
+        )
+        .contains("Se eligió SQLite.")
     };
     assert!(found(None, None));
     assert!(found(day, day));

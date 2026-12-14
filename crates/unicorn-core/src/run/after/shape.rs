@@ -1,11 +1,13 @@
 //! La forma de la salida: coincidencias `archivo:línea:texto` o una ruta por línea, si son la
 //! mayoría y existen en disco. Lo demás queda aparte, tal cual.
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::super::found::{Found, Hit, Output, tidy_path};
+use crate::exclude::Exclusions;
 
 /// Fracción mínima de líneas con la forma esperada. Con menos, la salida es sobre todo algo que
 /// Unicorn no entiende (tablas, logs) y no se toca; con más, el resto va tal cual.
@@ -19,11 +21,18 @@ const SHAPE_SAMPLE: usize = 200;
 const PATH_SAMPLE: usize = 30;
 const EXIST_SHARE: f32 = 0.5;
 
+/// Las palabras de un comando de shell, sin comillas ni separadores.
+pub(super) fn words(command: &str) -> impl Iterator<Item = &str> {
+    command
+        .split(|c: char| c.is_whitespace() || ",;|(){}'\"".contains(c))
+        .filter(|w| !w.is_empty())
+}
+
 /// Carpetas que nombra el comando (`Get-ChildItem crates -Recurse -Name` da rutas relativas a
 /// `crates`): se prueban si las rutas no existen desde la carpeta de trabajo.
 pub(super) fn named_dirs(command: &str, cwd: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = vec![];
-    for word in command.split(|c: char| c.is_whitespace() || ",;|(){}'\"".contains(c)) {
+    for word in words(command) {
         let word = word.trim_end_matches(['/', '\\']);
         if word.is_empty() || word == "." || word.starts_with(['-', '$']) {
             continue;
@@ -51,6 +60,34 @@ pub(super) struct Shaped<'a> {
 }
 
 impl<'a> Shaped<'a> {
+    /// Saca las coincidencias o rutas excluidas junto con sus líneas, y devuelve esas líneas.
+    pub(super) fn hide(&mut self, exclusions: &Exclusions) -> HashSet<&'a str> {
+        let paths = self.out.found.paths();
+        let mut judged: HashMap<&str, bool> = HashMap::new();
+        let keep: Vec<bool> = paths
+            .into_iter()
+            .map(|p| {
+                *judged
+                    .entry(p)
+                    .or_insert_with(|| !exclusions.hides_listed(p))
+            })
+            .collect();
+        let mut hidden = HashSet::new();
+        let mut kept = keep.iter();
+        self.rows.retain(|row| {
+            let keep = *kept.next().unwrap_or(&true);
+            if !keep {
+                hidden.insert(*row);
+            }
+            keep
+        });
+        let mut kept = keep.iter();
+        self.out
+            .found
+            .retain_paths(&mut |_| *kept.next().unwrap_or(&true));
+        hidden
+    }
+
     /// Cada archivo, en el orden en que aparece, con sus líneas de [`rows`](Shaped::rows).
     pub(super) fn rows_by_file(&self) -> Vec<(&str, Vec<&'a str>)> {
         let paths = self.out.found.paths();

@@ -365,19 +365,13 @@ impl AnswerClient {
 
     fn parse_answer(&self, text: &str, max_tokens: usize) -> Result<Answer> {
         let mut answer = (self.provider.parse)(text)?;
-        answer.text = cut(&answer.text, max_tokens);
+        answer.text = tidy(&answer.text, max_tokens);
         if answer.text.is_empty() {
             bail!("empty answer");
         }
         answer.provider = self.provider.name.to_owned();
         Ok(answer)
     }
-}
-
-/// La respuesta dentro del techo indicativo `max_tokens`, cortada limpiamente en fin de oración
-/// o de línea.
-fn cut(text: &str, max_tokens: usize) -> String {
-    tidy(text, max_tokens)
 }
 
 /// Sin líneas vacías repetidas ni espacios al final, y dentro de `max_tokens` (cortado en el
@@ -537,7 +531,7 @@ mod tests {
     #[test]
     fn a_long_answer_is_cut_cleanly_at_the_indicative_ceiling() {
         let sentence = "The runtime polls each task once. ";
-        let long = cut(&sentence.repeat(400), 1500);
+        let long = tidy(&sentence.repeat(400), 1500);
         let n = long.chars().count();
         assert!(n <= chars_for(1500) + 1, "{n}");
         assert!(long.ends_with(".…"), "{long}");

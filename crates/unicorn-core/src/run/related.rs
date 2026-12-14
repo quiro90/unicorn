@@ -12,6 +12,7 @@ use regex::Regex;
 use super::analyze::{Intent, Unit};
 use super::found::Hit;
 use crate::chunk::is_code;
+use crate::exclude::Exclusions;
 use crate::neural::Model;
 use crate::tokenize::split_identifier;
 use crate::tokens::chars_for;
@@ -86,6 +87,22 @@ struct Found {
     signature: String,
 }
 
+/// Dónde se buscan las definiciones y las llamadas.
+pub(super) struct Place<'a> {
+    pub cwd: &'a Path,
+    pub exclusions: &'a Exclusions,
+}
+
+impl Place<'_> {
+    /// Los archivos del proyecto, hasta el plazo.
+    fn files(&self, deadline: Instant) -> Vec<crate::walk::SourceFile> {
+        let mut q = crate::model::Query::new("");
+        q.paths = vec![self.cwd.to_path_buf()];
+        q.exclusions = Some(self.exclusions.clone());
+        crate::walk::walk_all(&q, Some(deadline)).map_or_else(|_| vec![], |walked| walked.files)
+    }
+}
+
 /// Líneas del anexo (con su cabecera), o vacío si no hay nada útil. `units` son los fragmentos
 /// de la etapa alta; `max_shown` son las definiciones como máximo (`[output] related_max`; 0
 /// apaga el anexo); `similar` da la similitud de cada firma con la consulta.
@@ -93,7 +110,7 @@ pub(super) fn annex(
     units: &[Unit],
     hits: &[Hit],
     intent: &Intent,
-    cwd: &Path,
+    place: &Place,
     budget_tokens: usize,
     max_shown: usize,
     similar: impl FnOnce(&str, &[String]) -> Option<Vec<Option<f32>>>,
@@ -107,7 +124,7 @@ pub(super) fn annex(
     let defs = if names.is_empty() {
         vec![]
     } else {
-        let found: Vec<Found> = definitions(&names, &units, intent, cwd)
+        let found: Vec<Found> = definitions(&names, &units, intent, place)
             .into_iter()
             .filter(|f| !inside(&units, f))
             .collect();
@@ -116,7 +133,7 @@ pub(super) fn annex(
             .take(max_shown)
             .collect()
     };
-    let calls = callers(units[0], intent, cwd);
+    let calls = callers(units[0], intent, place);
     render(&defs, calls.as_ref(), budget_tokens)
 }
 
@@ -134,7 +151,7 @@ const CALLER_PLACES: usize = 2;
 
 /// Las llamadas al símbolo del primer resultado, solo si la consulta lo nombra tal cual (es una
 /// consulta de definición): cuántas y dónde, en archivos del mismo lenguaje, hasta el plazo.
-fn callers(top: &Unit, intent: &Intent, cwd: &Path) -> Option<Callers> {
+fn callers(top: &Unit, intent: &Intent, place: &Place) -> Option<Callers> {
     let symbol = top.symbol.as_deref()?;
     let name = symbol
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -148,19 +165,16 @@ fn callers(top: &Unit, intent: &Intent, cwd: &Path) -> Option<Callers> {
     let definition = Regex::new(&crate::definition::pattern(name)).ok()?;
     let ext = extension(&top.path)?;
     let deadline = Instant::now() + DEADLINE;
-    let mut q = crate::model::Query::new("");
-    q.paths = vec![cwd.to_path_buf()];
-    let walked = crate::walk::walk_all(&q, Some(deadline)).ok()?;
     let mut out = Callers {
         name: name.to_owned(),
         count: 0,
         places: vec![],
     };
-    for file in walked.files {
+    for file in place.files(deadline) {
         if Instant::now() > deadline {
             break;
         }
-        let path = relative(&file.abs, cwd);
+        let path = relative(&file.abs, place.cwd);
         if extension(&path) != Some(ext) {
             continue;
         }
@@ -248,7 +262,8 @@ fn names_the_query(intent: &Intent, name: &str) -> bool {
 /// La primera definición de cada nombre, en archivos del mismo lenguaje que el código mostrado:
 /// primero los mostrados, después sus carpetas y, para los nombres que nombran la consulta, el
 /// resto del proyecto hasta el plazo (recorrerlo todo por cada nombre costaba hasta 250 ms).
-fn definitions(names: &[String], units: &[&Unit], intent: &Intent, cwd: &Path) -> Vec<Found> {
+fn definitions(names: &[String], units: &[&Unit], intent: &Intent, place: &Place) -> Vec<Found> {
+    let cwd = place.cwd;
     let deadline = Instant::now() + DEADLINE;
     let patterns: Vec<(String, Regex)> = names
         .iter()
@@ -299,7 +314,8 @@ fn definitions(names: &[String], units: &[&Unit], intent: &Intent, cwd: &Path) -
         let Ok(entries) = std::fs::read_dir(cwd.join(dir)) else {
             continue;
         };
-        for e in entries.flatten().filter(|e| e.path().is_file()) {
+        let visible = |p: &Path| p.is_file() && !place.exclusions.hides(p, false);
+        for e in entries.flatten().filter(|e| visible(&e.path())) {
             scan(
                 format!("{dir}/{}", e.file_name().to_string_lossy()),
                 &all,
@@ -311,15 +327,11 @@ fn definitions(names: &[String], units: &[&Unit], intent: &Intent, cwd: &Path) -
     if patterns.iter().any(|(n, _)| missing(n)) {
         let wanted: Vec<String> = names.iter().filter(|n| missing(n)).cloned().collect();
         let wanted = |n: &str| wanted.iter().any(|w| w == n);
-        let mut q = crate::model::Query::new("");
-        q.paths = vec![cwd.to_path_buf()];
-        if let Ok(walked) = crate::walk::walk_all(&q, Some(deadline)) {
-            for file in walked.files {
-                if Instant::now() > deadline {
-                    break;
-                }
-                scan(relative(&file.abs, cwd), &wanted, &mut found);
+        for file in place.files(deadline) {
+            if Instant::now() > deadline {
+                break;
             }
+            scan(relative(&file.abs, cwd), &wanted, &mut found);
         }
     }
     // en el orden de los nombres (los que nombran la consulta primero)
@@ -433,6 +445,20 @@ fn render(defs: &[Found], calls: Option<&Callers>, budget_tokens: usize) -> Vec<
 mod tests {
     use super::*;
 
+    fn annexed(
+        units: &[Unit],
+        hits: &[Hit],
+        intent: &Intent,
+        cwd: &Path,
+        tokens: usize,
+        shown: usize,
+        similar: impl FnOnce(&str, &[String]) -> Option<Vec<Option<f32>>>,
+    ) -> Vec<String> {
+        let exclusions = &Exclusions::new(&[], cwd);
+        let place = Place { cwd, exclusions };
+        annex(units, hits, intent, &place, tokens, shown, similar)
+    }
+
     fn project(name: &str) -> std::path::PathBuf {
         let dir =
             std::env::temp_dir().join(format!("unicorn-related-{name}-{}", std::process::id()));
@@ -489,7 +515,7 @@ mod tests {
     #[test]
     fn a_called_definition_related_to_the_query_is_annexed() {
         let dir = project("called");
-        let out = annex(
+        let out = annexed(
             &[main_unit()],
             &[],
             &intent("config"),
@@ -519,7 +545,7 @@ mod tests {
                 "}",
             ],
         );
-        let out = annex(
+        let out = annexed(
             &[main_unit(), config],
             &[],
             &intent("config"),
@@ -535,7 +561,7 @@ mod tests {
     fn an_unrelated_definition_needs_similarity_over_the_threshold() {
         let dir = project("similar");
         std::fs::write(dir.join("src/run.rs"), "pub fn run(c: Config) {}\n").unwrap();
-        let low = annex(
+        let low = annexed(
             &[main_unit()],
             &[],
             &intent("startup"),
@@ -545,7 +571,7 @@ mod tests {
             |_, t| Some(vec![Some(0.2); t.len()]),
         );
         assert!(low.is_empty(), "{low:?}");
-        let high = annex(
+        let high = annexed(
             &[main_unit()],
             &[],
             &intent("startup"),
@@ -582,7 +608,7 @@ mod tests {
 ",
         )
         .unwrap();
-        let out = annex(
+        let out = annexed(
             &[main_unit()],
             &[],
             &intent("config"),
@@ -616,20 +642,20 @@ mod tests {
         );
         top.symbol = Some("fn parse_config".into());
         let named = Intent::new(&["parse_config".into()], &["parse_config".into()], &[]);
-        let out = annex(&[top.clone()], &[], &named, &dir, 120, 3, |_, _| None);
+        let out = annexed(&[top.clone()], &[], &named, &dir, 120, 3, |_, _| None);
         assert_eq!(out.len(), 1, "{out:?}");
         // `[output] related_max = 0` apaga el anexo
-        assert!(annex(&[top.clone()], &[], &named, &dir, 120, 0, |_, _| None).is_empty());
+        assert!(annexed(&[top.clone()], &[], &named, &dir, 120, 0, |_, _| None).is_empty());
         assert!(out[0].starts_with("-- related: parse_config is called in 2 places: src/"));
         // sin nombrarlo, no es una consulta de definición
-        assert!(annex(&[top], &[], &intent("config"), &dir, 120, 3, |_, _| None).is_empty());
+        assert!(annexed(&[top], &[], &intent("config"), &dir, 120, 3, |_, _| None).is_empty());
     }
 
     #[test]
     fn the_annex_respects_its_budget() {
         let dir = project("budget");
         assert!(
-            annex(
+            annexed(
                 &[main_unit()],
                 &[],
                 &intent("config"),
@@ -642,7 +668,7 @@ mod tests {
         );
         // la cabecera sola no cabe con una línea: nada
         assert!(
-            annex(
+            annexed(
                 &[main_unit()],
                 &[],
                 &intent("config"),

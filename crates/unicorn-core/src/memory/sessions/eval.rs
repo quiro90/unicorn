@@ -462,7 +462,7 @@ mod tests {
         let sent: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
         let user = sent["messages"][1]["content"].as_str().unwrap();
         assert!(user.starts_with("user: "));
-        assert!(user.contains("[secret]") && !user.contains("sk-abcdef"));
+        assert!(user.contains("<hidden key>") && !user.contains("sk-abcdef"));
         let md = std::fs::read_to_string(opts.out.join("notes.md")).unwrap();
         assert!(md.contains("## 01/12/26 10:00 UTC · claude · abc123"));
         assert!(md.contains("not in the conversation: Redis-Cluster-X"));

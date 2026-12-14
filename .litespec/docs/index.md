@@ -27,7 +27,7 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 
 ## Pendientes abiertos
 
-- **Salida adaptativa:** medir con `bench/general/` (documentos, web y Godot) la reducción de turnos y el balance total de tokens frente a los topes fijos anteriores ([cli.md](cli.md#salida-por-etapas-runpagers-budgetrs)).
+- **Salida adaptativa:** medir con `bench/general/` (documentos, web y Godot) la reducción de turnos y el balance total de tokens frente a los topes fijos anteriores ([cli.md](cli.md#salida-por-etapas-runpage-budgetrs)).
 
 - **Documentos y comprimidos:** probarlos con archivos reales y el hook reinstalado, medir en release el recorrido rápido que junta documentos y comprimidos para las herramientas reales ([cli.md](cli.md#documentos-y-comprimidos-content)), y confirmar los tests en Ubuntu y macOS con la CI de la próxima release.
 - **Estructura de código en todos los lenguajes:** medir con las pruebas automatizadas con agentes cómo rinde en proyectos reales fuera de Rust, Dart y C# (68 con gramática, 24 por heurística), el tamaño del binario en release y las búsquedas con `bench/`; ajustar consultas y heurística según lo que salga ([busqueda.md](busqueda.md), [spec](../archived/2612061715-unicorn-lenguajes/spec.md)).
@@ -35,6 +35,7 @@ Lo hecho y por qué está en `../archived/` (un spec por cambio) y en git.
 - **Memoria de sesiones:** primera versión cerrada; mejoras posibles y lo que falta verificar (semana de uso real) en [memoria.md](memoria.md#mejoras-posibles). Agentes nuevos: probar «Procesar ahora» con MiniMax y OpenCode en el Manager, y confirmar con sesiones reales Qoder, Qwen, Copilot CLI, Gemini CLI, Cursor, Antigravity, Pi, Cline, Hermes Agent, OpenClaw, Copilot Chat de VS Code, DAEX y Zed; Devin Local, pendiente de una muestra de su almacén y de un spec nuevo ([paso 07](../archived/2612112009-fuentes-sesiones/07-devin.md)) ([memoria.md](memoria.md#sin-verificar), [spec](../archived/2612070550-sesiones-orden-y-agentes/spec.md)).
 - **Memoria corta por agente:** probar en Linux y macOS (solo se probó en Windows con Claude Code) y con Codex u otro agente sin variable de sesión ([memoria.md](memoria.md#memoria-corta-memoryrecentrs-agentrs)).
 - **Tests que escriben en `~/.unicorn/tmp`:** una corrida de `cargo test` dejó `tmp/strikes.json` en la carpeta real (rutas `unicorn-run-*` de los fixtures de `run/`). Los tests no tienen que tocar el estado real.
+- **`bench/general/check_recall.py`:** `seed_memory` crea la base con `user_version=1` y el binario espera 3, así que M1 y M2 fallan siempre; corregirlo junto con el control de M2 ([spec](../archived/2612141703-recall-por-puntos/spec.md#medición)).
 - **Medición semántica:** `admin eval` con Blink y la prueba con opencode y un modelo chico; formato histórico en `bench/archive/dev/BENCHMARKS.md` (`a5e8afe`).
 - **Recall semántico:** índice de vectores incremental con Blink para lo que el léxico no trae en el top 30 ([semantica.md](semantica.md)); medir antes el tiempo de indexar un repo mediano.
 - **Línea `often used with`:** verificar los candidatos también con Blink, no solo por palabras ([memoria.md](memoria.md)).

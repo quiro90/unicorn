@@ -159,7 +159,7 @@ fn a_quiet_session_is_processed_once_and_then_there_is_nothing_new() {
         (1, 1, 0, 0)
     );
     let sent = seen.lock().unwrap()[0].clone();
-    assert!(sent.contains("[secret]") && !sent.contains("sk-abcdef"));
+    assert!(sent.contains("<hidden key>") && !sent.contains("sk-abcdef"));
     let store = Store::open(&dir.join(DB)).unwrap();
     let topic: i64 = store
         .conn()
@@ -341,7 +341,7 @@ fn cloud_notes_are_saved_and_checked_like_the_local_ones() {
     let home = tmp.join("home");
     let dir = tmp.join("memory");
     let cloud = |_: &str, input: &str| {
-        assert!(input.contains("[secret]") && !input.contains("sk-abcdef"));
+        assert!(input.contains("<hidden key>") && !input.contains("sk-abcdef"));
         Some(Reply {
             provider: "groq",
             text: "# Base\n- Se eligió `SQLite`.".into(),
@@ -356,6 +356,60 @@ fn cloud_notes_are_saved_and_checked_like_the_local_ones() {
         run(&dir, &config(&tmp), &d).unwrap().status,
         RunStatus::Idle
     );
+}
+
+#[test]
+fn card_and_cvv_are_masked_before_local_and_cloud_models() {
+    for use_cloud in [false, true] {
+        let tmp = TempPath::new(if use_cloud {
+            "sess-run-card-cloud"
+        } else {
+            "sess-run-card-local"
+        });
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let claude_dir = tmp.join("home/.claude/projects/repo");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let cwd = repo.to_string_lossy().to_string();
+        let l1 = json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z",
+            "message":{"content":"pagá con 4111-1111-1111-1111 08/28 456 por favor"}});
+        let l2 = json!({"type":"assistant","timestamp":"2026-12-05T10:00:05Z",
+            "message":{"content":[{"type":"text","text":"Recibido."}]}});
+        std::fs::write(claude_dir.join("s.jsonl"), format!("{l1}\n{l2}\n")).unwrap();
+
+        let home = tmp.join("home");
+        let dir = tmp.join("memory");
+        let cfg = config(&tmp);
+        if use_cloud {
+            let cloud = |_: &str, input: &str| {
+                assert!(input.contains("<hidden card>"), "{input}");
+                assert!(!input.contains("4111"), "{input}");
+                assert!(!input.contains("08/28"), "{input}");
+                assert!(!input.contains("456"), "{input}");
+                Some(Reply {
+                    provider: "groq",
+                    text: "nothing".into(),
+                })
+            };
+            let mut d = deps(&home, &never);
+            d.cloud = Some(&cloud);
+            assert_eq!(run(&dir, &cfg, &d).unwrap().blocks, 1);
+        } else {
+            let (base, seen) = fake_server(vec![completion("nothing")]);
+            let start = move |_: &Sessions, _: &Path| -> Result<Backend> {
+                Ok(Backend {
+                    base: base.clone(),
+                    server: None,
+                })
+            };
+            assert_eq!(run(&dir, &cfg, &deps(&home, &start)).unwrap().blocks, 1);
+            let sent = seen.lock().unwrap()[0].clone();
+            assert!(sent.contains("<hidden card>"), "{sent}");
+            assert!(!sent.contains("4111"), "{sent}");
+            assert!(!sent.contains("08/28"), "{sent}");
+            assert!(!sent.contains("456"), "{sent}");
+        }
+    }
 }
 
 #[test]
@@ -898,7 +952,7 @@ fn reread_recognizes_censored_and_truncated_messages_and_grown_replies() {
     let last_call = calls.last().unwrap();
     assert!(last_call.contains("Ampliación nueva"));
     assert!(!last_call.contains("Parte inicial."), "{last_call}");
-    assert!(!last_call.contains("[secret]"), "{last_call}");
+    assert!(!last_call.contains("<hidden key>"), "{last_call}");
     assert!(!last_call.contains("gigante"), "{last_call}");
 }
 

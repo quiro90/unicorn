@@ -5,11 +5,11 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
 ## Flujo
 
 1. **Ruteo** (`query.rs`): `symbol` (1 a 3 identificadores; solo la definición), `mixed` (un identificador exacto más palabras) y `text`. La superficie de herramientas usa `text`; `ARCHIVO#nombre` usa `symbol`.
-2. **Candidatos y fragmentos:** `walk.rs` recorre (filtros y exclusiones fijas); `corpus.rs` carga los archivos (del disco con `content::load`, que convierte los documentos a Markdown y lee las entradas de comprimidos, o del índice más el disco para los desactualizados). `walk.rs` suma las entradas de cada comprimido como archivos virtuales (`SourceFile.inside`) con los mismos filtros; una raíz puede apuntar dentro de uno (`backup.zip/src`); `prefilter.rs` los preselecciona con el índice sin perder ninguno que el regex aceptaría; `chunk.rs` los parte.
+2. **Candidatos y fragmentos:** `walk.rs` recorre (filtros y [exclusiones](cli.md#salida-por-etapas-runpage-budgetrs)); `corpus.rs` carga los archivos (del disco con `content::load`, que convierte los documentos a Markdown y lee las entradas de comprimidos, o del índice más el disco para los desactualizados). `walk.rs` suma las entradas de cada comprimido como archivos virtuales (`SourceFile.inside`) con los mismos filtros; una raíz puede apuntar dentro de uno (`backup.zip/src`); `prefilter.rs` los preselecciona con el índice sin perder ninguno que el regex aceptaría; `chunk.rs` los parte.
 3. **Scoring** léxico (`score.rs`, `retrieve.rs`), más la semántica si corre.
 4. **Relación y omisión** sobre la salida de la herramienta (`run/analyze.rs`, abajo).
 5. **MMR** (`mmr.rs`, λ 0.7) diversifica; `fuse.rs` es RRF (semántica y fusión web) y el orden estable por puntaje (`sort_by_score`).
-6. **Respuesta de `admin eval`** (`context.rs::build_context`): lo que entra en el presupuesto; un contenedor que no cabe sale con firma y miembros (`container.rs`). La superficie de herramientas no lo usa: arma su salida en `run/page.rs`.
+6. **Respuesta de `admin eval`** (`context.rs::build_context`): lo que entra en el presupuesto; un contenedor que no cabe sale con firma y miembros (`container.rs`). La superficie de herramientas no lo usa: arma su salida en `run/page/`.
 
 ## Ranking de la salida de la herramienta (`run/analyze.rs`)
 

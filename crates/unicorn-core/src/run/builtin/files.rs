@@ -10,9 +10,10 @@ use super::super::args::{self, Arg};
 use super::super::found::{Found, Output, tidy_path};
 use super::super::glob;
 use super::super::tool::Tool;
-use super::{Scope, engine, ignored, parse_num, split_ps_list};
+use super::{Reach, Scope, engine, ignored, parse_num, split_ps_list};
 use crate::config::Run;
 use crate::content::{self, Target, archive};
+use crate::exclude::Exclusions;
 
 /// Una condición de `find`.
 #[derive(Debug)]
@@ -249,13 +250,21 @@ struct Visit {
 }
 
 /// El recorrido del disco; cada comprimido suma sus entradas justo después de él.
-fn disk_visits(root: &Path, l: &Listing) -> Box<dyn Iterator<Item = Visit>> {
+fn disk_visits(
+    root: &Path,
+    l: &Listing,
+    exclusions: &Exclusions,
+) -> Box<dyn Iterator<Item = Visit>> {
     let mut walk = WalkBuilder::new(root);
     walk.standard_filters(false)
         .hidden(!l.hidden)
         .sort_by_file_path(|a, b| a.cmp(b))
         .max_depth(l.max_depth);
-    walk.filter_entry(|e| e.file_name() != ".git" && e.file_name() != ".unicorn");
+    let exclusions = exclusions.clone();
+    walk.filter_entry(move |e| {
+        let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+        e.depth() == 0 || !exclusions.hides(e.path(), is_dir)
+    });
     Box::new(walk.build().flatten().flat_map(|e| {
         let is_dir = e.file_type().is_some_and(|t| t.is_dir());
         let size = e.metadata().map_or(0, |m| m.len());
@@ -325,8 +334,14 @@ fn archive_visits(archive: &Path, prefix: &str, base: &Path, depth: usize) -> Ve
 }
 
 /// `find`, `ls` o `Get-ChildItem` con el motor interno.
-pub fn files(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run) -> Result<Output> {
-    files_in(tool, parsed, cwd, run, None)
+pub fn files(
+    tool: Tool,
+    parsed: &[Arg],
+    cwd: &Path,
+    run: &Run,
+    exclusions: &Exclusions,
+) -> Result<Output> {
+    files_in(tool, parsed, cwd, run, Reach::Walk(exclusions))
 }
 
 /// El mismo listado, solo con lo que hay dentro de los comprimidos de `opaque` (los documentos
@@ -342,7 +357,7 @@ pub fn files_opaque(
     if !matches!(tool, Tool::Find | Tool::Ls | Tool::GetChildItem) {
         return None;
     }
-    let out = files_in(tool, parsed, cwd, run, Some(opaque)).ok()?;
+    let out = files_in(tool, parsed, cwd, run, Reach::Only(opaque)).ok()?;
     (!out.found.is_empty()).then_some(out)
 }
 
@@ -363,15 +378,10 @@ pub fn files_scope(tool: Tool, parsed: &[Arg]) -> Option<Scope> {
     })
 }
 
-/// El listado del alcance o, con `candidates`, solo lo que hay dentro de esos comprimidos.
-fn files_in(
-    tool: Tool,
-    parsed: &[Arg],
-    cwd: &Path,
-    run: &Run,
-    candidates: Option<&[PathBuf]>,
-) -> Result<Output> {
-    let keep = |p: &Path| candidates.is_none() || archive::split(&p.to_string_lossy()).is_some();
+/// El listado del alcance o, con [`Reach::Only`], solo lo que hay dentro de esos comprimidos.
+fn files_in(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run, reach: Reach) -> Result<Output> {
+    let everything = matches!(reach, Reach::Walk(_));
+    let keep = |p: &Path| everything || archive::split(&p.to_string_lossy()).is_some();
     let mut notes = vec![];
     let l = match tool {
         Tool::Find => find_spec(parsed, &mut notes),
@@ -396,9 +406,9 @@ fn files_in(
             Target::Entry { archive, name } => {
                 Box::new(archive_visits(&archive, &name, &root_path, 0).into_iter())
             }
-            Target::Disk(_) => match candidates {
-                Some(c) => Box::new(candidate_visits(&root_path, c).into_iter()),
-                None => disk_visits(&root_path, &l),
+            Target::Disk(_) => match reach {
+                Reach::Only(c) => Box::new(candidate_visits(&root_path, c).into_iter()),
+                Reach::Walk(exclusions) => disk_visits(&root_path, &l, exclusions),
             },
         };
         let mut pruned: Vec<PathBuf> = vec![];

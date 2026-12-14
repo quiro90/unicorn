@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::store::{self, Store};
+use crate::exclude::Exclusions;
 
 /// Espera máxima por la base: si otro proceso escribe, la línea no sale y la respuesta no se
 /// demora.
@@ -40,6 +41,8 @@ pub struct Request<'a> {
     pub also: &'a str,
     /// `true` si la ruta o el texto de un candidato tienen que ver con la búsqueda.
     pub relates: &'a dyn Fn(&str, &str) -> bool,
+    /// Lo que no se muestra al explorar: la memoria lo conoce igual, la línea no lo nombra.
+    pub exclusions: &'a Exclusions,
     /// Archivos sugeridos como máximo (`[output] often_used_max`); 0 apaga la sugerencia.
     pub max_shown: usize,
     /// Lo que ya se le sugirió a este agente en la ventana de la memoria corta (relativo a la
@@ -66,6 +69,7 @@ fn suggestion_in(dir: &Path, req: &Request) -> Option<(String, Vec<String>)> {
             && !req.suggested_before.contains(&candidate)
             && !fresh.contains(&candidate)
             && !req.also.contains(&candidate)
+            && !req.exclusions.hides(&root.join(&candidate), false)
         {
             fresh.push(candidate);
         }
@@ -191,6 +195,7 @@ mod tests {
             fingerprint: &[],
             also: "",
             relates: &mentions_token,
+            exclusions: &Exclusions::new(&[], &root),
             max_shown: MAX_SHOWN,
             suggested_before: &[],
         };
@@ -210,6 +215,7 @@ mod tests {
             fingerprint: &[],
             also: "",
             relates: &mentions_token,
+            exclusions: &Exclusions::new(&[], &root),
             max_shown: MAX_SHOWN,
             suggested_before: &[],
         };
@@ -223,6 +229,24 @@ mod tests {
     }
 
     #[test]
+    fn an_excluded_file_is_not_suggested() {
+        let tmp = TempPath::new("mem-suggest-excluded");
+        let (root, dir) = fixture(&tmp);
+        let shown = vec!["ws.rs".to_owned()];
+        let req = Request {
+            cwd: &root,
+            shown: &shown,
+            fingerprint: &[],
+            also: "",
+            relates: &mentions_token,
+            exclusions: &Exclusions::new(&["auth.rs".to_owned()], &root),
+            max_shown: MAX_SHOWN,
+            suggested_before: &[],
+        };
+        assert!(suggestion_in(&dir, &req).is_none());
+    }
+
+    #[test]
     fn nothing_without_a_base_or_when_the_file_is_already_shown() {
         let tmp = TempPath::new("mem-suggest-none");
         let (root, dir) = fixture(&tmp);
@@ -233,6 +257,7 @@ mod tests {
             fingerprint: &[],
             also: "",
             relates: &mentions_token,
+            exclusions: &Exclusions::new(&[], &root),
             max_shown: MAX_SHOWN,
             suggested_before: &[],
         };
@@ -255,6 +280,7 @@ mod tests {
             fingerprint: &[],
             also: "",
             relates: &mentions_token,
+            exclusions: &Exclusions::new(&[], &root),
             max_shown: MAX_SHOWN,
             suggested_before: &[],
         };

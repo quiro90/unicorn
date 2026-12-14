@@ -24,10 +24,9 @@ const HALF_LIFE: f64 = 200.0;
 const FLOOR: f64 = 1.0;
 /// Lo más que suma que `recall` lo muestre, por muchas veces que sea (menos que usarlo o ampliarlo).
 const MAX_RETRIEVED: f64 = 1.0;
-/// Topes de lo que se guarda de una nota (un modelo chico a veces se extiende).
+/// Topes de las etiquetas de una nota. Las líneas no tienen tope: son el contenido, y cortarlas
+/// pierde en qué quedó la idea. La brevedad se pide en el prompt.
 pub(super) const MAX_TITLE: usize = 200;
-pub(super) const MAX_LINE: usize = 400;
-const MAX_LINES: usize = 30;
 const MAX_TAGS: usize = 12;
 /// Tags que junta un tema como mucho.
 const MAX_TOPIC_TAGS: usize = 30;
@@ -98,8 +97,7 @@ pub struct Saved {
 
 /// Guarda la nota en el tema que corresponde del proyecto y registra el evento de ampliación.
 pub fn save(c: &Connection, project: i64, mut new: NewNote, join: f32) -> Result<Saved> {
-    clamp(&mut new.note);
-    new.line_vectors.truncate(new.note.lines.len());
+    clamp_labels(&mut new.note);
     let tags = normalized(&new.note.tags);
     let best = candidates(c, project)?
         .into_iter()
@@ -366,16 +364,12 @@ fn normalized(tags: &[String]) -> Vec<String> {
     out
 }
 
-fn clamp(note: &mut Note) {
+fn clamp_labels(note: &mut Note) {
     cut(&mut note.title, MAX_TITLE);
-    note.lines.truncate(MAX_LINES);
-    for l in &mut note.lines {
-        cut(l, MAX_LINE);
-    }
     note.tags.truncate(MAX_TAGS);
 }
 
-/// Recorta `s` a `max` caracteres (no bytes). Lo usan `clamp` y las correcciones (`edit`).
+/// Recorta `s` a `max` caracteres (no bytes). Lo usan `clamp_labels` y las correcciones (`edit`).
 pub(super) fn cut(s: &mut String, max: usize) {
     if let Some((i, _)) = s.char_indices().nth(max) {
         s.truncate(i);
@@ -671,7 +665,7 @@ pub(super) mod tests {
             .unwrap()
             .topic;
         let filler = "x".repeat(390);
-        let lines: Vec<&str> = std::iter::repeat_n(filler.as_str(), MAX_LINES).collect();
+        let lines: Vec<&str> = std::iter::repeat_n(filler.as_str(), 30).collect();
         for i in 0..40 {
             // umbral imposible: cada nota abre su tema
             s.write(|c| {
@@ -715,17 +709,22 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn notes_are_clamped() {
-        let mut n = Note {
-            title: "t".repeat(500),
-            lines: vec!["l".repeat(900); 50],
-            tags: vec!["a".into(); 20],
-            ..Note::default()
-        };
-        clamp(&mut n);
-        assert_eq!(n.title.chars().count(), MAX_TITLE);
-        assert_eq!(n.lines.len(), MAX_LINES);
-        assert_eq!(n.lines[0].chars().count(), MAX_LINE);
-        assert_eq!(n.tags.len(), MAX_TAGS);
+    fn lines_are_saved_whole_and_only_labels_are_clamped() {
+        let (_tmp, mut s, p) = store("sess-topics-whole");
+        let long = format!("{} y quedó decidido.", "á".repeat(900));
+        let lines = vec![long.as_str(); 50];
+        let title = "t".repeat(500);
+        let tags: Vec<String> = (0..20).map(|i| format!("tag{i}")).collect();
+        let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+        let n = new(&title, &lines, &tags, Some([1.0, 0.0]), "s1");
+        let topic = s.write(|c| save(c, p, n, JOIN)).unwrap().topic;
+        let v = view(s.conn(), topic).unwrap().unwrap();
+        assert_eq!(v.title.chars().count(), MAX_TITLE);
+        assert_eq!(v.tags.len(), MAX_TAGS);
+        assert_eq!(v.notes[0].lines.len(), 50);
+        assert!(v.notes[0].lines.iter().all(|l| l.text == long));
+        let sql = "SELECT COUNT(*) FROM lines WHERE vector IS NOT NULL";
+        let with_vector: i64 = s.conn().query_row(sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(with_vector, 50);
     }
 }

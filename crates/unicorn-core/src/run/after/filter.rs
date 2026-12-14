@@ -2,14 +2,13 @@
 //! ya vio hace poco.
 use std::collections::BTreeMap;
 
-use super::super::found::{Found, Output};
+use super::super::found::Output;
 use crate::memory::recent::{Kind, Recent};
 
 /// Carpetas de dependencias, de compilación o de herramientas: casi nunca son lo que se busca y
 /// llenan la salida.
 const NOISE_DIRS: &[&str] = &[
     "node_modules",
-    ".git",
     "target",
     "__pycache__",
     ".venv",
@@ -62,35 +61,4 @@ pub(super) fn drop_shown(out: &mut Output, recent: &Recent) -> (usize, Option<u6
     };
     let left = out.found.retain_paths(&mut unseen);
     (left, youngest)
-}
-
-/// Las rutas que quedaron a la vista en `body`: enteras o como ejemplo de su carpeta
-/// (`src/a/ (12): x.rs, y.rs, …`). De las coincidencias cuenta el archivo.
-pub(super) fn shown_paths(out: &Output, body: &str) -> Vec<String> {
-    let groups: Vec<(&str, Vec<&str>)> = body
-        .lines()
-        .filter_map(|l| {
-            let (dir, rest) = l.split_once("/ (")?;
-            let (_, names) = rest.split_once("): ")?;
-            Some((dir, names.split(", ").collect()))
-        })
-        .collect();
-    let in_group = |path: &str| {
-        let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));
-        groups.iter().any(|(d, names)| {
-            (*d == dir || dir.starts_with(&format!("{d}/"))) && names.contains(&name)
-        })
-    };
-    // los grupos por carpeta solo existen en listas de rutas
-    let grouped = matches!(out.found, Found::Files(_));
-    let mut paths: Vec<String> = out
-        .found
-        .paths()
-        .into_iter()
-        .filter(|p| body.contains(p) || (grouped && in_group(p)))
-        .map(str::to_owned)
-        .collect();
-    paths.sort();
-    paths.dedup();
-    paths
 }

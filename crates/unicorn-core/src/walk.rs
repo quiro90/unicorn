@@ -1,5 +1,5 @@
-//! Enumeración de archivos: `.gitignore` (sin exigir repo), ocultos fuera,
-//! exclusiones sensibles fijas y filtros `--include`/`--exclude`. Un comprimido suma sus
+//! Enumeración de archivos: `.gitignore` (sin exigir repo), ocultos y
+//! filtros `--include`/`--exclude`. Un comprimido suma sus
 //! entradas como archivos virtuales (`backup.zip/src/a.rs`).
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -12,6 +12,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{Match, WalkBuilder, WalkState};
 
 use crate::content::{self, Target, archive};
+use crate::exclude::Exclusions;
 use crate::model::{Filters, Query};
 
 #[derive(Debug, Clone)]
@@ -81,29 +82,6 @@ fn display_path(path: &Path, cwd: Option<&Path>) -> String {
     abs.to_string_lossy().replace('\\', "/")
 }
 
-fn is_excluded_dir(name: &str) -> bool {
-    name == ".git" || name == ".unicorn"
-}
-
-/// Archivos sensibles que nunca se leen (sin flag para desactivarlo).
-pub fn is_sensitive_file(name: &str) -> bool {
-    let n = name.to_lowercase();
-    n == ".env"
-        || n.starts_with(".env.")
-        || [".pem", ".key", ".p12", ".pfx", ".keystore"]
-            .iter()
-            .any(|e| n.ends_with(e))
-        || n.starts_with("id_rsa")
-        || n.starts_with("id_ed25519")
-        || n.starts_with("credentials")
-}
-
-/// La ruta pasa por `.git` o `.unicorn`, que nunca se leen.
-pub(crate) fn path_has_excluded_dir(p: &Path) -> bool {
-    p.components()
-        .any(|c| matches!(c, Component::Normal(s) if is_excluded_dir(&s.to_string_lossy())))
-}
-
 pub(crate) fn to_slash(p: &Path) -> String {
     p.components()
         .filter_map(|c| match c {
@@ -137,7 +115,7 @@ pub fn split_list(v: &str) -> Vec<String> {
 }
 
 /// `rel` relativa a `root` comparando componentes (sin distinguir mayúsculas en Windows).
-fn strip_root(abs: &Path, root: &Path) -> Option<String> {
+pub(crate) fn strip_root(abs: &Path, root: &Path) -> Option<String> {
     let mut a = abs.components();
     for r in root.components() {
         let x = a.next()?;
@@ -393,6 +371,7 @@ struct Scan<'a> {
     /// La raíz es un archivo suelto: su ruta relativa es su nombre.
     root_is_file: bool,
     filter: &'a UserFilter,
+    exclusions: &'a Exclusions,
     stats: &'a FilterStats,
     cwd: Option<&'a Path>,
     deadline: Option<Instant>,
@@ -405,9 +384,6 @@ impl Scan<'_> {
             return None;
         }
         let path = entry.path();
-        if is_sensitive_file(&entry.file_name().to_string_lossy()) {
-            return None;
-        }
         let rel = if self.root_is_file {
             path.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -432,11 +408,9 @@ impl Scan<'_> {
     }
 }
 
-/// Los directorios `.git`/`.unicorn` nunca se recorren.
-fn is_excluded_entry(e: &ignore::DirEntry) -> bool {
-    e.depth() > 0
-        && e.file_type().is_some_and(|t| t.is_dir())
-        && is_excluded_dir(&e.file_name().to_string_lossy())
+/// La entrada está excluida. La raíz no se juzga: alguien la nombró.
+fn is_excluded_entry(e: &ignore::DirEntry, exclusions: &Exclusions) -> bool {
+    e.depth() > 0 && exclusions.hides(e.path(), e.file_type().is_some_and(|t| t.is_dir()))
 }
 
 /// Recorre una raíz en paralelo (el orden de salida no está definido).
@@ -458,7 +432,7 @@ fn scan_root(root: &Path, hidden: bool, scan: &Scan) -> Vec<SourceFile> {
                     scan.stats.partial.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
                 }
-                if is_excluded_entry(&entry) {
+                if is_excluded_entry(&entry, scan.exclusions) {
                     return WalkState::Skip;
                 }
                 if entry.depth() > 0
@@ -495,7 +469,6 @@ fn expand(file: &SourceFile, named: bool, prefix: &str, scan: &Scan) -> Vec<Sour
     };
     listing
         .under(prefix)
-        .filter(|e| !is_sensitive_file(e.name.rsplit('/').next().unwrap_or(&e.name)))
         .map(|e| SourceFile {
             abs: file.abs.join(&e.name),
             rel: format!("{}/{}", file.rel, e.name),
@@ -508,6 +481,7 @@ fn expand(file: &SourceFile, named: bool, prefix: &str, scan: &Scan) -> Vec<Sour
                 readable: !listing.names_only,
             }),
         })
+        .filter(|f| !scan.exclusions.hides(&f.abs, false))
         .filter(|f| scan.filter.allows(&f.rel, scan.stats))
         .collect()
 }
@@ -539,6 +513,7 @@ pub fn opaque_files(
     hidden: bool,
     ignore: bool,
     max_depth: Option<usize>,
+    exclusions: &Exclusions,
 ) -> Vec<PathBuf> {
     let Some((first, rest)) = roots.split_first() else {
         return vec![];
@@ -556,7 +531,10 @@ pub fn opaque_files(
         .parents(ignore)
         .require_git(false)
         .max_depth(max_depth)
-        .filter_entry(|e| !is_excluded_entry(e));
+        .filter_entry({
+            let exclusions = exclusions.clone();
+            move |e| !is_excluded_entry(e, &exclusions)
+        });
     let (tx, rx) = mpsc::channel();
     builder.build_parallel().run(|| {
         let tx = tx.clone();
@@ -608,6 +586,8 @@ pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
         entries: AtomicUsize::new(0),
         partial: AtomicBool::new(false),
     };
+    let exclusions = q.exclusions.clone().unwrap_or_else(Exclusions::defaults);
+    let exclusions = exclusions.naming(&q.paths);
     let multi_root = q.paths.len() > 1;
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut files = Vec::new();
@@ -621,9 +601,6 @@ pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
             Target::Entry { archive, name } => Some((archive, name)),
             Target::Missing => bail!("path does not exist: {}", root.display()),
         };
-        if path_has_excluded_dir(root) {
-            continue;
-        }
         let root_abs = normalize(&std::path::absolute(root).unwrap_or_else(|_| root.clone()));
         let (filter, norm) = UserFilter::new(&patterns, &root_abs, &cwd_or_dot)?;
         for (a, b) in applied.iter_mut().zip(norm) {
@@ -635,6 +612,7 @@ pub fn walk_all(q: &Query, deadline: Option<Instant>) -> Result<Walked> {
             root,
             root_is_file: root.is_file(),
             filter: &filter,
+            exclusions: &exclusions,
             stats: &stats,
             cwd: cwd.as_deref(),
             deadline,
@@ -705,7 +683,8 @@ mod tests {
         let root = crate::test_util::TempPath::new("walk-any-opaque");
         fs_write(&root.join("src/a.rs"), "fn a() {}");
         let roots = [root.to_path_buf()];
-        assert!(opaque_files(&roots, false, true, None).is_empty());
+        let skip = Exclusions::defaults();
+        assert!(opaque_files(&roots, false, true, None, &skip).is_empty());
         // un docx en una carpeta ignorada: rg no lo ve, find sí
         fs_write(
             &root.join(".gitignore"),
@@ -713,16 +692,16 @@ mod tests {
 ",
         );
         fs_write(&root.join("out/informe.docx"), "x");
-        assert!(opaque_files(&roots, false, true, None).is_empty());
+        assert!(opaque_files(&roots, false, true, None, &skip).is_empty());
         assert_eq!(
-            opaque_files(&roots, false, false, None),
+            opaque_files(&roots, false, false, None, &skip),
             [root.join("out").join("informe.docx")]
         );
         // profundidad: `ls` (1) no baja a `out/`
-        assert!(opaque_files(&roots, false, false, Some(1)).is_empty());
+        assert!(opaque_files(&roots, false, false, Some(1), &skip).is_empty());
         fs_write(&root.join("backup.tgz"), "x");
         assert_eq!(
-            opaque_files(&roots, false, true, Some(1)),
+            opaque_files(&roots, false, true, Some(1), &skip),
             [root.join("backup.tgz")]
         );
     }
@@ -733,31 +712,118 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_names() {
-        for n in [
+    fn formerly_sensitive_files_are_walked_and_read() {
+        let root = crate::test_util::TempPath::new("walk-formerly-sensitive");
+        let files = [
             ".env",
             ".env.local",
-            "a.pem",
-            "x.KEY",
+            ".env.example",
+            "cert.pem",
+            "dev.key",
             "id_rsa",
-            "id_rsa.pub",
-            "id_ed25519",
             "credentials.json",
-            "s.p12",
-            "s.pfx",
-            "a.keystore",
-        ] {
-            assert!(is_sensitive_file(n), "{n}");
+        ];
+        for name in files {
+            fs_write(&root.join(name), "contenido");
         }
-        for n in ["main.rs", "environment.rs", "keyboard.rs", "monkey.txt"] {
-            assert!(!is_sensitive_file(n), "{n}");
+        // `.git` y `.unicorn` están entre las exclusiones por defecto
+        fs_write(&root.join(".git/config"), "core");
+        fs_write(&root.join(".unicorn/state"), "state");
+
+        let mut q = Query::new("");
+        q.paths = vec![root.to_path_buf()];
+        q.hidden = true;
+        let walked = walk_all(&q, None).unwrap();
+        let rels: Vec<&str> = walked.files.iter().map(|f| f.rel.as_str()).collect();
+        for name in files {
+            assert!(rels.contains(&name), "falta {name} en {rels:?}");
         }
+        assert!(
+            !rels
+                .iter()
+                .any(|r| r.starts_with(".git/") || r.starts_with(".unicorn/")),
+            "no debe entrar en .git ni .unicorn: {rels:?}"
+        );
+
+        // lectura directa apuntando a `.env`
+        let mut direct = Query::new("");
+        direct.paths = vec![root.join(".env")];
+        let direct_walked = walk_all(&direct, None).unwrap();
+        assert_eq!(direct_walked.files.len(), 1);
+        assert_eq!(direct_walked.files[0].rel, ".env");
     }
 
     #[test]
-    fn excluded_dirs_in_path() {
-        assert!(path_has_excluded_dir(Path::new("a/.git/b")));
-        assert!(!path_has_excluded_dir(Path::new("a/git/b")));
+    fn gitignore_still_applies_to_env_in_broad_walk_but_not_direct_read() {
+        let root = crate::test_util::TempPath::new("walk-gitignore-env");
+        fs_write(&root.join(".gitignore"), ".env\n");
+        fs_write(&root.join(".env"), "PORT=8080\n");
+        fs_write(&root.join("app.rs"), "fn main() {}\n");
+
+        let mut broad = Query::new("");
+        broad.paths = vec![root.to_path_buf()];
+        broad.hidden = true;
+        let rels: Vec<String> = walk_all(&broad, None)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.rel)
+            .collect();
+        assert!(!rels.iter().any(|r| r == ".env"), "{rels:?}");
+        assert!(rels.iter().any(|r| r == "app.rs"), "{rels:?}");
+
+        let mut direct = Query::new("");
+        direct.paths = vec![root.join(".env")];
+        let direct_walked = walk_all(&direct, None).unwrap();
+        assert_eq!(direct_walked.files.len(), 1);
+        assert_eq!(direct_walked.files[0].rel, ".env");
+    }
+
+    #[test]
+    fn archive_exposes_env_and_key_entries() {
+        use std::io::Write;
+        let root = crate::test_util::TempPath::new("walk-archive-env");
+        let zip_path = root.join("bundle.zip");
+        std::fs::create_dir_all(&*root).unwrap();
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut w = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file(".env", opts).unwrap();
+        w.write_all(b"PORT=3000\n").unwrap();
+        w.start_file("app.key", opts).unwrap();
+        w.write_all(b"dummy\n").unwrap();
+        w.finish().unwrap();
+
+        let mut q = Query::new("");
+        q.paths = vec![zip_path];
+        let rels: Vec<String> = walk_all(&q, None)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.rel)
+            .collect();
+        assert!(rels.iter().any(|r| r.ends_with("/.env")), "{rels:?}");
+        assert!(rels.iter().any(|r| r.ends_with("/app.key")), "{rels:?}");
+    }
+
+    #[test]
+    fn a_named_folder_is_walked_even_if_it_is_excluded() {
+        let root = crate::test_util::TempPath::new("walk-named-excluded");
+        fs_write(&root.join(".git/config"), "core");
+        fs_write(&root.join("dist/a.rs"), "fn a() {}");
+        fs_write(&root.join("src/b.rs"), "fn b() {}");
+        let walk = |path: &Path, globs: &[&str]| -> Vec<String> {
+            let globs: Vec<String> = globs.iter().map(|g| g.to_string()).collect();
+            let mut q = Query::new("");
+            q.paths = vec![path.to_path_buf()];
+            q.exclusions = Some(Exclusions::new(&globs, &root));
+            let files = walk_all(&q, None).unwrap().files;
+            files.into_iter().map(|f| f.rel).collect()
+        };
+        assert_eq!(walk(&root, &["dist/", ".git/"]), ["src/b.rs"]);
+        assert_eq!(walk(&root.join(".git"), &["dist/", ".git/"]), ["config"]);
+        // nada queda fijo: sin exclusiones se recorre todo
+        assert_eq!(walk(&root, &[]).len(), 3);
     }
 }
 

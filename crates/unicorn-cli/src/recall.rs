@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use unicorn_core::calendar;
+use unicorn_core::memory::recent::Recent;
 use unicorn_core::memory::sessions::recall::{Query, recall};
 use unicorn_core::neural::{Model, embed};
 
@@ -55,7 +56,8 @@ pub fn run(a: RecallArgs) -> Result<String> {
         session: &session,
         limits: config.recall,
     };
-    Ok(recall(&dir, &query, &vector, now))
+    let recent = Recent::load(&start, config.memory.recent_secs);
+    Ok(recall(&dir, &query, &vector, recent, now))
 }
 
 /// Los días de `--since` y `--until`, los dos incluidos; los errores van en inglés porque los

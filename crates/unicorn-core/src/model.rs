@@ -126,12 +126,15 @@ pub struct Query {
     pub web: Vec<String>,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
+    /// Lo que no se recorre (`[search] exclude`); `None` = las de por defecto.
+    #[serde(skip)]
+    pub exclusions: Option<crate::exclude::Exclusions>,
     /// Plazo de la búsqueda de contenido (`--timeout`): al vencerse, lo leído y `partial`.
     #[serde(skip)]
     pub deadline: Option<std::time::Instant>,
     pub context: Option<String>,
     pub expansion: QueryExpansion,
-    /// Recorrer archivos y carpetas ocultos (por defecto sí; `.git`, `.unicorn` y sensibles siempre fuera).
+    /// Recorrer archivos y carpetas ocultos (por defecto sí).
     pub hidden: bool,
     pub limits: Limits,
     /// Usa el índice (`.unicorn/index.db`) si existe; `false` fuerza la búsqueda directa.
@@ -170,6 +173,7 @@ impl Query {
             web: vec![],
             include: vec![],
             exclude: vec![],
+            exclusions: None,
             deadline: None,
             context: None,
             expansion: QueryExpansion::default(),

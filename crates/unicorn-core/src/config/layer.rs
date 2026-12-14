@@ -39,8 +39,8 @@ struct RawSearch {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRecall {
-    topics: Option<usize>,
-    tokens: Option<usize>,
+    points: Option<usize>,
+    extracts: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -306,8 +306,8 @@ impl Config {
             },
             search: search(raw.search, d.search),
             recall: Recall {
-                topics: raw.recall.topics.unwrap_or(d.recall.topics),
-                tokens: raw.recall.tokens.unwrap_or(d.recall.tokens),
+                points: raw.recall.points.unwrap_or(d.recall.points),
+                extracts: raw.recall.extracts.unwrap_or(d.recall.extracts),
             },
             semantic: semantic(raw.semantic.unwrap_or_default(), d.semantic)?,
             run: Run {

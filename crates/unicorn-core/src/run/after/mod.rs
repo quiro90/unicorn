@@ -5,7 +5,8 @@
 //! Interviene si entiende la salida: la mayoría de sus líneas son `archivo:línea:texto`
 //! (`grep`, `rg`, `Select-String`) o una ruta por línea (`find`, `Get-ChildItem -Name`,
 //! `% FullName`), y las rutas existen. Las demás líneas (encabezados del script, otra salida)
-//! van tal cual, arriba. Según el tamaño (`output.min_tokens`):
+//! van tal cual, arriba. Lo de `[search] exclude` sale siempre, salvo que el comando lo nombre. Según
+//! el tamaño (`output.min_tokens`):
 //!
 //! - **Hasta `min_tokens`:** solo reordena. Las mismas líneas, lo más relacionado primero y lo ya
 //!   visto o de carpetas de dependencias al final; sin extractos ni recortes, que la harían
@@ -34,14 +35,15 @@ use regex::Regex;
 use super::analyze::{self, Intent};
 use super::found::{Found, Hit, Output};
 use super::page;
-use super::{exclude, strikes};
+use super::strikes;
 use crate::budget::Proportional;
 use crate::config::Config;
-use crate::memory::recent::{Kind, Recent};
+use crate::exclude::Exclusions;
+use crate::memory::recent::{Kind, Recent, ago};
 use crate::tokens::{chars_for, tokens_for};
-use filter::{drop_shown, hide_noise, noise_dir, shown_paths};
+use filter::{drop_shown, hide_noise, noise_dir};
 use paths::{by_topic, paths_page};
-use shape::{Form, Shaped, named_dirs, shape};
+use shape::{Form, Shaped, named_dirs, shape, words};
 use topic::{command_patterns, topic_words};
 
 /// Lo que corrió la IA y lo que devolvió.
@@ -110,8 +112,15 @@ fn reduce_with(
     if runs_unicorn(ran.command) {
         return None;
     }
-    let lines: Vec<&str> = ran.stdout.lines().collect();
-    let shaped = shape(&lines, ran.cwd, &named_dirs(ran.command, ran.cwd))?;
+    let mut lines: Vec<&str> = ran.stdout.lines().collect();
+    let mut shaped = shape(&lines, ran.cwd, &named_dirs(ran.command, ran.cwd))?;
+    let exclusions = Exclusions::new(&config.search.exclude, ran.cwd).naming(words(ran.command));
+    let hidden = shaped.hide(&exclusions);
+    if shaped.rows.is_empty() {
+        // el comando apuntaba a lo excluido sin nombrarlo: no hay otra cosa que mostrar
+        return None;
+    }
+    lines.retain(|l| !hidden.contains(l.trim_end_matches(['\r', '\0'])));
     let job = Job {
         ran,
         config,
@@ -126,7 +135,7 @@ fn reduce_with(
         _ => Proportional::list_ceiling(&config.output, job.tokens_before),
     };
     let page = match budget {
-        None => reorder(&job, &shaped, &recent)?,
+        None => reorder(&job, &shaped, &recent, !hidden.is_empty())?,
         Some(budget) => shrink(&job, shaped, &lines, &recent, store, budget)?,
     };
     recent.remember(Kind::Shown, &page.shown);
@@ -159,8 +168,8 @@ struct Page {
 
 /// Las mismas líneas en otro orden: archivos por relevancia (las líneas de un archivo, juntas y
 /// en su orden), y al final lo que este agente ya vio y lo de carpetas de dependencias. `None`
-/// si el orden no cambia.
-fn reorder(job: &Job, shaped: &Shaped, recent: &Recent) -> Option<Page> {
+/// si el orden no cambia y no se sacó nada (`excluded`).
+fn reorder(job: &Job, shaped: &Shaped, recent: &Recent, excluded: bool) -> Option<Page> {
     let mut files = shaped.rows_by_file();
     let ranked = ranked_paths(job, &shaped.out.found);
     let rank = |path: &str| ranked.iter().position(|r| r == path).unwrap_or(usize::MAX);
@@ -171,12 +180,13 @@ fn reorder(job: &Job, shaped: &Shaped, recent: &Recent) -> Option<Page> {
         .iter()
         .flat_map(|(_, rows)| rows.iter().copied())
         .collect();
-    if rows == shaped.rows {
+    if rows == shaped.rows && !excluded {
         return None;
     }
     let mut text = format!(
-        "-- {} reordered by unicorn: most related first, nothing omitted\n",
-        shaped.form.count(rows.len())
+        "-- {} reordered by unicorn: most related first{}\n",
+        shaped.form.count(rows.len()),
+        if excluded { "" } else { ", nothing omitted" }
     );
     text.push_str(&rest_block(&shaped.rest));
     push_lines(&mut text, &rows);
@@ -227,7 +237,6 @@ fn shrink(
     let (form, rows) = (shaped.form, shaped.rows.len());
     let out = &mut shaped.out;
     let hidden = hide_noise(out);
-    exclude::apply(out, &config.search.exclude, ran.cwd);
     // lo que este agente ya vio hace poco sale: si repite, es porque no le alcanzó
     let (left, age) = drop_shown(out, recent);
     let note = age
@@ -257,14 +266,17 @@ fn shrink(
             )
         })
         .flatten();
-    let (body, level) = match (page, age) {
-        (Some((body, level)), _) => (rest + &note + &body, level),
+    let page = match (page, age) {
+        (Some(page), _) => Page {
+            text: rest + &note + &page.text,
+            ..page
+        },
         // todo ya visto: la salida tal cual, que ya trae sus otras líneas
         (None, Some(age)) => as_is(lines, form, budget, age)?,
         (None, None) => return None,
     };
     let (full, stored) = full_output(ran, store)?;
-    let text = header(job, form, rows, &full) + &body;
+    let text = header(job, form, rows, &full) + &page.text;
     // no alcanza con no pesar más: reemplazar la salida solo vale si ahorra
     if tokens_for(text.chars().count()) >= job.tokens_before {
         if stored {
@@ -272,18 +284,14 @@ fn shrink(
         }
         return None;
     }
-    Some(Page {
-        shown: shown_paths(&shaped.out, &body),
-        text,
-        level,
-    })
+    Some(Page { text, ..page })
 }
 
 /// El aviso de que se sacó lo ya visto, con lo que queda.
 fn shown_note(form: Form, left: usize, age: u64) -> String {
     format!(
         "-- already shown {}; showing the {} not shown then\n",
-        page::ago(age),
+        ago(age),
         form.count(left)
     )
 }
@@ -343,12 +351,9 @@ fn page_of(
     config: &Config,
     budget_tokens: usize,
     hid_noise: bool,
-) -> Option<(String, Level)> {
+) -> Option<Page> {
     Some(match &out.found {
-        Found::Lines(hits) => (
-            hits_page(out, hits, patterns, cwd, config, budget_tokens),
-            Level::Ranked,
-        ),
+        Found::Lines(hits) => hits_page(out, hits, patterns, cwd, config, budget_tokens),
         Found::Files(paths) => paths_page(
             out,
             paths,
@@ -364,17 +369,19 @@ fn page_of(
 
 /// La IA ya vio todo lo que se podía mostrar y volvió a pedirlo: la salida tal cual, desde el
 /// principio, hasta el techo.
-fn as_is(lines: &[&str], form: Form, budget: usize, age: u64) -> Option<(String, Level)> {
+fn as_is(lines: &[&str], form: Form, budget: usize, age: u64) -> Option<Page> {
     let mut text = format!(
         "-- all already shown {}: the output as is, up to the limit\n",
-        page::ago(age)
+        ago(age)
     );
-    let room = chars_for(budget);
+    let mut room = chars_for(budget).saturating_sub(text.chars().count());
     let mut shown = 0;
     for line in lines {
-        if text.chars().count() + line.chars().count() + 1 > room {
+        let len = line.chars().count() + 1;
+        if len > room {
             break;
         }
+        room -= len;
         text.push_str(line);
         text.push('\n');
         shown += 1;
@@ -385,7 +392,12 @@ fn as_is(lines: &[&str], form: Form, budget: usize, age: u64) -> Option<(String,
     if shown < lines.len() {
         text.push_str(&format!("-- {} more\n", form.count(lines.len() - shown)));
     }
-    Some((text, Level::Noise))
+    Some(Page {
+        text,
+        level: Level::Noise,
+        // ya estaba anotado: la ventana corre desde que lo vio por primera vez
+        shown: vec![],
+    })
 }
 
 /// El comando ya pasó por Unicorn (lo reescribió el hook o la IA lo escribió así): su salida ya
@@ -405,7 +417,7 @@ fn hits_page(
     cwd: &Path,
     config: &Config,
     budget_tokens: usize,
-) -> String {
+) -> Page {
     let intent = Intent::new(patterns, &[], &[]).configured(config);
     let ranked = analyze::rank_lines(hits, &intent, cwd);
     let o = &config.output;
@@ -417,7 +429,12 @@ fn hits_page(
         tally: &strikes::Tally::NEUTRAL,
         policy: page::Policy::Reduce(budget_tokens),
     };
-    page::lines(&request, hits, &ranked, &[], |_| page::Annex::default()).text
+    let page = page::lines(&request, hits, &ranked, &[], |_| page::Annex::default());
+    Page {
+        text: page.text,
+        level: Level::Ranked,
+        shown: page.shown,
+    }
 }
 
 /// Guarda la salida completa y borra las de más de un día; devuelve su ruta.

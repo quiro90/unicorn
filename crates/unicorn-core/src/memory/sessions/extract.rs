@@ -132,7 +132,7 @@ pub fn parse(markdown: &str) -> Vec<Note> {
             continue;
         }
         // viñetas, citas o `##` sueltos: la línea vale igual
-        let text = line.trim_start_matches(['-', '*', '>', '#', ' ']).trim();
+        let text = without_markers(line);
         if text.is_empty() || is_template(text) {
             continue;
         }
@@ -241,6 +241,25 @@ fn heading(line: &str) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
+/// La línea sin los marcadores del comienzo (`-`, `>`, `#`, `* `). Un `*` es viñeta solo si lo
+/// sigue un espacio: así la negrita que abre la idea (`**Decidido:**`) queda entera.
+fn without_markers(line: &str) -> &str {
+    let mut text = line.trim();
+    loop {
+        let rest = text.trim_start_matches(['-', '>', '#', ' ']);
+        let rest = rest.strip_prefix("* ").unwrap_or(rest);
+        if rest == text {
+            break;
+        }
+        text = rest;
+    }
+    // solo asteriscos (`***`, `*`): un separador, no una idea
+    if text.trim_matches('*').is_empty() {
+        return "";
+    }
+    text
+}
+
 /// La plantilla repetida tal cual (`<topic>`): pasa cuando la conversación contiene el prompt.
 /// Un título propio entre `<…>` no lo es.
 fn is_template(text: &str) -> bool {
@@ -343,6 +362,25 @@ mod tests {
         assert_eq!(
             notes[0].lines,
             vec!["Se propuso esta estructura:", "Se eligió."]
+        );
+    }
+
+    #[test]
+    fn markers_are_dropped_but_the_bold_that_opens_an_idea_stays() {
+        let notes = parse(
+            "# Tema\n- **Decidido:** usar X\n* **Hecho:** Y\n- idea\n* idea\n> idea\n## idea\n-idea\n---\n***\n-",
+        );
+        assert_eq!(
+            notes[0].lines,
+            vec![
+                "**Decidido:** usar X",
+                "**Hecho:** Y",
+                "idea",
+                "idea",
+                "idea",
+                "idea",
+                "idea"
+            ]
         );
     }
 

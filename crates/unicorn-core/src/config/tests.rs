@@ -29,7 +29,7 @@ recent_secs = 60",
     assert_eq!(cfg.web.limits, WebLimits::default());
     assert_eq!(cfg.web.limits.answer_tokens, 1500);
     assert_eq!(cfg.web.limits.answer_content_tokens, 300);
-    assert_eq!(cfg.recall.tokens, 1500);
+    assert_eq!((cfg.recall.points, cfg.recall.extracts), (16, 8));
     assert_eq!(Config::parse(None, None, None).unwrap().web.language, "en");
 }
 
@@ -265,7 +265,7 @@ fn every_bound_accepts_its_edges_and_rejects_outside() {
 fn search_recall_and_semantic_reach_the_config() {
     let user = "[output]\nrelated_max = 0\noften_used_max = 5\n\
                     [search]\ntest_weight = 1\nexclude = [\"dist/\", \"*.min.js\"]\n\
-                    [recall]\ntopics = 1\n[semantic]\nidle_minutes = 0\ntimeout_secs = 4";
+                    [recall]\npoints = 1\n[semantic]\nidle_minutes = 0\ntimeout_secs = 4";
     let cfg = Config::parse(Some(user), None, None).unwrap();
     assert_eq!((cfg.output.related_max, cfg.output.often_used_max), (0, 5));
     assert_eq!(cfg.search.test_weight, 1.0);
@@ -274,12 +274,16 @@ fn search_recall_and_semantic_reach_the_config() {
     assert_eq!(
         cfg.recall,
         Recall {
-            topics: 1,
-            tokens: 1500
+            points: 1,
+            extracts: 8
         }
     );
     assert_eq!(cfg.semantic.engine_idle(), None);
     assert_eq!(cfg.semantic.timeout, Duration::from_secs(4));
+    // las claves del formato anterior no valen
+    for old in ["topics = 3", "tokens = 1500"] {
+        assert!(Config::parse(Some(&format!("[recall]\n{old}")), None, None).is_err());
+    }
     // el proyecto puede ajustar la búsqueda, no el daemon
     let project = Config::parse(Some(user), Some("[search]\nomit_unrelated_from = 5"), None);
     assert_eq!(project.unwrap().search.omit_unrelated_from, 5);
@@ -305,7 +309,12 @@ fn the_catalog_lists_every_setting_with_default_and_value() {
     );
     assert_eq!(get("search.docs_weight").value, serde_json::json!(0.4));
     assert_eq!(get("search.docs_weight").default, serde_json::json!(0.75));
-    assert_eq!(get("search.exclude").value, serde_json::json!(["dist/"]));
+    let exclude = get("search.exclude");
+    assert_eq!(exclude.value, serde_json::json!(["dist/"]));
+    assert_eq!(
+        exclude.default,
+        serde_json::json!(["*.min.js", ".git/", ".unicorn/"])
+    );
     assert!(
         items
             .iter()

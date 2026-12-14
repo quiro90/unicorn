@@ -6,6 +6,7 @@ use super::found::Found;
 use super::tool::Tool;
 use super::{builtin, exec, execute_in, execute_in_measured, real};
 use crate::config::Run;
+use crate::exclude::Exclusions;
 use crate::stats::Kind;
 use crate::tokens::estimate_tokens;
 
@@ -76,10 +77,14 @@ fn the_real_tool_and_the_fallback_agree_on_the_fixture() {
         }
         let argv = s(argv);
         let parsed = tool.scan(&argv);
-        let real = real::run(*tool, &argv, &cwd, &limits).unwrap();
+        let real = real::run(*tool, &argv, &cwd, &limits, &Exclusions::defaults()).unwrap();
         let fallback = match tool.family() {
-            super::tool::Family::Search => builtin::search(*tool, &parsed, &cwd, &limits),
-            super::tool::Family::Files => builtin::files(*tool, &parsed, &cwd, &limits),
+            super::tool::Family::Search => {
+                builtin::search(*tool, &parsed, &cwd, &limits, &Exclusions::defaults())
+            }
+            super::tool::Family::Files => {
+                builtin::files(*tool, &parsed, &cwd, &limits, &Exclusions::defaults())
+            }
             _ => builtin::read(*tool, &parsed, &cwd),
         }
         .unwrap();
@@ -304,35 +309,85 @@ omit_unrelated_from = 5
     assert!(!out.contains("-- omitted"), "{out}");
     assert!(out.contains("other0.rs"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
+}
 
-    // `exclude`: lo excluido no aparece, ni en líneas ni en archivos, y se avisa
+#[test]
+fn exclusions_hide_when_exploring_and_show_what_is_named() {
+    // sin la palabra «exclude» en la salida: lo excluido no se menciona
     let dir = omission_dir("exclude-pref", 0, "decode(x)");
-    std::fs::create_dir_all(dir.join("dist")).unwrap();
-    std::fs::write(
-        dir.join("dist/hit.rs"),
-        "fn decode() {}
-",
-    )
-    .unwrap();
-    project_config(
-        &dir,
-        "[search]
-exclude = [\"dist/\"]
-",
-    );
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    for folder in ["dist", "docs/privado"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        std::fs::write(dir.join(folder).join("oculto.rs"), "fn decode() {}\n").unwrap();
+    }
+    std::fs::write(dir.join("docs/guia.rs"), "fn decode() {}\n").unwrap();
+    project_config(&dir, "[search]\nexclude = [\"dist/\", \"docs/privado/\"]\n");
+    let run = |argv: &[&str], cwd: &Path| execute_in(&s(argv), cwd).unwrap();
     for argv in [
         &["grep", "-rn", "decode", "."][..],
         &["rg", "-n", "decode"][..],
+        &["rg", "-c", "decode"][..],
         &["find", ".", "-name", "*.rs"][..],
     ] {
-        let out = execute_in(&s(argv), &dir).unwrap();
-        assert!(!out.contains("dist/hit.rs"), "{argv:?}: {out}");
+        let out = run(argv, &dir);
+        assert!(!out.contains("oculto.rs"), "{argv:?}: {out}");
         assert!(out.contains("hit.rs"), "{argv:?}: {out}");
-        assert!(
-            out.contains("1 file hidden by [search] exclude"),
-            "{argv:?}: {out}"
-        );
+        assert!(!out.contains("exclu") && !out.contains("hidden"), "{out}");
     }
+    // desde una subcarpeta el patrón sigue anclado al proyecto
+    let out = run(&["rg", "-n", "decode"], &dir.join("docs"));
+    assert!(
+        out.contains("guia.rs") && !out.contains("oculto.rs"),
+        "{out}"
+    );
+    // nombrado, se muestra: la carpeta, el glob, el archivo y la definición
+    for argv in [
+        &["rg", "-n", "decode", "dist"][..],
+        &["grep", "-rn", "decode", "dist/"][..],
+        &["find", "dist", "-name", "*.rs"][..],
+        &["rg", "-n", "decode", "-g", "dist/**"][..],
+    ] {
+        let out = run(argv, &dir);
+        assert!(out.contains("dist/oculto.rs"), "{argv:?}: {out}");
+    }
+    for target in [
+        "dist/oculto.rs",
+        "dist/oculto.rs#decode",
+        "dist/oculto.rs:1-1",
+    ] {
+        assert!(run(&["cat", target], &dir).contains("fn decode() {}"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_related_annex_does_not_name_what_is_excluded() {
+    let dir = temp_dir("exclude-related");
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("dist/frames.rs"),
+        "pub fn decode_frame(x: u8) {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.rs"),
+        "fn process_frame(x: u8) {\n    decode_frame(x)\n}\n",
+    )
+    .unwrap();
+    let argv = s(&[
+        "rg",
+        "-n",
+        "process_frame",
+        "--words",
+        "process frame decode",
+    ]);
+    project_config(&dir, "[search]\nexclude = []\n");
+    let out = execute_in(&argv, &dir).unwrap();
+    assert!(out.contains("dist/frames.rs"), "{out}");
+    project_config(&dir, "[search]\nexclude = [\"dist/\"]\n");
+    let out = execute_in(&argv, &dir).unwrap();
+    assert!(!out.contains("dist/frames.rs"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -524,10 +579,15 @@ fn documents_are_searched_and_read_like_text() {
     let limits = Run::default();
     let argv = s(&["-n", "factura", "."]);
     // la herramienta real (si está instalada) no lee el docx: el motor interno lo suma
-    let found = normalized(&real::run(Tool::Rg, &argv, &dir, &limits).unwrap().found);
+    let found = normalized(
+        &real::run(Tool::Rg, &argv, &dir, &limits, &Exclusions::defaults())
+            .unwrap()
+            .found,
+    );
     assert_eq!(found, ["a.rs:1:false", "informe.docx:3:false"]);
     let parsed = Tool::Rg.scan(&argv);
-    let fallback = builtin::search(Tool::Rg, &parsed, &dir, &limits).unwrap();
+    let fallback =
+        builtin::search(Tool::Rg, &parsed, &dir, &limits, &Exclusions::defaults()).unwrap();
     assert_eq!(normalized(&fallback.found), found);
 
     let out = execute_in(&s(&["cat", "informe.docx"]), &dir).unwrap();
@@ -577,13 +637,28 @@ fn archives_are_listed_searched_and_read_like_folders() {
 
     // listado: la herramienta real (si está) más las entradas; el respaldo da lo mismo
     let argv = s(&["find", ".", "-name", "*.rs"]);
-    let real_out = real::run(Tool::Find, &argv[1..], &dir, &limits).unwrap();
+    let real_out = real::run(
+        Tool::Find,
+        &argv[1..],
+        &dir,
+        &limits,
+        &Exclusions::defaults(),
+    )
+    .unwrap();
     let found = normalized(&real_out.found);
     assert_eq!(found, ["b.rs", "backup.zip/src/a.rs"]);
     let parsed = Tool::Find.scan(&argv[1..]);
-    let fallback = builtin::files(Tool::Find, &parsed, &dir, &limits).unwrap();
+    let fallback =
+        builtin::files(Tool::Find, &parsed, &dir, &limits, &Exclusions::defaults()).unwrap();
     assert_eq!(normalized(&fallback.found), found);
-    let ls = real::run(Tool::Ls, &s(&["backup.zip"]), &dir, &limits).unwrap();
+    let ls = real::run(
+        Tool::Ls,
+        &s(&["backup.zip"]),
+        &dir,
+        &limits,
+        &Exclusions::defaults(),
+    )
+    .unwrap();
     assert_eq!(
         normalized(&ls.found),
         ["backup.zip/docs", "backup.zip/src", "backup.zip/viejo.zip"]
@@ -591,7 +666,11 @@ fn archives_are_listed_searched_and_read_like_folders() {
 
     // búsqueda: entradas de texto, documentos adentro y tar.gz; el zip anidado no se abre
     let argv = s(&["-n", "factura", "."]);
-    let found = normalized(&real::run(Tool::Rg, &argv, &dir, &limits).unwrap().found);
+    let found = normalized(
+        &real::run(Tool::Rg, &argv, &dir, &limits, &Exclusions::defaults())
+            .unwrap()
+            .found,
+    );
     assert_eq!(
         found,
         [

@@ -609,3 +609,67 @@ fn a_reduction_heavier_than_the_original_is_dropped_with_its_copy() {
     assert!(store.is_dir());
     assert_eq!(std::fs::read_dir(&store).unwrap().count(), 0);
 }
+
+#[test]
+fn excluded_paths_leave_small_and_large_outputs_unless_named() {
+    let mut files = many("src", 20);
+    files.extend(many(".git/hooks", 6));
+    let p = Project::new(&files);
+    let stdout = files.join("\n");
+    let small = p.reduce("python list.py", &stdout, &[]).unwrap();
+    assert!(!small.text.contains(".git/"), "{}", small.text);
+    assert!(
+        small
+            .text
+            .starts_with("-- 20 paths reordered by unicorn: most related first\n"),
+        "{}",
+        small.text
+    );
+    // el comando la nombra: no falta ninguna
+    if let Some(named) = p.reduce("python list.py .git", &stdout, &[]) {
+        assert_eq!(
+            named.text.matches(".git/hooks").count(),
+            6,
+            "{}",
+            named.text
+        );
+        assert!(named.text.contains("nothing omitted"), "{}", named.text);
+    }
+    files.extend(many("src/b", 2000));
+    let p = Project::new(&files);
+    let large = p.reduce("python list.py", &files.join("\n"), &[]).unwrap();
+    assert!(!large.text.contains(".git"), "{}", large.text);
+}
+
+#[test]
+fn only_the_shown_paths_are_remembered() {
+    // `b.rs` aparece dentro de `lib.rs`: no por eso se vio
+    let mut files = vec!["src/b.rs".to_owned(), "src/lib.rs".to_owned()];
+    files.extend(many("src", 1500));
+    let p = Project::new(&files);
+    let stdout: String = files
+        .iter()
+        .flat_map(|f| (1..=3).map(move |n| format!("{f}:{n}:    let value = decode({n});\n")))
+        .collect();
+    let ran = Ran {
+        command: "grep -rn decode .",
+        cwd: p.cwd(),
+        stdout: &stdout,
+        full: None,
+        transcript: None,
+    };
+    let out = reduce_with(&ran, &Config::default(), &p.store(), &[], p.recent("a", 0)).unwrap();
+    let recent = p.recent("a", 1);
+    for f in &files {
+        let shown = out
+            .text
+            .lines()
+            .any(|l| l.starts_with(&format!("{f}:")) || l.contains(&format!("] {f}:")));
+        assert_eq!(
+            recent.age(Kind::Shown, f).is_some(),
+            shown,
+            "{f}\n{}",
+            out.text
+        );
+    }
+}

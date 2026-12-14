@@ -12,9 +12,10 @@ use super::super::args::{self, Arg};
 use super::super::found::{Found, Hit, Output, tidy_path};
 use super::super::glob;
 use super::super::tool::Tool;
-use super::{Scope, basic_to_extended, engine, ignored, parse_num, split_ps_list};
+use super::{Reach, Scope, basic_to_extended, engine, ignored, parse_num, split_ps_list};
 use crate::config::Run;
 use crate::content::{self, Target, archive};
+use crate::exclude::Exclusions;
 
 /// De dónde sale el patrón que escribió la IA. Es la única lectura: la usan el ranking, el
 /// armado con `--words`, este motor, su alcance y el parser de `findstr`, así un flag nuevo que
@@ -289,6 +290,7 @@ fn search_files(
     s: &Search,
     cwd: &Path,
     tool: Tool,
+    exclusions: &Exclusions,
     notes: &mut Vec<String>,
 ) -> Result<Vec<PathBuf>> {
     let mut files = BTreeSet::new();
@@ -366,10 +368,12 @@ fn search_files(
             walk.types(tb.build()?);
         }
         let dirs = exclude_dir.clone();
+        let exclusions = exclusions.clone();
         walk.filter_entry(move |e| {
             let name = e.file_name().to_string_lossy();
             let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-            !(is_dir && (name == ".git" || dirs.iter().any(|r| r.is_match(&name))))
+            let excluded = e.depth() > 0 && exclusions.hides(e.path(), is_dir);
+            !excluded && !(is_dir && dirs.iter().any(|r| r.is_match(&name)))
         });
         for e in walk.build().flatten() {
             if e.file_type().is_some_and(|t| t.is_file()) && name_ok(e.path()) {
@@ -514,8 +518,14 @@ pub fn single_pattern(tool: Tool, parsed: &[Arg]) -> Option<(String, bool)> {
 }
 
 /// `rg`, `grep` o `Select-String` con el motor interno.
-pub fn search(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run) -> Result<Output> {
-    search_in(tool, parsed, cwd, run, None)
+pub fn search(
+    tool: Tool,
+    parsed: &[Arg],
+    cwd: &Path,
+    run: &Run,
+    exclusions: &Exclusions,
+) -> Result<Output> {
+    search_in(tool, parsed, cwd, run, Reach::Walk(exclusions))
 }
 
 /// La misma búsqueda, solo en `opaque` (los documentos y comprimidos del alcance, que la
@@ -531,7 +541,7 @@ pub fn search_opaque(
     if !matches!(tool, Tool::Rg | Tool::Grep | Tool::SelectString) {
         return None;
     }
-    let out = search_in(tool, parsed, cwd, run, Some(opaque)).ok()?;
+    let out = search_in(tool, parsed, cwd, run, Reach::Only(opaque)).ok()?;
     (!out.found.is_empty()).then_some(out)
 }
 
@@ -550,14 +560,7 @@ pub fn search_scope(tool: Tool, parsed: &[Arg]) -> Option<Scope> {
     })
 }
 
-/// La búsqueda en los archivos del alcance, o solo en `candidates` si ya se conocen.
-fn search_in(
-    tool: Tool,
-    parsed: &[Arg],
-    cwd: &Path,
-    run: &Run,
-    candidates: Option<&[PathBuf]>,
-) -> Result<Output> {
+fn search_in(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run, reach: Reach) -> Result<Output> {
     let mut notes = vec![];
     let s = search_spec(tool, parsed, &mut notes)?;
     if s.from_file {
@@ -566,9 +569,9 @@ fn search_in(
         bail!("{}: -f is only read by the real tool", tool.name());
     }
     let deadline = Instant::now() + run.timeout;
-    let files = match candidates {
-        Some(c) => candidate_files(&s, cwd, tool, c)?,
-        None => search_files(&s, cwd, tool, &mut notes)?,
+    let files = match reach {
+        Reach::Only(c) => candidate_files(&s, cwd, tool, c)?,
+        Reach::Walk(exclusions) => search_files(&s, cwd, tool, exclusions, &mut notes)?,
     };
     if s.list_files {
         let list = files.iter().map(|f| shown(f, cwd)).collect();

@@ -1,6 +1,6 @@
 //! Agrupación de rutas por carpeta para listados grandes que superan el techo de salida.
 //!
-//! Se comparte entre `run/page.rs` (listados locales sin filtro que superan `output.max_tokens`)
+//! Se comparte entre `run/page/` (listados locales sin filtro que superan `output.max_tokens`)
 //! y `run/after/paths.rs` (`post-tool`) para mantener una única implementación.
 
 use std::collections::{BTreeMap, HashSet};

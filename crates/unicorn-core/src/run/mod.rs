@@ -37,6 +37,7 @@ use self::strikes::Status;
 use self::tool::{Family, Tool};
 use crate::config::Config;
 use crate::content;
+use crate::exclude::Exclusions;
 use crate::memory::recent::{Kind, Recent};
 use crate::model::{Mode, Query};
 use crate::tokenize::{fold, fold_tokens};
@@ -317,6 +318,8 @@ fn local(
     {
         intent.set_exact(&name, insensitive);
     }
+    let exclusions =
+        Exclusions::new(&config.search.exclude, cwd).naming(exclude::named(tool, &parsed));
     let shortcut = if tool.family() == Family::Read {
         shortcut(tool, &parsed, cwd)?
     } else {
@@ -324,7 +327,7 @@ fn local(
     };
     let mut out = match shortcut {
         Some(out) => out,
-        None => match real::run(tool, argv, cwd, &config.run) {
+        None => match real::run(tool, argv, cwd, &config.run, &exclusions) {
             Ok(out) => out,
             Err(e) => {
                 let out = Output::new(Found::Files(vec![]), tool.name());
@@ -337,7 +340,7 @@ fn local(
         strikes::record(cwd, Status::Error, &config.strikes);
         return Ok(page::error(&out, &message));
     }
-    exclude::apply(&mut out, &config.search.exclude, cwd);
+    exclude::apply(&mut out, &exclusions);
     // releer un archivo es legítimo: solo las búsquedas usan la memoria corta (y pagan la
     // identidad del agente)
     let recent = (!matches!(out.found, Found::Content(_)))
@@ -347,6 +350,7 @@ fn local(
         intent: &intent,
         cwd,
         config,
+        exclusions: &exclusions,
         recent: recent.as_ref(),
     };
     note_found(&out.found);
@@ -451,6 +455,7 @@ struct Paging<'a> {
     intent: &'a analyze::Intent,
     cwd: &'a Path,
     config: &'a Config,
+    exclusions: &'a Exclusions,
     /// Lo que ya se le dio a este agente.
     recent: Option<&'a Recent>,
 }
@@ -491,7 +496,10 @@ impl Paging<'_> {
                 top,
                 hits,
                 intent,
-                self.cwd,
+                &related::Place {
+                    cwd: self.cwd,
+                    exclusions: self.exclusions,
+                },
                 limits.related_tokens,
                 limits.related_max,
                 |q, texts| crate::neural::similarities(crate::neural::Model::Code, q, texts),
@@ -544,6 +552,7 @@ impl Paging<'_> {
             fingerprint: &fingerprint,
             also,
             relates: &relates,
+            exclusions: self.exclusions,
             max_shown: self.config.output.often_used_max,
             suggested_before: &suggested_before,
         })

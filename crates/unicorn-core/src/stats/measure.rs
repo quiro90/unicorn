@@ -1,7 +1,7 @@
 //! Lo que se anota durante una consulta.
 //!
 //! `measure` abre una anotación por hilo mientras corre la consulta y la cierra al terminar.
-//! Adentro, los strikes leen la huella (`current_fingerprint`), las páginas de `run/page.rs`
+//! Adentro, los strikes leen la huella (`current_fingerprint`), las páginas de `run/page/`
 //! anotan lo que mostraron (`note_page`) y quien tiene la salida entera anota su crudo
 //! (`note_raw`). Se anota en vez de devolverlo porque el texto pasa por `run_in`, `local` y `web`
 //! antes de llegar acá, y devolverlo cambiaría todas esas firmas solo para las estadísticas.

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::extract::Note;
 use super::pipeline::{self, Embed};
 use super::store::{tags_from, to_blob};
-use super::topics::{self, MAX_LINE, MAX_TITLE};
+use super::topics::{self, MAX_TITLE};
 
 /// El texto nuevo de una línea; vacío la borra.
 #[derive(Debug, Deserialize)]
@@ -20,7 +20,7 @@ pub struct LineEdit {
 
 /// Cambia el título de un tema. `false` si el tema no existe.
 pub fn rename_topic(c: &Connection, topic: i64, title: &str) -> Result<bool> {
-    let title = clean(title, MAX_TITLE);
+    let title = clean_title(title);
     ensure!(!title.is_empty(), "the topic title cannot be empty");
     Ok(c.execute(
         "UPDATE topics SET title = ?2 WHERE id = ?1",
@@ -130,7 +130,7 @@ impl Current {
             let Some(i) = self.lines.iter().position(|(id, _)| *id == edit.id) else {
                 bail!("line {} does not belong to note {note}", edit.id);
             };
-            let text = clean(&edit.text, MAX_LINE);
+            let text = edit.text.trim().to_owned();
             if text.is_empty() {
                 removed.push(self.lines.remove(i).0);
             } else {
@@ -157,12 +157,12 @@ impl Current {
     }
 }
 
-/// Sin espacios en los bordes y dentro de los topes de lo que guarda la corrida (el recorte
-/// puede caer justo después de un espacio).
-fn clean(text: &str, max: usize) -> String {
-    let mut text = text.trim().to_string();
-    topics::cut(&mut text, max);
-    text.trim_end().to_string()
+/// Sin espacios en los bordes y dentro del tope de lo que guarda la corrida (el recorte puede
+/// caer justo después de un espacio).
+fn clean_title(title: &str) -> String {
+    let mut title = title.trim().to_string();
+    topics::cut(&mut title, MAX_TITLE);
+    title.trim_end().to_string()
 }
 
 #[cfg(test)]
@@ -276,6 +276,25 @@ mod tests {
         assert_ne!(old.1, new.1);
         assert_ne!(old.2, new.2);
         assert_eq!((old.3, old.4), (new.3, new.4));
+    }
+
+    #[test]
+    fn a_long_correction_is_saved_whole() {
+        let Fixture {
+            mut s,
+            topic,
+            note,
+            lines: ids,
+            ..
+        } = base("sess-edit-long");
+        let text = format!("{} y quedó decidido.", "á".repeat(900));
+        let edits = [LineEdit {
+            id: ids[0],
+            text: text.clone(),
+        }];
+        assert!(s.write(|c| edit_note(c, note, &edits, &fake)).unwrap());
+        let lines = &view(s.conn(), topic).unwrap().unwrap().notes[0].lines;
+        assert_eq!(lines[0].text, text);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use super::found::{Found, Hit, Output, parse_counts, parse_files, parse_null_lin
 use super::tool::{Family, Tool};
 use crate::config::Run;
 use crate::content;
+use crate::exclude::Exclusions;
 
 /// Cómo leer la salida de una búsqueda según sus flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,16 +169,22 @@ fn ps_is_simple(tool: Tool, parsed: &[Arg]) -> bool {
 /// Ejecuta `tool` (real o respaldo) y devuelve su salida normalizada. Las herramientas reales no
 /// leen documentos: si el comando los nombra responde el motor interno, y una búsqueda real suma
 /// lo que el motor interno encuentra en los documentos del alcance.
-pub fn run(tool: Tool, argv: &[String], cwd: &Path, limits: &Run) -> Result<Output> {
+pub fn run(
+    tool: Tool,
+    argv: &[String],
+    cwd: &Path,
+    limits: &Run,
+    exclusions: &Exclusions,
+) -> Result<Output> {
     let parsed = tool.scan(argv);
     if names_opaque(tool, &parsed) {
-        return fallback(tool, &parsed, cwd, limits);
+        return fallback(tool, &parsed, cwd, limits, exclusions);
     }
-    let out = run_tool(tool, argv, &parsed, cwd, limits)?;
+    let out = run_tool(tool, argv, &parsed, cwd, limits, exclusions)?;
     if out.engine.starts_with("built-in") {
         return Ok(out);
     }
-    Ok(with_opaque(out, tool, &parsed, cwd, limits))
+    Ok(with_opaque(out, tool, &parsed, cwd, limits, exclusions))
 }
 
 /// El comando nombra un documento, un comprimido o una ruta dentro de uno.
@@ -203,14 +210,21 @@ fn scope(tool: Tool, parsed: &[Arg]) -> Option<builtin::Scope> {
 
 /// Suma a la salida de una búsqueda o un listado real lo que el motor interno encuentra en
 /// documentos y dentro de comprimidos.
-fn with_opaque(mut out: Output, tool: Tool, parsed: &[Arg], cwd: &Path, limits: &Run) -> Output {
+fn with_opaque(
+    mut out: Output,
+    tool: Tool,
+    parsed: &[Arg],
+    cwd: &Path,
+    limits: &Run,
+    exclusions: &Exclusions,
+) -> Output {
     // un recorrido rápido junta los documentos y comprimidos del alcance; sin ninguno no hay
     // nada que sumar, y con alguno el motor interno trabaja solo sobre ellos
     let Some(s) = scope(tool, parsed) else {
         return out;
     };
     let roots: Vec<std::path::PathBuf> = s.roots.iter().map(|r| cwd.join(r)).collect();
-    let opaque = crate::walk::opaque_files(&roots, s.hidden, s.ignore, s.max_depth);
+    let opaque = crate::walk::opaque_files(&roots, s.hidden, s.ignore, s.max_depth, exclusions);
     if opaque.is_empty() {
         return out;
     }
@@ -237,12 +251,13 @@ fn run_tool(
     parsed: &[Arg],
     cwd: &Path,
     limits: &Run,
+    exclusions: &Exclusions,
 ) -> Result<Output> {
     if tool.is_powershell() {
-        return run_powershell(tool, parsed, cwd, limits);
+        return run_powershell(tool, parsed, cwd, limits, exclusions);
     }
     let Some(program) = program(tool) else {
-        return fallback(tool, parsed, cwd, limits);
+        return fallback(tool, parsed, cwd, limits, exclusions);
     };
     // `git grep`: el subcomando va antes de todo lo demás
     let sub: Vec<String> = match tool {
@@ -468,24 +483,36 @@ fn finish(
     out
 }
 
-fn fallback(tool: Tool, parsed: &[Arg], cwd: &Path, limits: &Run) -> Result<Output> {
+fn fallback(
+    tool: Tool,
+    parsed: &[Arg],
+    cwd: &Path,
+    limits: &Run,
+    exclusions: &Exclusions,
+) -> Result<Output> {
     // sin respaldo interno: el motor no imita su formato ni sus reglas (git, Windows)
     if matches!(tool, Tool::Fd | Tool::Tree | Tool::GitGrep | Tool::Findstr) {
         anyhow::bail!("{} is not installed", tool.name());
     }
     match tool.family() {
-        Family::Search => builtin::search(tool, parsed, cwd, limits),
-        Family::Files => builtin::files(tool, parsed, cwd, limits),
+        Family::Search => builtin::search(tool, parsed, cwd, limits, exclusions),
+        Family::Files => builtin::files(tool, parsed, cwd, limits, exclusions),
         Family::Read => builtin::read(tool, parsed, cwd),
         Family::Web | Family::Fetch => unreachable!("web no pasa por aquí"),
     }
 }
 
-fn run_powershell(tool: Tool, parsed: &[Arg], cwd: &Path, limits: &Run) -> Result<Output> {
+fn run_powershell(
+    tool: Tool,
+    parsed: &[Arg],
+    cwd: &Path,
+    limits: &Run,
+    exclusions: &Exclusions,
+) -> Result<Output> {
     let shell = exec::powershell();
     let command = ps_command(tool, parsed);
     let (Some(shell), Some(command), false) = (shell, command, ps_is_simple(tool, parsed)) else {
-        return fallback(tool, parsed, cwd, limits);
+        return fallback(tool, parsed, cwd, limits, exclusions);
     };
     let ran = exec::run(
         &shell,
@@ -563,7 +590,14 @@ mod tests {
         }
         let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
         let argv = s(&["-n", "fn join_subcommand", "--", "src/run/tool.rs"]);
-        let out = run(Tool::GitGrep, &argv, cwd, &Run::default()).unwrap();
+        let out = run(
+            Tool::GitGrep,
+            &argv,
+            cwd,
+            &Run::default(),
+            &Exclusions::defaults(),
+        )
+        .unwrap();
         let Found::Lines(hits) = &out.found else {
             panic!("{:?}", out.found);
         };

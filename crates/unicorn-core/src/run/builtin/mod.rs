@@ -1,7 +1,10 @@
 //! Respaldo interno: cuando la herramienta no está instalada (Windows sin `rg`, `grep`, `find` de
 //! Unix, `cat`…), Unicorn responde con su propio motor, con los flags comunes. Un flag que no
 //! entiende se ignora con un aviso.
+use std::path::PathBuf;
+
 use super::tool::Tool;
+use crate::exclude::Exclusions;
 
 mod files;
 mod read;
@@ -10,6 +13,14 @@ mod search;
 pub use files::{files, files_opaque, files_scope};
 pub use read::{Slice, Target, apply_slice, converted_note, read, read_slices, split_target};
 pub use search::{Written, search, search_opaque, search_scope, single_pattern, written};
+
+/// Dónde busca el motor interno: el alcance del comando, sin lo excluido, o solo los documentos y
+/// comprimidos que ya juntó un recorrido rápido.
+#[derive(Clone, Copy)]
+enum Reach<'a> {
+    Walk(&'a Exclusions),
+    Only(&'a [PathBuf]),
+}
 
 /// Qué recorre un comando: sus raíces y las reglas de ocultos, ignore y profundidad.
 pub struct Scope {
