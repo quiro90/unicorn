@@ -4,7 +4,7 @@
 
 🦄 **Menos tokens. Más contexto. Un poco de magia.**
 
-**Unicorn** (Unified Navigation, Indexing, Context Optimization & Retrieval Network) es un **motor de búsqueda, contexto y memoria para agentes de IA**. Le da al agente lo que importa de **tu código**, **la web** y **lo que ya se habló**, para que gaste menos tokens y menos turnos en encontrarlo.
+**Unicorn** (Unified Navigation Indexing, Context Optimization & Retrieval Network)  es un **motor de búsqueda, contexto y memoria para agentes de IA**. Le da al agente lo que importa de **tu código**, **la web** y **lo que ya se habló**, para que gaste menos tokens y menos turnos en encontrarlo.
 
 - **Las herramientas de siempre, ordenadas:** el agente usa `rg`, `find` o `cat` con los mismos flags. Unicorn ejecuta la herramienta real y pone primero lo más relevante, con el código y las definiciones que ayudan a entenderlo.
 - **Documentos y comprimidos:** lee Word, Excel, PowerPoint y LibreOffice como Markdown, y `.zip`, `.7z` y `.tar.gz` como carpetas, sin extraer nada.
