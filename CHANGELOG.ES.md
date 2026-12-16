@@ -2,6 +2,25 @@
 
 [English](CHANGELOG.md) | Español
 
+## [0.5.18] - 2026-12-15
+
+### Añadido
+
+- En Memorias se pueden marcar varios proyectos y excluirlos, incluirlos o eliminarlos juntos, en Relaciones de archivos y en Sesiones. Reemplaza los botones de cada fila.
+
+### Cambiado
+
+- Excluir un proyecto de una memoria pide confirmación, porque borra lo guardado.
+- El tope de la memoria de sesiones se valida igual que el resto de Avanzado: si `unicorn.toml` tiene otro valor inválido, no se guarda y el archivo queda como estaba.
+- En el código, el Manager se separa en `installer/backend/` (Go) e `installer/frontend/` (Svelte). No cambia la instalación.
+
+### Corregido
+
+- Eliminar un proyecto excluido de la memoria de sesiones lo saca de la lista.
+- En Memorias, la lista de temas o archivos de un proyecto ya no puede mostrar los de otro cuando una respuesta llega tarde.
+- En Avanzado, restablecer una opción ya no descarta los demás cambios sin guardar.
+- En Avanzado, un cambio guardado ya no queda como pendiente si después falla la lectura de las opciones.
+
 ## [0.5.17] - 2026-12-14
 
 ### Añadido

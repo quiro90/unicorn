@@ -22,7 +22,7 @@ use super::ready::{Ready, blocks_in, explore};
 use super::round::{self, Tally, process};
 use super::store::{self, Store};
 use super::topics::{self, Event as TopicEvent};
-use crate::config::Sessions;
+use crate::config::{SESSIONS_MB, Sessions};
 
 /// Archivos de la memoria de sesiones dentro de `memory/`.
 pub const DB: &str = "sessions.db";
@@ -270,6 +270,9 @@ pub struct Status {
     /// Qué falta para correr; `None` si está todo.
     pub missing: Option<String>,
     pub budget_mb: u64,
+    /// Entre cuánto y cuánto puede ir `budget_mb`.
+    pub budget_min: u64,
+    pub budget_max: u64,
     pub while_away: bool,
     pub size_bytes: u64,
     pub projects: Vec<store::ProjectInfo>,
@@ -295,6 +298,8 @@ pub fn status(dir: &Path, cfg: &Sessions) -> Result<Status> {
         args: cfg.args.clone(),
         missing: missing(cfg),
         budget_mb: cfg.budget_mb,
+        budget_min: *SESSIONS_MB.start(),
+        budget_max: *SESSIONS_MB.end(),
         while_away: cfg.while_away,
         size_bytes,
         projects,

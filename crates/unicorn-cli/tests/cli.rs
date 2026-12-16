@@ -330,6 +330,55 @@ fn searches_leave_memory_events_without_their_text_and_forget_all_empties_them()
 }
 
 #[test]
+fn several_projects_are_excluded_included_and_forgotten_in_one_call() {
+    let home = Home::new("memory-projects");
+    // lo que cuenta el Manager: raíz y si está excluido
+    let projects = |status: &str| -> Vec<(String, bool)> {
+        let status: Value = serde_json::from_str(&home.run(&["memory", status])).unwrap();
+        let rows = status["projects"].as_array().unwrap();
+        rows.iter()
+            .map(|p| {
+                (
+                    p["root"].as_str().unwrap().to_string(),
+                    p["excluded"] == true,
+                )
+            })
+            .collect()
+    };
+    let rows = |excluded: [bool; 3]| -> Vec<(String, bool)> {
+        ["/a", "/b", "/c"]
+            .map(String::from)
+            .into_iter()
+            .zip(excluded)
+            .collect()
+    };
+    let all = ["--project", "/a", "--project", "/b", "--project", "/c"];
+    for (status, exclude, forget) in [
+        ("status", "exclude", "forget"),
+        ("sessions-status", "sessions-exclude", "sessions-forget"),
+    ] {
+        home.run(&[&["memory", exclude], &all[..]].concat());
+        assert_eq!(projects(status), rows([true; 3]), "{exclude}");
+        home.run(&[&["memory", exclude, "--undo"], &all[..4]].concat());
+        assert_eq!(projects(status), rows([false, false, true]), "{exclude}");
+        // borrar un excluido también le quita la exclusión
+        let done = home.run(&[&["memory", forget], &all[2..]].concat());
+        assert!(done.contains("true"), "{forget}: {done}");
+        let left = projects(status);
+        assert!(left.iter().all(|(_, excluded)| !excluded), "{left:?}");
+    }
+    // un archivo es de un solo proyecto: no se adivina de cuál
+    let two = Command::new(cargo_bin("unicorn"))
+        .args(["memory", "forget", "--file", "x.rs"])
+        .args(&all[..4])
+        .env("UNICORN_HOME", &home.0)
+        .output()
+        .unwrap();
+    assert!(!two.status.success());
+    assert!(projects("status").iter().any(|(root, _)| root == "/a"));
+}
+
+#[test]
 fn session_reads_do_not_discard_an_older_database() {
     struct LegacySessions;
     impl unicorn_core::memory::db::Schema for LegacySessions {

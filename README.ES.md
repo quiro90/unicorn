@@ -12,7 +12,7 @@
 - **Memoria de archivos:** aprende qué archivos cambian o se usan juntos y sugiere cuáles mirar.
 - **Memoria de sesiones (opcional):** convierte las conversaciones con tus agentes en notas. Con `unicorn recall "tema"`, el agente recupera decisiones, propuestas y pendientes.
 
-> **Experimental (v0.5.17).** La integración puede comportarse de forma distinta según el cliente y su versión. Verificado en Windows. El CI compila y prueba en Linux y macOS, pero no se probó en máquinas de uso real.
+> **Experimental (v0.5.18).** La integración puede comportarse de forma distinta según el cliente y su versión. Verificado en Windows. El CI compila y prueba en Linux y macOS, pero no se probó en máquinas de uso real.
 
 Un ejemplo real, recortado:
 
@@ -136,7 +136,8 @@ Si Windows no deja ejecutar scripts: `powershell -ExecutionPolicy Bypass -File .
 |---|---|
 | `crates/unicorn-core` | Motor: búsqueda, web y memorias |
 | `crates/unicorn-cli` | El comando `unicorn` y el hook |
-| `installer/` | Unicorn Manager (Go, Wails 3 y Svelte) |
+| `installer/backend/` | Unicorn Manager (Go y Wails 3) |
+| `installer/frontend/` | Interfaz de Unicorn Manager (Svelte y TypeScript) |
 | `skills/unicorn/SKILL.md` | La guía que leen los agentes |
 | `.litespec/` | [Documentación](.litespec/docs/index.md) y specs |
 

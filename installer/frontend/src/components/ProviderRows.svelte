@@ -4,7 +4,8 @@
   // si está configurado. El modelo y la URL (apis.toml) se eligen en la misma ventana: lo
   // recomendado, la alternativa que ofrece unicorn o uno personalizado.
   import { Browser } from '@wailsio/runtime'
-  import { app, type Choice } from '../lib/app.svelte'
+  import { app } from '../lib/app.svelte'
+  import type { Choice } from '../lib/selection'
   import { attempt } from '../lib/actions'
   import { PauseClock, pauseText } from '../lib/pause.svelte'
   import { moveItem } from '../lib/reorder'

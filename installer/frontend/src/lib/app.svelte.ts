@@ -1,40 +1,17 @@
 // Estado compartido de la ventana: lo que dice Go (State), lo elegido sin aplicar (draft), el
 // idioma, el tema y la operación en curso con su registro.
 import { Events, Window } from '@wailsio/runtime'
-import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
-import type { ApplyRequest, LogEvent, NextStep, ProfileState, ProgressEvent, Shortcuts, State } from '../../bindings/github.com/quiro90/unicorn/installer'
+import type { ApplyRequest, LogEvent, NextStep, ProgressEvent, State } from '../../bindings/github.com/quiro90/unicorn/installer'
 import { ManagerCloseRequested, ManagerLog, ManagerProgress, ManagerReleaseProgress } from '../../bindings/events'
 import { errorText } from './errors'
+import { formats } from './format'
+import type { Page } from './navigation'
 import { Pending } from './pending.svelte'
 import { Release } from './release.svelte'
+import { agentsDiffer, apiDiffers, draftFrom, emptyDraft, requestFrom, type Draft } from './selection'
 
 export type Lang = 'es' | 'en'
-export type Page = 'home' | 'agents' | 'api' | 'stats' | 'memory' | 'installed' | 'settings' | 'advanced'
-
-// pages es el orden de la barra lateral (y de Ctrl+1…8).
-export const pages: Page[] = ['home', 'agents', 'api', 'stats', 'memory', 'installed', 'settings', 'advanced']
-
-// Choice es el modelo y la URL elegidos para un proveedor; vacíos, lo recomendado.
-export interface Choice {
-  model: string
-  url: string
-}
-
-// Draft es lo marcado en la ventana. profiles tiene los perfiles marcados por nombre de cliente
-// (solo los clientes que State informa con perfiles); keys guarda solo claves nuevas, en
-// memoria, hasta Apply; choices, el modelo y la URL de cada proveedor (van a apis.toml);
-// shortcuts, los accesos directos elegidos en el asistente (Apply no los usa).
-export interface Draft {
-  clients: SvelteSet<string>
-  profiles: SvelteMap<string, SvelteSet<string>>
-  providers: SvelteSet<string>
-  priority: string[]
-  reuse: SvelteMap<string, string>
-  keys: SvelteMap<string, string>
-  choices: SvelteMap<string, Choice>
-  shortcuts: Shortcuts
-}
 
 // Guard es el borrador propio de una vista (Avanzado): se pierde al salir, así que la app pregunta.
 export interface Guard {
@@ -89,8 +66,8 @@ class AppState {
   leaving = $state<Leaving | null>(null)
   // agentsDirty y apiDirty: lo marcado en cada sección difiere de lo aplicado. Comparten un
   // solo Aplicar cambios, que guarda las dos; cada página avisa si la otra también cambió.
-  agentsDirty = $derived.by(() => this.#agentsDiffer())
-  apiDirty = $derived.by(() => this.#apiDiffers())
+  agentsDirty = $derived(this.#differs(agentsDiffer))
+  apiDirty = $derived(this.#differs(apiDiffers))
   draftDirty = $derived(this.agentsDirty || this.apiDirty)
   // unsaved: hay algo que se perdería al cerrar (Go lo sabe para Alt+F4 y la barra de tareas)
   unsaved = $derived(this.draftDirty || (this.guard?.dirty() ?? false) || this.pending.active)
@@ -109,28 +86,9 @@ class AppState {
     else this.go(page, tab)
   }
 
-  #agentsDiffer(): boolean {
-    const s = this.state, d = this.draft
-    if (!s?.installed || this.setup) return false
-    return differs(d.clients, (s.clients ?? []).filter((c) => c.selected).map((c) => c.name))
-      || (s.clients ?? []).some((c) => c.profiles && differs(d.profiles.get(c.name) ?? new Set(), selectedPaths(c.profiles)))
-  }
-
-  #apiDiffers(): boolean {
-    const s = this.state, d = this.draft
-    if (!s?.installed || this.setup) return false
-    const active = d.priority.filter((name) => d.providers.has(name))
-    const configured = this.#configured()
-    if (active.length !== configured.length || active.some((name, i) => name !== configured[i])) return true
-    if ([...d.keys.values()].some((k) => k.trim() !== '')) return true
-    return (s.providers ?? []).some((p) => {
-      const c = d.choices.get(p.name)
-      return c != null && (c.model !== p.model || c.url !== p.url)
-    })
-  }
-
-  #configured(): string[] {
-    return (this.state?.providers ?? []).filter((p) => p.configured).map((p) => p.name)
+  // sin instalación no hay nada aplicado con qué comparar
+  #differs(compare: (s: State, d: Draft) => boolean): boolean {
+    return !!this.state?.installed && !this.setup && compare(this.state, this.draft)
   }
 
   // takeTab devuelve la pestaña pedida si es una de las de la página, y la limpia.
@@ -150,34 +108,11 @@ class AppState {
 
   // resetDraft vuelve lo marcado a lo que está aplicado (o a lo propuesto, sin instalación).
   resetDraft() {
-    const s = this.state
-    if (!s) return
-    this.draft = {
-      clients: new SvelteSet((s.clients ?? []).filter((c) => c.selected).map((c) => c.name)),
-      profiles: new SvelteMap((s.clients ?? []).filter((c) => c.profiles).map((c) => [c.name, new SvelteSet(selectedPaths(c.profiles))])),
-      priority: (s.providers ?? []).map((p) => p.name),
-      providers: new SvelteSet((s.providers ?? []).filter((p) => p.configured).map((p) => p.name)),
-      reuse: new SvelteMap(),
-      keys: new SvelteMap(),
-      choices: new SvelteMap((s.providers ?? []).map((p) => [p.name, { model: p.model, url: p.url }])),
-      shortcuts: { ...s.shortcuts },
-    }
+    if (this.state) this.draft = draftFrom(this.state)
   }
 
   request(): ApplyRequest {
-    const d = this.draft
-    return {
-      language: this.lang,
-      clients: [...d.clients],
-      profiles: Object.fromEntries([...d.profiles].map(([name, chosen]) => [name, [...chosen]])),
-      providers: d.priority.filter((name) => d.providers.has(name)).map((name) => {
-        const choice = d.choices.get(name) ?? { model: '', url: '' }
-        return { name, reuseFrom: d.reuse.get(name) ?? '', key: d.keys.get(name) ?? '', model: choice.model, url: choice.url }
-      }),
-      // solo lo que la persona desmarcó de lo configurado: un proveedor que falta no se borra
-      remove: this.#configured().filter((name) => !d.providers.has(name)),
-      shortcuts: { ...d.shortcuts },
-    }
+    return requestFrom(this.state, this.draft, this.lang)
   }
 
   // run ejecuta una operación del servicio mostrando su registro; devuelve si terminó bien.
@@ -279,45 +214,9 @@ class AppState {
     await ManagerService.SetUnsaved(false)
     await Window.Close()
   }
-
-}
-
-// chosenProfiles son los perfiles marcados de los agentes marcados.
-export function chosenProfiles(d: Draft): string[] {
-  return [...d.profiles].filter(([name]) => d.clients.has(name)).flatMap(([, chosen]) => [...chosen])
-}
-
-function selectedPaths(profiles: ProfileState[] | null | undefined): string[] {
-  return (profiles ?? []).filter((p) => p.selected).map((p) => p.path)
-}
-
-// percent es el avance de la operación en %, 0 si no informa un total.
-export function percent(op: Operation | null): number {
-  const p = op?.progress
-  return p && p.total > 0 ? Math.min(100, Math.round((p.done * 100) / p.total)) : 0
-}
-
-// differs dice si lo marcado no es exactamente lo aplicado.
-function differs(marked: Set<string>, applied: string[]): boolean {
-  return marked.size !== applied.length || applied.some((x) => !marked.has(x))
-}
-
-function emptyDraft(): Draft {
-  return { clients: new SvelteSet(), profiles: new SvelteMap(), priority: [], providers: new SvelteSet(), reuse: new SvelteMap(), keys: new SvelteMap(), choices: new SvelteMap(), shortcuts: { menu: true, desktop: true } }
 }
 
 export const app = new AppState()
 
-// monogram son las dos letras de la ficha de un agente o proveedor ("Claude Code" → CC, "Codex" → CO).
-export function monogram(name: string): string {
-  const words = name.replace(/\(.*\)/, '').trim().split(/\s+/)
-  return (words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2)).toUpperCase()
-}
-
-// Formatos de números y tamaños en el idioma elegido.
-export const fmt = {
-  num: (n: number) => n.toLocaleString(app.lang === 'en' ? 'en-US' : 'es-AR'),
-  mb: (bytes: number) => `${Math.round(bytes / 1048576).toLocaleString(app.lang === 'en' ? 'en-US' : 'es-AR')} MB`,
-  date: (secs: number) => (secs ? new Date(secs * 1000).toLocaleDateString(app.lang === 'en' ? 'en-US' : 'es-AR') : '—'),
-  ms: (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`),
-}
+// Formatos de números, tamaños y fechas en el idioma elegido.
+export const fmt = formats(() => app.lang)

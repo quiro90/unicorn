@@ -20,7 +20,7 @@ pub const AWAY_AFTER: Duration = Duration::from_secs(60);
 
 /// Hasta cuándo, desde el inicio de la corrida, siguen las tandas extra: que la corrida sea
 /// finita; la próxima tarea programada retoma. La tarea de Windows corta a las 3 h
-/// (`installer/schedule.go`), con lugar para la tanda base y el bloque en curso.
+/// (`installer/backend/schedule.go`), con lugar para la tanda base y el bloque en curso.
 pub const AWAY_BUDGET: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Lo que se sabe de la máquina en este momento.

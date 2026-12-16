@@ -242,7 +242,7 @@ export interface ModelInfo {
 
     /**
      * Sessions marca el modelo de la memoria de sesiones (Gemma): se muestra junto a los Blink,
-     * pero su descarga y su sha256 son de sessions.go, no de VerifyModels.
+     * pero su descarga y su sha256 son de sessions_model.go, no de VerifyModels.
      */
     "sessions": boolean;
 }
@@ -600,6 +600,8 @@ export interface SessionsStatus {
     "args": string[] | null;
     "missing": string | null;
     "budget_mb": number;
+    "budget_min": number;
+    "budget_max": number;
     "while_away": boolean;
     "size_bytes": number;
     "projects": SessionsProject[] | null;
@@ -610,6 +612,11 @@ export interface SessionsStatus {
      * del Manager
      */
     "interval": number;
+
+    /**
+     * los que se pueden elegir
+     */
+    "intervals": number[] | null;
     "calibrated": string[] | null;
     "trials": CalibrationTrial[] | null;
     "scheduled": boolean;

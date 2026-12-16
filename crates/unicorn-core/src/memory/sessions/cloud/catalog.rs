@@ -1,6 +1,7 @@
 //! Los proveedores: dirección, modelo liviano recomendado, límites de su plan gratis y cómo
 //! dicen sus errores. Sumar otro compatible con OpenAI es agregar una entrada acá y su ficha en
-//! el Manager (`installer/sessions_cloud.go`).
+//! el Manager (`installer/backend/sessions_cloud_providers.go`); `tests/contracts/sessions.json`
+//! comprueba que los dos digan lo mismo.
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -214,6 +215,21 @@ mod tests {
             assert_eq!(found == Some(QUOTA), quota, "{name}: {body}");
         }
         assert!(!has_code(r#"{"id":130360}"#, "3036"));
+    }
+
+    /// El mismo archivo lo comprueba el Manager (`installer/backend/contract_test.go`).
+    #[test]
+    fn names_and_keys_match_the_manager() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../../../../tests/contracts/sessions.json"
+        ))
+        .unwrap();
+        let ours: Vec<Value> = PROVIDERS
+            .iter()
+            .map(|p| json!({"name": p.name, "key_id": p.auth.key_id}))
+            .collect();
+        assert_eq!(contract["cloud_providers"], Value::Array(ours));
+        assert_eq!(contract["cloudflare_alternative"], GPT_OSS);
     }
 
     #[test]

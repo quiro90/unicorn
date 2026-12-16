@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.x'
-          cache-dependency-path: installer/go.sum
+          cache-dependency-path: installer/backend/go.sum
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -42,7 +42,7 @@ jobs:
       - name: Dependencias de Wails en Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
-      # el binario embebe frontend/dist: hay que compilarlo antes de vet y test
+      # Go necesita el frontend compilado en backend/dist antes de vet y test.
       - name: Frontend del manager
         working-directory: installer/frontend
         run: |
@@ -50,7 +50,7 @@ jobs:
           npm run check
           npm run build
       - name: Go vet y tests del manager
-        working-directory: installer
+        working-directory: installer/backend
         run: |
           go vet ./...
           go test ./...
@@ -80,7 +80,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.x'
-          cache-dependency-path: installer/go.sum
+          cache-dependency-path: installer/backend/go.sum
       - uses: actions/setup-node@v5
         with:
           node-version: '24'

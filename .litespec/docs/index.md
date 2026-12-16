@@ -12,6 +12,7 @@ Unicorn es un **motor de búsqueda, contexto y memoria para agentes de IA**: le 
 
 | Nota | Para qué sirve |
 |---|---|
+| [architecture.md](architecture.md) | Code ownership, dependency boundaries, shared rules, and when to introduce abstractions. |
 | [cli.md](cli.md) | Superficie `unicorn <herramienta>`, ejecución, documentos y comprimidos (`content/`), `--words`/`--weight`, salida por etapas, strikes, `unicorn.toml` (rangos y exclusiones), estadísticas. |
 | [hook.md](hook.md) | Qué responde `unicorn hook` a cada agente y qué escribe el Manager en cada cliente. |
 | [busqueda.md](busqueda.md) | Cómo se ordena: ruteo, fragmentos, ranking de la salida de la herramienta, tokens, escrituras sin espacios, scoring, definición protegida, índice. |

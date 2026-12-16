@@ -1,0 +1,12 @@
+{
+  "block_tokens": { "read": 6000, "write": 450 },
+  "cloudflare_alternative": "gpt-oss",
+  "cloud_providers": [
+    { "name": "cloudflare", "key_id": "UNICORN_KEY_SESSIONS_CLOUDFLARE" },
+    { "name": "groq", "key_id": "UNICORN_KEY_SESSIONS_GROQ" },
+    { "name": "zai", "key_id": "UNICORN_KEY_SESSIONS_ZAI" },
+    { "name": "google", "key_id": "UNICORN_KEY_SESSIONS_GOOGLE" },
+    { "name": "openrouter", "key_id": "UNICORN_KEY_SESSIONS_OPENROUTER" },
+    { "name": "nvidia", "key_id": "UNICORN_KEY_SESSIONS_NVIDIA" }
+  ]
+}

@@ -20,7 +20,7 @@ Opciones (se pueden combinar):
                     (fmt, clippy, test); sin --core, también las del
                     frontend (svelte-check) y las de Go (gofmt, vet, test).
   --clean           Compilación limpia: borra out/, target/release y lo
-                    intermedio del instalador (payload, frontend/dist y .syso)
+                    intermedio del backend (payload, dist y .syso)
                     antes de empezar, y lo intermedio otra vez al terminar.
                     No toca target/debug ni node_modules.
   --purge           Al terminar borra target/ entero (cargo clean): quedan
@@ -62,7 +62,7 @@ Ejemplos:
   .\unicorn_build.ps1 --purge            compila y deja solo out/
   .\unicorn_build.ps1 --core --bench     núcleo y medición rápida
   .\unicorn_build.ps1 --core --debug     núcleo con registro de diagnóstico
-  .\unicorn_build.ps1 --version v0.5.17 --package   paquete de release
+  .\unicorn_build.ps1 --version v0.5.18 --package   paquete de release
 '@
 
 # El flujo principal; PowerShell necesita las funciones definidas antes de llamarlas, por
@@ -74,7 +74,8 @@ function Invoke-Build([string[]]$arguments) {
     $repo = $PSScriptRoot
     $installer = Join-Path $repo 'installer'
     $frontend = Join-Path $installer 'frontend'
-    $payload = Join-Path $installer 'payload'
+    $backend = Join-Path $installer 'backend'
+    $payload = Join-Path $backend 'payload'
     # Única fuente del logo: ícono del ejecutable, del acceso directo y de la interfaz.
     $logo = Join-Path $repo 'assets/unicorn.logo.png'
     $out = Join-Path $repo 'out'
@@ -196,8 +197,8 @@ function Remove-Previous {
 # Lo que el instalador necesita solo mientras compila. payload/README.md sí se versiona.
 function Remove-Intermediate {
     Get-ChildItem -LiteralPath $payload -File | Where-Object Name -ne 'README.md' | Remove-Item -Force
-    Get-ChildItem -LiteralPath $installer -Filter 'rsrc_windows_*.syso' | Remove-Item -Force
-    Remove-Item -LiteralPath (Join-Path $frontend 'dist') -Recurse -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $backend -Filter 'rsrc_windows_*.syso' | Remove-Item -Force
+    Remove-Item -LiteralPath (Join-Path $backend 'dist') -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # cargo nunca poda target/: cada cambio de código, feature o versión de Rust deja otra copia.
@@ -265,10 +266,10 @@ function Build-Frontend {
     } finally { Pop-Location }
 }
 
-# Después del frontend: el manager embebe frontend/dist y sin él no compila.
+# Después del frontend: el Manager embebe backend/dist y sin él no compila.
 function Test-Go {
     Step 'verificaciones de Go (gofmt, vet, test)'
-    Push-Location $installer
+    Push-Location $backend
     try {
         $unformatted = gofmt -l .
         if ($LASTEXITCODE -ne 0) { Stop-Build 'falló: gofmt -l .' }
@@ -282,7 +283,7 @@ function Build-Manager {
     Step "unicorn-manager $($opt.Version)"
     $ldflags = "-s -w -X main.version=$($opt.Version)"
     if ($onWindows) { $ldflags += ' -H windowsgui' }
-    Push-Location $installer
+    Push-Location $backend
     try {
         # El ícono del .exe sale del logo en cada compilación: cambiar el PNG alcanza.
         if ($onWindows) { Invoke-Tool go run ./cmd/syso $logo }

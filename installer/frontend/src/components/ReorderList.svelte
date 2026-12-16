@@ -2,7 +2,8 @@
   // Lista de proveedores que se ordena arrastrando la agarradera o con las flechas. Solo se mueven
   // los que movable acepta, y entre ellos; qué hacer con el orden nuevo lo decide quien la usa.
   import type { Snippet } from 'svelte'
-  import { app, monogram } from '../lib/app.svelte'
+  import { app } from '../lib/app.svelte'
+  import { monogram } from '../lib/format'
 
   let { rows, movable, onmove, row, footer }: {
     rows: T[]

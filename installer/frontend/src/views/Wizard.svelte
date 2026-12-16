@@ -1,7 +1,8 @@
 <script lang="ts">
   // Asistente de primera instalación: Bienvenida → Agentes → Servicios API → Confirmar →
   // Instalación. Alt+← / Alt+→ cambian de paso; Enter avanza si el foco no está en un control.
-  import { app, chosenProfiles, fmt, type Lang } from '../lib/app.svelte'
+  import { app, fmt, type Lang } from '../lib/app.svelte'
+  import { chosenProfiles } from '../lib/selection'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { IconName } from '../lib/icons'
   import Icon from '../components/Icon.svelte'

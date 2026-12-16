@@ -132,8 +132,26 @@ fn sessions_are_off_by_default_and_only_the_user_file_sets_them() {
     assert_eq!(cfg.args, vec!["-ngl", "99"]);
     assert_eq!(cfg.model, Some(PathBuf::from("/m/e4b.gguf")));
     assert!(Config::parse(None, Some("[sessions]\nenabled = true"), None).is_err());
-    for bad in ["[sessions]\nbudget_mb = 299", "[sessions]\nmax_blocks = 0"] {
-        assert!(Config::parse(Some(bad), None, None).is_err(), "{bad}");
+    let bad = "[sessions]\nmax_blocks = 0";
+    assert!(Config::parse(Some(bad), None, None).is_err());
+}
+
+#[test]
+fn the_session_budget_accepts_its_edges_and_says_the_range() {
+    let parse =
+        |mb: &str| Config::parse(Some(&format!("[sessions]\nbudget_mb = {mb}")), None, None);
+    for mb in [300, 3072] {
+        assert_eq!(parse(&mb.to_string()).unwrap().sessions.budget_mb, mb);
+    }
+    for mb in ["299", "3073"] {
+        let error = format!("{:#}", parse(mb).unwrap_err());
+        assert!(
+            error.contains("sessions.budget_mb must be between 300 and 3072"),
+            "{error}"
+        );
+    }
+    for mb in ["-1", "500.5", "\"500\""] {
+        assert!(parse(mb).is_err(), "{mb}");
     }
 }
 

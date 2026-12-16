@@ -203,7 +203,7 @@ pub struct Sessions {
     pub while_away: bool,
 }
 
-/// Rango permitido de `sessions.budget_mb`.
+/// Rango permitido de `sessions.budget_mb`. El Manager lo lee de `sessions-status`.
 pub const SESSIONS_MB: std::ops::RangeInclusive<u64> = 300..=3072;
 
 impl Default for Sessions {

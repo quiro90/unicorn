@@ -1,21 +1,11 @@
 <script lang="ts">
   // Navegación del administrador: flechas arriba/abajo entre secciones y Ctrl+1…8 desde
   // cualquier lugar (App.svelte).
-  import { app, pages, type Page } from '../lib/app.svelte'
-  import type { IconName } from '../lib/icons'
+  import { app } from '../lib/app.svelte'
+  import { pages, sections } from '../lib/navigation'
   import Icon from './Icon.svelte'
   import Logo from './Logo.svelte'
 
-  const nav: Record<Page, [IconName, string, string]> = {
-    home: ['home', 'Resumen', 'Overview'],
-    agents: ['bot', 'Agentes', 'Agents'],
-    api: ['key', 'Servicios API', 'API services'],
-    stats: ['chart', 'Estadísticas', 'Statistics'],
-    memory: ['brain', 'Memorias', 'Memories'],
-    installed: ['database', 'Instalados', 'Installed'],
-    settings: ['settings', 'Configuración', 'Settings'],
-    advanced: ['sliders', 'Avanzado', 'Advanced'],
-  }
   let list: HTMLElement
 
   function arrows(e: KeyboardEvent) {
@@ -34,10 +24,10 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <nav class="nav" bind:this={list} onkeydown={arrows} aria-label={app.t('Secciones', 'Sections')}>
     {#each pages as id, i (id)}
-      {@const [icon, es, en] = nav[id]}
+      {@const { icon, label } = sections[id]}
       <button type="button" class:active={app.page === id} aria-current={app.page === id ? 'page' : undefined}
         title={`Ctrl+${i + 1}`} onclick={() => app.requestPage(id)}>
-        <Icon name={icon} /><span>{app.t(es, en)}</span>
+        <Icon name={icon} /><span>{app.t(...label)}</span>
         {#if app.op?.place === id && app.op.running}<span class="busy-dot" title={app.op.title}></span>
         {:else if (id === 'agents' && app.agentsDirty) || (id === 'api' && app.apiDirty)}<span class="dirty-dot" title={app.t('Cambios sin aplicar', 'Unapplied changes')}></span>{/if}
       </button>

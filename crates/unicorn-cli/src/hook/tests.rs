@@ -792,10 +792,10 @@ fn anything_unexpected_says_nothing() {
 /// visible. Los eventos son los que atienden `main` (`post-tool`) y `respond_to`.
 #[test]
 fn the_manager_writes_only_known_agents_and_events() {
-    const CLIENTS: &str = include_str!("../../../../installer/clients.go");
-    const HOOKS: &str = include_str!("../../../../installer/hooks.go");
-    const PI: &str = include_str!("../../../../installer/pi_extension.ts");
-    const OPENCLAW: &str = include_str!("../../../../installer/openclaw_plugin.ts");
+    const CLIENTS: &str = include_str!("../../../../installer/backend/clients.go");
+    const HOOKS: &str = include_str!("../../../../installer/backend/hooks.go");
+    const PI: &str = include_str!("../../../../installer/backend/pi_extension.ts");
+    const OPENCLAW: &str = include_str!("../../../../installer/backend/openclaw_plugin.ts");
     const EVENTS: [&str; 3] = ["pre-tool", "post-tool", "session-start"];
     let found = |source: &str, pattern: &str| -> Vec<String> {
         let re = regex::Regex::new(pattern).unwrap();

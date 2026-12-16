@@ -1,7 +1,8 @@
 <script lang="ts">
   // Tarjetas de los agentes: interruptor por agente, filtro y perfiles disponibles.
   // Las flechas mueven el foco entre los interruptores.
-  import { app, monogram } from '../lib/app.svelte'
+  import { app } from '../lib/app.svelte'
+  import { monogram } from '../lib/format'
   import type { ClientState, ProfileState } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Toggle from './Toggle.svelte'
   import Modal from './Modal.svelte'

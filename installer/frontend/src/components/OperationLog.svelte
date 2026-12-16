@@ -2,7 +2,8 @@
   // Avance y registro de la operación en curso (eventos manager:progress y manager:log). Lo que
   // la vista suma debajo (notas, próximos pasos) va en children, dentro de la misma columna.
   import type { Snippet } from 'svelte'
-  import { app, percent } from '../lib/app.svelte'
+  import { app } from '../lib/app.svelte'
+  import { percent } from '../lib/format'
   let { children }: { children?: Snippet } = $props()
   let log: HTMLDivElement | undefined = $state()
   const op = $derived(app.op)

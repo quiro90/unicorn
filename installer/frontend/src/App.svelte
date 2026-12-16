@@ -2,7 +2,8 @@
   // Sin instalación: el asistente. Con instalación: el administrador. Ctrl+1…8 cambia de
   // sección; Esc cierra el diálogo abierto (Modal.svelte).
   import { onMount } from 'svelte'
-  import { app, pages } from './lib/app.svelte'
+  import { app } from './lib/app.svelte'
+  import { pages, sections } from './lib/navigation'
   import Sidebar from './components/Sidebar.svelte'
   import TitleBar from './components/TitleBar.svelte'
   import UnsavedDialog from './components/UnsavedDialog.svelte'
@@ -22,10 +23,6 @@
 
   let loadError = $state('')
   const views = { home: Home, agents: Agents, api: Api, stats: Stats, memory: Memory, installed: Installed, settings: Settings, advanced: Advanced }
-  const labels: Record<string, [string, string]> = {
-    home: ['Resumen', 'Overview'], agents: ['Agentes', 'Agents'], api: ['Servicios API', 'API services'], stats: ['Estadísticas', 'Statistics'],
-    memory: ['Memorias', 'Memories'], installed: ['Instalados', 'Installed'], settings: ['Configuración', 'Settings'], advanced: ['Avanzado', 'Advanced'],
-  }
   const View = $derived(views[app.page])
 
   onMount(() => {
@@ -84,7 +81,7 @@
 {:else}
   <div class="app">
     <Sidebar />
-    <main class="main"><TitleBar label={app.t(...labels[app.page])} /><div class="scroll"><div class="inner">
+    <main class="main"><TitleBar label={app.t(...sections[app.page].label)} /><div class="scroll"><div class="inner">
       {#key app.page}<View />{/key}
     </div></div></main>
   </div>

@@ -19,7 +19,7 @@ Opciones (se pueden combinar):
                     (fmt, clippy, test); sin --core, también las del
                     frontend (svelte-check) y las de Go (gofmt, vet, test).
   --clean           Compilación limpia: borra out/, target/release y lo
-                    intermedio del instalador (payload, frontend/dist y .syso)
+                    intermedio del backend (payload, dist y .syso)
                     antes de empezar, y lo intermedio otra vez al terminar.
                     No toca target/debug ni node_modules.
   --purge           Al terminar borra target/ entero (cargo clean): quedan
@@ -58,14 +58,15 @@ Ejemplos:
   ./unicorn_build.sh --purge             compila y deja solo out/
   ./unicorn_build.sh --core --bench      núcleo y medición rápida
   ./unicorn_build.sh --core --debug      núcleo con registro de diagnóstico
-  ./unicorn_build.sh --version v0.5.17 --package   paquete de release
+  ./unicorn_build.sh --version v0.5.18 --package   paquete de release
 EOF
 }
 
 repo="$(cd "$(dirname "$0")" && pwd)"
 installer="$repo/installer"
 frontend="$installer/frontend"
-payload="$installer/payload"
+backend="$installer/backend"
+payload="$backend/payload"
 # Única fuente del logo: ícono del ejecutable, del acceso directo y de la interfaz.
 logo="$repo/assets/unicorn.logo.png"
 out="$repo/out"
@@ -183,8 +184,8 @@ remove_previous() {
 # Lo que el instalador necesita solo mientras compila. payload/README.md sí se versiona.
 remove_intermediate() {
   find "$payload" -type f ! -name README.md -exec rm -f {} +
-  rm -f "$installer"/rsrc_windows_*.syso
-  rm -rf "$frontend/dist"
+  rm -f "$backend"/rsrc_windows_*.syso
+  rm -rf "$backend/dist"
 }
 
 # cargo nunca poda target/: cada cambio de código, feature o versión de Rust deja otra copia.
@@ -247,11 +248,11 @@ build_frontend() {
   )
 }
 
-# Después del frontend: el manager embebe frontend/dist y sin él no compila.
+# Después del frontend: el Manager embebe backend/dist y sin él no compila.
 test_go() {
   step "verificaciones de Go (gofmt, vet, test)"
   (
-    cd "$installer"
+    cd "$backend"
     local unformatted
     unformatted="$(gofmt -l .)"
     [ -z "$unformatted" ] || stop "gofmt: sin formato:"$'\n'"$unformatted"
@@ -265,7 +266,7 @@ build_manager() {
   local ldflags="-s -w -X main.version=$version"
   if [ "$os" = windows ]; then ldflags="$ldflags -H windowsgui"; fi
   (
-    cd "$installer"
+    cd "$backend"
     # El ícono del .exe sale del logo en cada compilación: cambiar el PNG alcanza.
     if [ "$os" = windows ]; then go run ./cmd/syso "$logo"; fi
     go build -trimpath -buildvcs=false -ldflags "$ldflags" -o "$out/unicorn-manager$exe" .

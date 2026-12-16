@@ -10,7 +10,7 @@
   import { errorText } from '../lib/errors'
   import { ProjectListing } from '../lib/listing.svelte'
   import { Poller } from '../lib/poll'
-  import { SESSION_INTERVALS, engineNames, skipReason } from '../lib/sessions'
+  import { engineNames, skipReason } from '../lib/sessions'
   import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
   import type { SessionsPlan, SessionsStatus, SessionsTopicView } from '../../bindings/github.com/quiro90/unicorn/installer'
   import Metric from '../components/Metric.svelte'
@@ -18,6 +18,7 @@
   import Modal from '../components/Modal.svelte'
   import ConfirmDialog, { type Confirmation } from '../components/ConfirmDialog.svelte'
   import Pager from '../components/Pager.svelte'
+  import ProjectList from '../components/ProjectList.svelte'
   import SpaceCard from '../components/SpaceCard.svelte'
   import AdvancedLink from '../components/AdvancedLink.svelte'
   import ModelChoice from '../components/ModelChoice.svelte'
@@ -25,7 +26,6 @@
   import SessionsTopic from '../components/SessionsTopic.svelte'
   import OperationInline from '../components/OperationInline.svelte'
   import { accelName, engineLabel, originName } from '../lib/llama'
-  import { matches } from '../lib/filter'
 
   let status = $state<SessionsStatus | null>(null)
   let plan = $state<SessionsPlan | null>(null)
@@ -33,8 +33,7 @@
   let recommended = $state<string | null>(null) // la opción que propone el plan
   let model = $state('') // nombre en el catálogo del modelo elegido
   let changing = $state(false) // la ventana para cambiar el modelo con la memoria activa
-  let interval = $state(15)
-  let projectQuery = $state('')
+  let interval = $state(0) // minutos; lo da el estado
   let topic = $state<SessionsTopicView | null>(null)
   let confirm = $state<Confirmation | null>(null)
   const listing = new ProjectListing((project, filter, offset, limit) => ManagerService.SessionsList(project, filter, offset, limit))
@@ -56,7 +55,6 @@
   })
   // la corrida registra todo proyecto con historiales; se muestran los que tienen temas o están excluidos
   const projects = $derived((status?.projects ?? []).filter((p) => p.topics > 0 || p.excluded))
-  const shownProjects = $derived(projects.filter((p) => matches(p.root, projectQuery)))
   const models = $derived(plan?.models ?? [])
   const chosen = $derived(models.find((m) => m.name === model))
   const download = $derived((choice === '' ? plan?.build?.size ?? 0 : 0) + (chosen && !chosen.present ? chosen.size : 0))
@@ -66,7 +64,7 @@
     await attempt(async () => {
       status = await ManagerService.SessionsStatus()
       if (app.state) app.state.sessionsOn = status.enabled
-      interval = status.interval || 15
+      interval = status.interval
       if (!status.enabled && !plan) await loadPlan()
     })
     poll.keep(running)
@@ -86,9 +84,10 @@
     model = plan.models?.find((m) => m.in_use)?.name ?? plan.recommended.model
   }
 
-  async function call(action: () => Promise<unknown>, done?: string) {
-    await attempt(action, done)
+  async function call(action: () => Promise<unknown>, done?: string): Promise<boolean> {
+    const ok = await attempt(action, done)
     await refresh()
+    return ok
   }
 
   function ask(title: string, text: string, label: string, action: () => Promise<unknown>, danger = true) {
@@ -218,7 +217,7 @@
       <div class="listrow">
         <span class="tile-icon"><Icon name="clock" /></span>
         <div class="body"><label for="interval-off"><h3>{app.t('Cada cuánto corre', 'How often it runs')}</h3></label><p>{app.t('Procesa las sesiones que quedaron quietas.', 'It processes sessions that went quiet.')}</p></div>
-        <select id="interval-off" class="inline" bind:value={interval}>{#each SESSION_INTERVALS as m}<option value={m}>{m} min</option>{/each}</select>
+        <select id="interval-off" class="inline" bind:value={interval}>{#each status?.intervals ?? [] as m}<option value={m}>{m} min</option>{/each}</select>
       </div>
       {#if app.op?.place === 'memory'}
         <OperationInline place="memory" />
@@ -304,31 +303,12 @@
 {/if}
 
 {#if projects.length}
-  <div class="glass card">
-    <div class="subhead first">
-      <h2>{app.t('Proyectos', 'Projects')}</h2>
-      <input class="search" type="search" placeholder={app.t('Filtrar proyectos', 'Filter projects')} aria-label={app.t('Filtrar proyectos', 'Filter projects')} bind:value={projectQuery} />
-    </div>
-    {#if !shownProjects.length}<p>{app.t('Ningún proyecto coincide.', 'No project matches.')}</p>{/if}
-    <div class="list">
-      {#each shownProjects as p (p.root)}
-        <div class="listrow">
-          <span class="tile-icon"><Icon name="folder" /></span>
-          <div class="body">
-            <h3 class="mono">{p.root}</h3>
-            <p>{p.excluded ? app.t('Excluido: no se procesa', 'Excluded: not processed') : `${fmt.num(p.topics)} ${app.t('temas', 'topics')} · ${fmt.num(p.notes)} ${app.t('notas', 'notes')}`}</p>
-          </div>
-          {#if !p.excluded}<button type="button" class="btn small" onclick={() => open(p.root)}><Icon name="search" />{app.t('Ver', 'View')}</button>{/if}
-          <button type="button" class="btn small" disabled={running} onclick={() => call(() => ManagerService.SessionsExclude(p.root, !p.excluded))}>
-            {p.excluded ? app.t('Incluir', 'Include') : app.t('Excluir', 'Exclude')}
-          </button>
-          <button type="button" class="btn small danger" disabled={busy} aria-label={app.t('Borrar proyecto', 'Delete project')} onclick={() => ask(
-            app.t('¿Borrar lo de este proyecto?', 'Delete this project’s memory?'), p.root,
-            app.t('Borrar', 'Delete'), () => forget('project', p.root))}><Icon name="trash" /></button>
-        </div>
-      {/each}
-    </div>
-  </div>
+  <ProjectList {projects} disabled={busy} openLabel={app.t('Ver', 'View')}
+    excludedText={app.t('Excluido: no se procesa', 'Excluded: not processed')}
+    detail={(p) => `${fmt.num(p.topics)} ${app.t('temas', 'topics')} · ${fmt.num(p.notes)} ${app.t('notas', 'notes')}`}
+    onopen={open}
+    onexclude={(roots, excluded) => call(() => ManagerService.SessionsExclude(roots, excluded))}
+    onforget={(roots) => call(() => ManagerService.SessionsForgetProjects(roots))} />
 {/if}
 
 {#if listing.project}
@@ -391,7 +371,6 @@
   .notice.gap { margin-top: 14px }
   .plain { word-break: normal; margin-top: 12px }
   .strip .dot.off { background: #d99a2b }
-  .subhead.first { margin-top: 0 }
   .process { flex-wrap: wrap; justify-content: flex-start }
   .found { margin-top: 12px }
   .summary { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer }

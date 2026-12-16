@@ -4,8 +4,9 @@
   // se puede hacer a la vez. Si se cambia de página y se vuelve, sigue acá (vive en app.op). El
   // registro se despliega con «Ver detalle»; al terminar queda «Listo», con los próximos pasos
   // si los hay, o el error hasta cerrarlo.
-  import type { Page } from '../lib/app.svelte'
-  import { app, percent } from '../lib/app.svelte'
+  import { app } from '../lib/app.svelte'
+  import { percent } from '../lib/format'
+  import type { Page } from '../lib/navigation'
   import Icon from './Icon.svelte'
   import OperationLog from './OperationLog.svelte'
   import NextSteps from './NextSteps.svelte'

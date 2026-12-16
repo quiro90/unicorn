@@ -54,7 +54,7 @@ Qué rutas recibió cada agente en cada proyecto durante `[memory] recent_secs` 
 
 ## Manager
 
-El Manager no abre la base: usa `unicorn memory status|list|forget|exclude` (JSON, `cli/src/memory.rs`). Vaciar es `memory::forget_all`: la base y los eventos pendientes, también los ya renombrados por una integración. La pantalla está en [instalador.md](instalador.md).
+El Manager no abre la base: usa `unicorn memory status|list|forget|exclude` (JSON, `cli/src/memory.rs`). `forget` y `exclude` aceptan varios `--project` y los cambian en una transacción; borrar un proyecto excluido también le quita la exclusión. Vaciar es `memory::forget_all`: la base y los eventos pendientes, también los ya renombrados por una integración. La pantalla está en [instalador.md](instalador.md).
 
 ## Medición
 
@@ -274,7 +274,7 @@ La línea que queda de un grupo comprobado puede estar también en uno posible. 
 
 ## Manager y medición
 
-El Manager usa `unicorn memory sessions-status|sessions-list|sessions-topic|sessions-edit|sessions-duplicates|sessions-combine|sessions-forget|sessions-exclude|sessions-calibrate|sessions-cloud|sessions-cloud-test|sessions-cloud-resume` (JSON); activación, calibración y tarea programada en [instalador.md](instalador.md). `unicorn admin sessions-eval` corre el mismo `pipeline.rs` sobre sesiones reales y deja `notes.md`, `grading.csv`, `blocks.jsonl` y `report.md` en `tmp/sessions-eval/<label>/`.
+El Manager usa `unicorn memory sessions-status|sessions-list|sessions-topic|sessions-edit|sessions-duplicates|sessions-combine|sessions-forget|sessions-exclude|sessions-calibrate|sessions-cloud|sessions-cloud-test|sessions-cloud-resume` (JSON); activación, calibración y tarea programada en [instalador.md](instalador.md). `sessions-forget` y `sessions-exclude` aceptan varios `--project`, en una transacción. Borrar un proyecto quita sus temas y su exclusión; el registro de lo ya leído queda, así que solo vuelve a aparecer con conversaciones nuevas. `unicorn admin sessions-eval` corre el mismo `pipeline.rs` sobre sesiones reales y deja `notes.md`, `grading.csv`, `blocks.jsonl` y `report.md` en `tmp/sessions-eval/<label>/`.
 
 ## Mejoras posibles
 

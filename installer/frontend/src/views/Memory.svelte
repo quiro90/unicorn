@@ -16,14 +16,13 @@
   import ConfirmDialog, { type Confirmation } from '../components/ConfirmDialog.svelte'
   import Tabs from '../components/Tabs.svelte'
   import Pager from '../components/Pager.svelte'
+  import ProjectList from '../components/ProjectList.svelte'
   import SpaceCard from '../components/SpaceCard.svelte'
   import Sessions from './Sessions.svelte'
   import SessionsCloud from './SessionsCloud.svelte'
-  import { matches } from '../lib/filter'
 
   let tab = $state(app.takeTab(['files', 'sessions', 'cloud'] as const, 'files'))
   let status = $state<MemoryStatus | null>(null)
-  let projectQuery = $state('')
   let confirm = $state<Confirmation | null>(null)
   const listing = new ProjectListing((project, filter, offset, limit) => ManagerService.MemoryList(project, filter, offset, limit))
   // mientras explora, se mira el avance cada segundo
@@ -36,7 +35,6 @@
     files: (status?.projects ?? []).reduce((n, p) => n + p.files, 0),
     pairs: (status?.projects ?? []).reduce((n, p) => n + p.pairs, 0),
   })
-  const shownProjects = $derived((status?.projects ?? []).filter((p) => matches(p.root, projectQuery)))
   const lastExplored = $derived(Math.max(0, ...(status?.projects ?? []).map((p) => p.explored_at)))
 
   async function refresh() {
@@ -47,9 +45,10 @@
   $effect(() => { refresh() })
   onDestroy(() => poll.stop())
 
-  async function call(action: () => Promise<unknown>) {
-    await attempt(action)
+  async function call(action: () => Promise<unknown>): Promise<boolean> {
+    const done = await attempt(action)
     await refresh()
+    return done
   }
 
   const explore = () => call(() => ManagerService.MemoryExplore())
@@ -134,35 +133,13 @@
         app.t('Vaciar memoria', 'Empty memory'), () => ManagerService.MemoryForgetAll())} />
   </div>
 
-  <div class="glass card">
-    <div class="subhead first">
-      <h2>{app.t('Proyectos', 'Projects')}</h2>
-      {#if status?.projects?.length}<input class="search" type="search" placeholder={app.t('Filtrar proyectos', 'Filter projects')} aria-label={app.t('Filtrar proyectos', 'Filter projects')} bind:value={projectQuery} />{/if}
-    </div>
-    {#if !status?.projects?.length}
-      <p>{app.t('Todavía no hay nada. Explorá relaciones, o se va llenando solo cuando tu agente usa unicorn.', 'Nothing yet. Explore relations, or it fills up on its own when your agent uses unicorn.')}</p>
-    {:else if !shownProjects.length}
-      <p>{app.t('Ningún proyecto coincide.', 'No project matches.')}</p>
-    {/if}
-    <div class="list">
-      {#each shownProjects as p (p.root)}
-        <div class="listrow">
-          <span class="tile-icon"><Icon name="folder" /></span>
-          <div class="body">
-            <h3 class="mono">{p.root}</h3>
-            <p>{p.excluded ? app.t('Excluido: no aprende', 'Excluded: does not learn') : `${fmt.num(p.files)} ${app.t('archivos', 'files')} · ${fmt.num(p.pairs)} ${app.t('relaciones', 'relations')} · ${fmt.date(p.explored_at)}`}</p>
-          </div>
-          {#if !p.excluded}<button type="button" class="btn small" onclick={() => listing.open(p.root)}><Icon name="search" />{app.t('Controlar', 'Review')}</button>{/if}
-          <button type="button" class="btn small" disabled={running} onclick={() => call(() => ManagerService.MemoryExclude(p.root, !p.excluded))}>
-            {p.excluded ? app.t('Incluir', 'Include') : app.t('Excluir', 'Exclude')}
-          </button>
-          <button type="button" class="btn small danger" disabled={running} aria-label={app.t('Borrar proyecto', 'Delete project')} onclick={() => ask(
-            app.t('¿Borrar este proyecto?', 'Delete this project?'), p.root,
-            app.t('Borrar', 'Delete'), () => ManagerService.MemoryForgetProject(p.root))}><Icon name="trash" /></button>
-        </div>
-      {/each}
-    </div>
-  </div>
+  <ProjectList projects={status?.projects ?? []} disabled={running} openLabel={app.t('Controlar', 'Review')}
+    empty={app.t('Todavía no hay nada. Explorá relaciones, o se va llenando solo cuando tu agente usa unicorn.', 'Nothing yet. Explore relations, or it fills up on its own when your agent uses unicorn.')}
+    excludedText={app.t('Excluido: no aprende', 'Excluded: does not learn')}
+    detail={(p) => `${fmt.num(p.files)} ${app.t('archivos', 'files')} · ${fmt.num(p.pairs)} ${app.t('relaciones', 'relations')} · ${fmt.date(p.explored_at)}`}
+    onopen={(root) => listing.open(root)}
+    onexclude={(roots, excluded) => call(() => ManagerService.MemoryExclude(roots, excluded))}
+    onforget={(roots) => call(() => ManagerService.MemoryForgetProjects(roots))} />
 
   {#if listing.project}
     {@const project = listing.project}
@@ -207,5 +184,4 @@
   .relation { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap }
   .relation small { color: var(--muted) }
   .small { font-size: 11px; word-break: break-all }
-  .subhead.first { margin-top: 0 }
 </style>

@@ -83,10 +83,10 @@ export function MemoryCancel(): $CancellablePromise<void> {
 }
 
 /**
- * MemoryExclude excluye un proyecto (borra lo aprendido y no aprende más) o lo vuelve a incluir.
+ * MemoryExclude excluye esos proyectos (borra lo aprendido y no aprende más) o los vuelve a incluir.
  */
-export function MemoryExclude(project: string, excluded: boolean): $CancellablePromise<void> {
-    return $Call.ByID(193208033, project, excluded);
+export function MemoryExclude(projects: string[] | null, excluded: boolean): $CancellablePromise<void> {
+    return $Call.ByID(193208033, projects, excluded);
 }
 
 /**
@@ -118,10 +118,10 @@ export function MemoryForgetPair(project: string, a: string, b: string): $Cancel
 }
 
 /**
- * MemoryForgetProject borra todo lo aprendido de un proyecto.
+ * MemoryForgetProjects borra todo lo aprendido de esos proyectos.
  */
-export function MemoryForgetProject(project: string): $CancellablePromise<void> {
-    return $Call.ByID(1973096873, project);
+export function MemoryForgetProjects(projects: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(4246542894, projects);
 }
 
 /**
@@ -272,15 +272,25 @@ export function SessionsEnable(server: string, modelName: string, interval: numb
     return $Call.ByID(1112518808, server, modelName, interval);
 }
 
-export function SessionsExclude(project: string, excluded: boolean): $CancellablePromise<void> {
-    return $Call.ByID(3685742563, project, excluded);
+/**
+ * SessionsExclude excluye esos proyectos (borra lo guardado y no guarda más) o los vuelve a incluir.
+ */
+export function SessionsExclude(projects: string[] | null, excluded: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3685742563, projects, excluded);
 }
 
 /**
- * SessionsForget borra una nota, un tema, un proyecto o todo (kind: note, topic, project, all).
+ * SessionsForget borra una nota, un tema o todo (kind: note, topic, all).
  */
 export function SessionsForget(kind: string, value: string): $CancellablePromise<void> {
     return $Call.ByID(3240491734, kind, value);
+}
+
+/**
+ * SessionsForgetProjects borra lo guardado de esos proyectos; los excluidos se vuelven a incluir.
+ */
+export function SessionsForgetProjects(projects: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(1048143996, projects);
 }
 
 export function SessionsList(project: string, filter: string, offset: number, limit: number): $CancellablePromise<$models.SessionsListing> {
@@ -340,7 +350,8 @@ export function SessionsSetArgs(args: string): $CancellablePromise<void> {
 }
 
 /**
- * SessionsSetBudget cambia el tope de la memoria de sesiones.
+ * SessionsSetBudget cambia el tope de la memoria de sesiones. El rango es de Rust: lo rechaza si
+ * no entra.
  */
 export function SessionsSetBudget(mb: number): $CancellablePromise<void> {
     return $Call.ByID(1670744376, mb);

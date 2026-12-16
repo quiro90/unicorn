@@ -1091,3 +1091,15 @@ fn source_with_two_projects_first_excluded_processes_only_the_second() {
         RunStatus::Idle
     );
 }
+
+/// El Manager arma con esto el campo del tope.
+#[test]
+fn the_status_carries_the_budget_range() {
+    let dir = std::env::temp_dir().join("unicorn-status-without-a-database");
+    let shown = serde_json::to_value(status(&dir, &Sessions::default()).unwrap()).unwrap();
+    assert_eq!(shown["budget_mb"], 500);
+    assert_eq!(
+        (&shown["budget_min"], &shown["budget_max"]),
+        (&300.into(), &3072.into())
+    );
+}

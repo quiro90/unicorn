@@ -1,0 +1,16 @@
+{
+	"fixed": {
+		"file_version": "0.5.18",
+		"product_version": "0.5.18"
+	},
+	"info": {
+		"0409": {
+			"FileVersion": "0.5.18",
+			"ProductVersion": "0.5.18",
+			"CompanyName": "quiro90",
+			"FileDescription": "Unicorn Manager",
+			"LegalCopyright": "quiro90",
+			"ProductName": "Unicorn Manager"
+		}
+	}
+}

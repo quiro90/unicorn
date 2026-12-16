@@ -13,24 +13,37 @@ export class ProjectListing<T extends { total: number }> {
   offset = $state(0)
   data = $state<T | null>(null)
   #typing: ReturnType<typeof setTimeout> | undefined
+  // el último pedido: la respuesta de uno anterior no se muestra, sería de otro proyecto o filtro
+  #request = 0
 
   constructor(private fetch: Fetch<T>) {}
 
   async open(root: string) {
+    this.close()
     this.project = root
     this.filter = ''
     this.offset = 0
     await this.load()
   }
 
+  // close también olvida la búsqueda en espera y lo que esté por llegar
   close() {
+    clearTimeout(this.#typing)
+    this.#request++
     this.project = ''
     this.data = null
   }
 
   async load() {
+    if (!this.project) return
+    const request = ++this.#request
     await attempt(async () => {
-      this.data = await this.fetch(this.project, this.filter, this.offset, PAGE)
+      try {
+        const data = await this.fetch(this.project, this.filter, this.offset, PAGE)
+        if (request === this.#request) this.data = data
+      } catch (err) {
+        if (request === this.#request) throw err
+      }
     })
   }
 

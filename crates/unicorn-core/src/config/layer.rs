@@ -395,7 +395,11 @@ impl Config {
         }
         let s = &self.sessions;
         if !SESSIONS_MB.contains(&s.budget_mb) {
-            bail!("sessions.budget_mb must be between 300 and 3072");
+            bail!(
+                "sessions.budget_mb must be between {} and {}",
+                SESSIONS_MB.start(),
+                SESSIONS_MB.end()
+            );
         }
         if s.max_blocks == 0 || s.max_minutes == 0 {
             bail!("sessions: max_blocks and max_minutes must be greater than 0");

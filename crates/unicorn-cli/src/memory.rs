@@ -37,10 +37,10 @@ enum MemoryCommand {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// Borra un proyecto, un archivo con sus relaciones, una relación, o todo (`--all`).
+    /// Borra uno o varios proyectos, un archivo con sus relaciones, una relación, o todo (`--all`).
     Forget {
         #[arg(long, required_unless_present = "all")]
-        project: Option<String>,
+        project: Vec<String>,
         #[arg(long, conflicts_with = "pair")]
         file: Option<String>,
         #[arg(long, num_args = 2, value_names = ["A", "B"])]
@@ -48,10 +48,10 @@ enum MemoryCommand {
         #[arg(long, conflicts_with_all = ["project", "file", "pair"])]
         all: bool,
     },
-    /// Excluye un proyecto (borra lo aprendido y no aprende más) o lo vuelve a incluir.
+    /// Excluye proyectos (borra lo aprendido y no aprende más) o los vuelve a incluir.
     Exclude {
-        #[arg(long)]
-        project: String,
+        #[arg(long, required = true)]
+        project: Vec<String>,
         #[arg(long)]
         undo: bool,
     },
@@ -75,10 +75,10 @@ enum MemoryCommand {
         #[arg(long)]
         id: i64,
     },
-    /// Borra una nota, un tema, lo de un proyecto, o todo (`--all`).
+    /// Borra una nota, un tema, lo de uno o varios proyectos, o todo (`--all`).
     SessionsForget {
         #[arg(long, conflicts_with_all = ["topic", "note", "all"])]
-        project: Option<String>,
+        project: Vec<String>,
         #[arg(long, conflicts_with_all = ["note", "all"])]
         topic: Option<i64>,
         #[arg(long, conflicts_with = "all")]
@@ -105,10 +105,10 @@ enum MemoryCommand {
         #[arg(long, required = true, num_args = 1.., value_name = "FINGERPRINT")]
         groups: Vec<String>,
     },
-    /// Excluye un proyecto de la memoria de sesiones o lo vuelve a incluir.
+    /// Excluye proyectos de la memoria de sesiones o los vuelve a incluir.
     SessionsExclude {
-        #[arg(long)]
-        project: String,
+        #[arg(long, required = true)]
+        project: Vec<String>,
         #[arg(long)]
         undo: bool,
     },
@@ -173,11 +173,10 @@ pub fn run(args: MemoryArgs) -> Result<String> {
                 let Some(mut s) = open_sessions_write(&dir)? else {
                     return Ok(json!({"forgotten": false}).to_string());
                 };
-                let done = s.write(|c| match (&project, topic, note) {
-                    (Some(p), _, _) => sessions::store::forget_project(c, p),
-                    (_, Some(t), _) => sessions::store::forget_topic(c, t),
-                    (_, _, Some(n)) => sessions::store::forget_note(c, n),
-                    _ => Ok(false),
+                let done = s.write(|c| match (topic, note) {
+                    (Some(t), _) => sessions::store::forget_topic(c, t),
+                    (_, Some(n)) => sessions::store::forget_note(c, n),
+                    _ => any_forgotten(&project, |p| sessions::store::forget_project(c, p)),
                 })?;
                 json!({"forgotten": done})
             }
@@ -221,7 +220,11 @@ pub fn run(args: MemoryArgs) -> Result<String> {
         MemoryCommand::SessionsExclude { project, undo } => {
             not_while_processing(&dir)?;
             let mut s = sessions::store::Store::open(&dir.join(sessions_run::DB))?;
-            s.write(|c| sessions::store::set_excluded(c, &project, !undo))?;
+            s.write(|c| {
+                project
+                    .iter()
+                    .try_for_each(|p| sessions::store::set_excluded(c, p, !undo))
+            })?;
             json!({"excluded": !undo})
         }
         MemoryCommand::SessionsCloud => {
@@ -272,14 +275,16 @@ pub fn run(args: MemoryArgs) -> Result<String> {
                 memory::forget_all(&dir);
                 json!({"forgotten": true})
             } else {
-                let project = project.unwrap_or_default();
                 let Some(mut s) = open(&dir)? else {
                     return Ok(json!({"forgotten": false}).to_string());
                 };
-                let done = s.write(|c| match (&file, &pair) {
-                    (Some(f), _) => store::forget_file(c, &project, f),
-                    (_, Some(p)) => store::forget_pair(c, &project, &p[0], &p[1]),
-                    _ => store::forget_project(c, &project),
+                let done = s.write(|c| match (&file, &pair, &project[..]) {
+                    (None, None, projects) => {
+                        any_forgotten(projects, |p| store::forget_project(c, p))
+                    }
+                    (Some(f), _, [project]) => store::forget_file(c, project, f),
+                    (_, Some(p), [project]) => store::forget_pair(c, project, &p[0], &p[1]),
+                    _ => bail!("--file and --pair take a single --project"),
                 })?;
                 json!({"forgotten": done})
             }
@@ -287,11 +292,23 @@ pub fn run(args: MemoryArgs) -> Result<String> {
         MemoryCommand::Exclude { project, undo } => {
             not_while_exploring(&dir)?;
             let mut s = store::Store::open(&memory::db_path(&dir))?;
-            s.write(|c| store::set_excluded(c, &project, !undo))?;
+            s.write(|c| {
+                project
+                    .iter()
+                    .try_for_each(|p| store::set_excluded(c, p, !undo))
+            })?;
             json!({"excluded": !undo})
         }
     };
     Ok(format!("{out}\n"))
+}
+
+/// Borra cada proyecto y dice si había algo que borrar en alguno. Va dentro de una sola
+/// escritura: si uno falla, no se borra ninguno.
+fn any_forgotten(projects: &[String], forget: impl Fn(&str) -> Result<bool>) -> Result<bool> {
+    projects
+        .iter()
+        .try_fold(false, |any, project| Ok(forget(project)? || any))
 }
 
 fn status(dir: &Path) -> Result<serde_json::Value> {

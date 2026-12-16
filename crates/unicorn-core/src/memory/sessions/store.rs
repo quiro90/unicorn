@@ -549,12 +549,18 @@ pub fn forget_topic(c: &Connection, topic: i64) -> Result<bool> {
     Ok(c.execute("DELETE FROM topics WHERE id = ?1", [topic])? > 0)
 }
 
-/// Borra lo guardado de un proyecto. Los offsets quedan: lo ya leído no se vuelve a procesar.
+/// Borra lo guardado de un proyecto y, si estaba excluido, lo vuelve a incluir. La fila y los
+/// offsets quedan: lo ya leído no se vuelve a procesar.
 pub fn forget_project(c: &Connection, root: &str) -> Result<bool> {
     let Some(id) = project_id(c, root, false)? else {
         return Ok(false);
     };
-    Ok(c.execute("DELETE FROM topics WHERE project = ?1", [id])? > 0)
+    let topics = c.execute("DELETE FROM topics WHERE project = ?1", [id])?;
+    let included = c.execute(
+        "UPDATE projects SET excluded = 0 WHERE id = ?1 AND excluded <> 0",
+        [id],
+    )?;
+    Ok(topics + included > 0)
 }
 
 #[cfg(test)]

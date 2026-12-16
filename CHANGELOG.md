@@ -2,6 +2,25 @@
 
 English | [Español](CHANGELOG.ES.md)
 
+## [0.5.18] - 2026-12-15
+
+### Added
+
+- In Memories, you can select several projects and exclude, include or delete them together, in File relations and in Sessions. This replaces the buttons on each row.
+
+### Changed
+
+- Excluding a project from a memory asks for confirmation, because it deletes what was saved.
+- The session memory limit is validated like the rest of Advanced: if `unicorn.toml` has another invalid value, it is not saved and the file stays as it was.
+- In the code, the Manager is split into `installer/backend/` (Go) and `installer/frontend/` (Svelte). Installation does not change.
+
+### Fixed
+
+- Deleting an excluded project from session memory removes it from the list.
+- In Memories, a project's list of topics or files can no longer show another project's when an answer arrives late.
+- In Advanced, restoring one option no longer discards the other unsaved changes.
+- In Advanced, a saved change no longer stays pending if reading the options fails afterwards.
+
 ## [0.5.17] - 2026-12-14
 
 ### Added

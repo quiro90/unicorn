@@ -12,7 +12,7 @@ English | [Español](README.ES.md)
 - **File memory:** it learns which files change or are used together and suggests which ones to check.
 - **Session memory (optional):** it turns the conversations with your agents into notes. With `unicorn recall "topic"`, the agent recovers decisions, proposals and open items.
 
-> **Experimental (v0.5.17).** The integration may behave differently depending on the client and its version. Verified on Windows. CI builds and tests on Linux and macOS, but it has not been tried on everyday machines.
+> **Experimental (v0.5.18).** The integration may behave differently depending on the client and its version. Verified on Windows. CI builds and tests on Linux and macOS, but it has not been tried on everyday machines.
 
 A real example, shortened:
 
@@ -136,7 +136,8 @@ If Windows does not let you run scripts: `powershell -ExecutionPolicy Bypass -Fi
 |---|---|
 | `crates/unicorn-core` | Engine: search, web and memories |
 | `crates/unicorn-cli` | The `unicorn` command and the hook |
-| `installer/` | Unicorn Manager (Go, Wails 3 and Svelte) |
+| `installer/backend/` | Unicorn Manager (Go and Wails 3) |
+| `installer/frontend/` | Unicorn Manager UI (Svelte and TypeScript) |
 | `skills/unicorn/SKILL.md` | The guide agents read |
 | `.litespec/` | [Documentation](.litespec/docs/index.md) and specs (Spanish) |
 

@@ -5,13 +5,14 @@ bench/**/*.local.*
 .agents/
 .claude/
 .codex/
-installer/payload/*
-!installer/payload/README.md
+installer/backend/dist/
+installer/backend/payload/*
+!installer/backend/payload/README.md
 # recursos de Windows: los generan los scripts desde assets/unicorn.logo.png
-installer/rsrc_windows_*.syso
+installer/backend/rsrc_windows_*.syso
 # binarios y temporales del instalador y de pruebas
 *.exe
 *.part
 *.bak-unicorn
-installer/*.test
+installer/backend/*.test
 __pycache__/

@@ -34,6 +34,10 @@ const PROBE_WORDS: usize = 3_000;
 /// Tokens que escribe la prueba: alcanza para medir la escritura.
 const PROBE_TOKENS: usize = 64;
 const CONTEXT: usize = 16_384;
+/// Tokens que lee y escribe el modelo en un bloque típico, para comparar configuraciones. El
+/// Manager estima con los mismos cuánto tarda un bloque.
+const BLOCK_IN: f64 = 6_000.0;
+const BLOCK_OUT: f64 = 450.0;
 
 /// Cómo le fue a una configuración.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -77,8 +81,7 @@ pub fn calibrate(server: &Path, model: &Path, log_dir: &Path) -> Result<Calibrat
 /// La más rápida de las que anduvieron: lo que más pesa en un bloque es escribir, después leer.
 pub fn choose(trials: Vec<Trial>) -> Calibration {
     let speed = |t: &Trial| {
-        // un bloque escribe ~450 tokens y lee ~6.000
-        450.0 / t.write.unwrap_or(1.0).max(0.1) + 6_000.0 / t.read.unwrap_or(1.0).max(0.1)
+        BLOCK_OUT / t.write.unwrap_or(1.0).max(0.1) + BLOCK_IN / t.read.unwrap_or(1.0).max(0.1)
     };
     let chosen = trials
         .iter()
@@ -168,6 +171,28 @@ mod tests {
                 .chosen
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_unmeasured_working_configuration_still_counts() {
+        let unmeasured = Trial {
+            read: None,
+            ..trial(&["x"], true, 0.0, 5.0)
+        };
+        let failed = trial(&["y"], false, 500.0, 50.0);
+        let c = choose(vec![failed, unmeasured]);
+        assert_eq!(c.chosen, Some(vec!["x".to_string()]));
+    }
+
+    /// El mismo archivo lo comprueba el Manager (`installer/backend/contract_test.go`).
+    #[test]
+    fn the_typical_block_matches_the_manager() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../tests/contracts/sessions.json"))
+                .unwrap();
+        let tokens = &contract["block_tokens"];
+        assert_eq!(tokens["read"].as_f64(), Some(BLOCK_IN));
+        assert_eq!(tokens["write"].as_f64(), Some(BLOCK_OUT));
     }
 
     #[test]

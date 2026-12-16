@@ -1,7 +1,8 @@
 // Acciones del administrador que cambian la instalación y después releen el estado, y attempt,
 // la forma común de llamar al servicio desde una vista.
-import { app, type Page } from './app.svelte'
+import { app } from './app.svelte'
 import { errorText } from './errors'
+import type { Page } from './navigation'
 import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
 import type { Result } from '../../bindings/github.com/quiro90/unicorn/installer'
 
