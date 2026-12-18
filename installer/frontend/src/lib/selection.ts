@@ -1,4 +1,4 @@
-// Lo marcado en Agentes, Servicios API y el asistente: cómo sale del estado, en qué difiere de lo
+// Lo marcado en Agentes, Búsquedas Web y el asistente: cómo sale del estado, en qué difiere de lo
 // aplicado y qué se le pide a Go. El borrador vivo es uno solo y lo tiene la app (app.draft).
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import type { ApplyRequest, ProfileState, Shortcuts, State } from '../../bindings/github.com/quiro90/unicorn/installer'

@@ -81,6 +81,7 @@ struct RawWeb {
     answer_top: Option<usize>,
     answer_suggestions: Option<usize>,
     answer_content_tokens: Option<usize>,
+    log_limit: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -362,6 +363,7 @@ impl Config {
                         .web
                         .answer_content_tokens
                         .unwrap_or(d.web.limits.answer_content_tokens),
+                    log_limit: raw.web.log_limit.unwrap_or(d.web.limits.log_limit),
                 },
             },
         };

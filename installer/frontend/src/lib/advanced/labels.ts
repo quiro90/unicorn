@@ -37,6 +37,7 @@ export const texts: Record<string, [string, string, string, string]> = {
   'web.top': ['Resultados con extracto', 'Results with excerpt', 'Resultados web que se muestran con un extracto de la página.', 'Web results shown with an excerpt of the page.'],
   'web.suggestions': ['Resultados en una línea', 'One-line results', 'Resultados web extra que se muestran solo con título y enlace.', 'Extra web results shown with title and link only.'],
   'web.footer_tokens': ['Pie de la respuesta web', 'Web answer footer', 'Tokens para lo omitido y los enlaces relacionados. 0 lo apaga.', 'Tokens for what was omitted and related links. 0 turns it off.'],
+  'web.log_limit': ['Registros de búsquedas', 'Search logs', 'Últimos registros por proveedor que se guardan en Búsquedas Web (sin respuestas ni claves). 0 lo apaga y borra los guardados.', 'Latest per-provider records kept in Web search (no answers or keys). 0 turns it off and clears saved records.'],
   'web.answer_tokens': ['Respuesta de una API', 'API answer', 'Techo indicativo en tokens de la respuesta de una API inteligente, cuando hay clave.', 'Indicative token ceiling of a smart API answer, when there is a key.'],
   'web.answer_top': ['Fuentes con extracto', 'Sources with excerpt', 'Con respuesta de API: resultados que también se muestran con extracto.', 'With an API answer: results also shown with an excerpt.'],
   'web.answer_suggestions': ['Fuentes en una línea', 'One-line sources', 'Con respuesta de API: resultados extra solo con título y enlace.', 'With an API answer: extra results with title and link only.'],
@@ -63,5 +64,5 @@ export const groups: Record<string, [string, string, IconName]> = {
 
 export const units: Record<string, [string, string]> = {
   tokens: ['tokens', 'tokens'], results: ['resultados', 'results'], files: ['archivos', 'files'], lines: ['líneas', 'lines'],
-  secs: ['s', 's'], minutes: ['min', 'min'], hours: ['h', 'h'], bytes: ['KB', 'KB'], mb: ['MB', 'MB'], searches: ['búsquedas', 'searches'], weight: ['', ''], percent: ['%', '%'],
+  secs: ['s', 's'], minutes: ['min', 'min'], hours: ['h', 'h'], bytes: ['KB', 'KB'], mb: ['MB', 'MB'], searches: ['búsquedas', 'searches'], entries: ['registros', 'entries'], weight: ['', ''], percent: ['%', '%'],
 }

@@ -224,3 +224,28 @@ func TestReapplyKeepsTheChosenModels(t *testing.T) {
 		t.Fatalf("Reapply perdió el modelo elegido")
 	}
 }
+
+func TestWebSearchLogsReadAndClear(t *testing.T) {
+	s, _, _ := apisService(t)
+	var cleared bool
+	s.env.cli.run = func(_ string, args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "apis --log":
+			return []byte(`{"limit":50,"entries":[{"id":1,"at":1700000000,"agent":"claude","query":"rust","url":"","provider":"gemini","error":"","ms":420,"chars":900}]}`), nil
+		case "apis --log-clear":
+			cleared = true
+			return nil, nil
+		}
+		return nil, errors.New("unexpected " + strings.Join(args, " "))
+	}
+	logs, err := s.WebSearchLogs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logs.Limit != 50 || len(logs.Entries) != 1 || logs.Entries[0].Provider != "gemini" || logs.Entries[0].Chars != 900 {
+		t.Fatalf("%+v", logs)
+	}
+	if err := s.ClearWebSearchLogs(); err != nil || !cleared {
+		t.Fatalf("cleared=%v err=%v", cleared, err)
+	}
+}

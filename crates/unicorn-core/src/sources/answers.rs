@@ -6,15 +6,15 @@
 //! en la documentación oficial (paso 00 de `unicorn-web`). Unicorn no corre ningún LLM: son
 //! servicios de terceros que el usuario eligió.
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
 use super::apis::{Apis, PERPLEXITY_EFFORTS};
 use super::keys::Auth;
-use super::penalty::{self, Classifier, Penalties};
-use super::{Client, KeyStore, Policy, SourceClient};
+use super::penalty::{self, Classifier, Failure, Penalties};
+use super::{Client, KeyStore, Policy, SourceClient, WebLogContext, WebLogEntry};
 use crate::tokens::chars_for;
 
 /// Tiempo máximo de una respuesta: buscan y redactan, tardan más que una búsqueda.
@@ -440,12 +440,62 @@ pub(crate) fn first_answer_with_penalty(
     max_tokens: usize,
     penalties: &Penalties,
 ) -> Option<Answer> {
+    first_answer_with_log(
+        chain,
+        question,
+        max_tokens,
+        penalties,
+        &WebLogContext::default(),
+    )
+}
+
+/// Como [`first_answer_with_penalty`], anotando 1 fila en `web_log` por cada proveedor
+/// efectivamente consultado (omite los que ya estaban en pausa).
+pub(crate) fn first_answer_with_log(
+    chain: &[AnswerClient],
+    question: &str,
+    max_tokens: usize,
+    penalties: &Penalties,
+    log: &WebLogContext,
+) -> Option<Answer> {
     chain.iter().find_map(|c| {
-        c.client
-            .api_attempt(penalties, c.provider.classifier, || {
-                c.ask(question, max_tokens)
-            })
-            .ok()
+        if c.client.paused().ok().flatten().is_some() {
+            return None;
+        }
+        let started = Instant::now();
+        let result = c.client.api_attempt(penalties, c.provider.classifier, || {
+            c.ask(question, max_tokens)
+        });
+        let ms = started.elapsed().as_millis() as u64;
+        match result {
+            Ok(ans) => {
+                log.record(
+                    c.client.store(),
+                    WebLogEntry {
+                        query: question.to_owned(),
+                        provider: c.name().to_owned(),
+                        ms,
+                        chars: ans.text.chars().count(),
+                        ..Default::default()
+                    },
+                );
+                Some(ans)
+            }
+            Err(err) => {
+                let reason = Failure::of(&err, c.provider.classifier).code();
+                log.record(
+                    c.client.store(),
+                    WebLogEntry {
+                        query: question.to_owned(),
+                        provider: c.name().to_owned(),
+                        error: reason.to_owned(),
+                        ms,
+                        ..Default::default()
+                    },
+                );
+                None
+            }
+        }
     })
 }
 

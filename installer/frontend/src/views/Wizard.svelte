@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Asistente de primera instalación: Bienvenida → Agentes → Servicios API → Confirmar →
+  // Asistente de primera instalación: Bienvenida → Agentes → Búsquedas Web → Confirmar →
   // Instalación. Alt+← / Alt+→ cambian de paso; Enter avanza si el foco no está en un control.
   import { app, fmt, type Lang } from '../lib/app.svelte'
   import { chosenProfiles } from '../lib/selection'
@@ -20,7 +20,7 @@
   let step = $state(app.state?.partial ? 3 : 0)
   let panel: HTMLElement | undefined = $state()
   const steps = $derived([
-    app.t('Bienvenida', 'Welcome'), app.t('Agentes', 'Agents'), app.t('Servicios API', 'API services'),
+    app.t('Bienvenida', 'Welcome'), app.t('Agentes', 'Agents'), app.t('Búsquedas Web', 'Web search'),
     app.t('Confirmar', 'Confirm'), app.t('Instalación', 'Installation'),
   ])
   const installing = $derived(step === 4)

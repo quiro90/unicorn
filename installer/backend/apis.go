@@ -74,8 +74,8 @@ func writeApis(plan Plan, env environment, ui UI) error {
 	cfg, err := readApisFile(env.home)
 	if err != nil {
 		ui.Warn(fmt.Sprintf(text(
-			"No se pudo leer %s: los modelos y URL elegidos no se guardaron. Restablecelo en API.",
-			"Could not read %s: the chosen models and URLs were not saved. Reset it in API."), apisPath(env.home)))
+			"No se pudo leer %s: los modelos y URL elegidos no se guardaron. Restablecelo en Búsquedas Web.",
+			"Could not read %s: the chosen models and URLs were not saved. Reset it in Web search."), apisPath(env.home)))
 		return nil
 	}
 	chosen := map[string]choice{}
@@ -163,6 +163,43 @@ func (s *ManagerService) ResetApis(names []string) error {
 
 func readApisFile(home string) (map[string]any, error) {
 	return readTOML(apisPath(home))
+}
+
+// WebSearchLogEntry es una fila del registro de búsquedas web (`unicorn apis --log`).
+type WebSearchLogEntry struct {
+	ID       int64  `json:"id"`
+	At       int64  `json:"at"`
+	Agent    string `json:"agent"`
+	Query    string `json:"query"`
+	URL      string `json:"url"`
+	Provider string `json:"provider"`
+	Error    string `json:"error"`
+	MS       int64  `json:"ms"`
+	Chars    int64  `json:"chars"`
+}
+
+// WebSearchLog es la salida de `unicorn apis --log`: el tope configurado y las últimas filas.
+type WebSearchLog struct {
+	Limit   int                 `json:"limit"`
+	Entries []WebSearchLogEntry `json:"entries"`
+}
+
+// WebSearchLogs devuelve las últimas búsquedas y lecturas web registradas por unicorn.
+func (s *ManagerService) WebSearchLogs() (WebSearchLog, error) {
+	var out WebSearchLog
+	if err := cliJSON(s.env, &out, "apis", "--log"); err != nil {
+		return WebSearchLog{}, err
+	}
+	if out.Entries == nil {
+		out.Entries = []WebSearchLogEntry{}
+	}
+	return out, nil
+}
+
+// ClearWebSearchLogs vacía el registro de búsquedas web.
+func (s *ManagerService) ClearWebSearchLogs() error {
+	_, err := s.env.cli.run(s.env.home, "apis", "--log-clear")
+	return err
 }
 
 // saveApis escribe cfg al lado, lo hace validar por unicorn y recién entonces lo pone en su

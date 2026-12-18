@@ -86,6 +86,19 @@ fn answer(mut stream: TcpStream, log: &Log, handler: &dyn Fn(&str, usize) -> Rep
         head.push(byte[0]);
     }
     let head = String::from_utf8_lossy(&head);
+    let body_len = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .starts_with("content-length:")
+                .then(|| l[15..].trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    if body_len > 0 {
+        let mut req_body = vec![0u8; body_len];
+        let _ = stream.read_exact(&mut req_body);
+    }
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
     let agent = head
         .lines()
@@ -541,4 +554,101 @@ fn with_dev_log_each_fetch_is_logged_without_its_headers() {
     assert_eq!(fetches[0]["bytes"], 4);
     assert!(fetches[0]["url"].as_str().unwrap().ends_with("/a"));
     assert!(lines.iter().all(|l| !l.to_string().contains("secreto-123")));
+}
+
+#[test]
+fn web_log_records_each_provider_in_chain_and_parallel_search_without_leaking_secrets() {
+    use super::answers::{AnswerClient, PROVIDERS, first_answer_with_log};
+    use super::{Source, WebLogContext, WebSource};
+
+    let api_server = Server::start(|path, _| match path {
+        "/res/v1/chat/completions" => Reply::new(402, r#"{"error":"secret-quota-body"}"#),
+        p if p.contains(":generateContent") => Reply::new(
+            200,
+            r#"{"candidates":[{"content":{"parts":[{"text":"Rust 1.90 answer body."}]}}]}"#,
+        ),
+        _ => Reply::new(404, ""),
+    });
+    let search_server = open_site(|path, _| {
+        if path.starts_with("/api/v1/search") {
+            Reply::new(
+                200,
+                r#"{"hits":[{"title":"HN hit","url":"https://hn.dev/1","objectID":"1"}]}"#,
+            )
+        } else if path == "/search" {
+            Reply::new(
+                200,
+                r#"{"results":[{"title":"Tavily hit","url":"https://t.dev/1","content":"Summary text"}]}"#,
+            )
+        } else {
+            Reply::new(404, "")
+        }
+    });
+
+    let store = Arc::new(Store::open(Path::new(":memory:")).unwrap());
+    let c = Client::with_loopback(Arc::clone(&store), true);
+    let log = WebLogContext {
+        agent: "claude".into(),
+        limit: 50,
+    };
+
+    // Cadena de API inteligentes: brave-answers falla (quota), gemini responde.
+    let chain = vec![
+        AnswerClient::new(&PROVIDERS[0], &c, "super-secret-brave-key", None)
+            .with_base(&api_server.base),
+        AnswerClient::new(&PROVIDERS[1], &c, "super-secret-gemini-key", None)
+            .with_base(&api_server.base),
+    ];
+    let ans =
+        first_answer_with_log(&chain, "rust release", 300, &Penalties::new(20, 24), &log).unwrap();
+    assert_eq!(ans.provider, "gemini");
+
+    // Una segunda llamada saltea a brave-answers (ya en pausa) sin anotarlo de nuevo.
+    let _ = first_answer_with_log(&chain, "rust release 2", 300, &Penalties::new(20, 24), &log);
+
+    // Motores web (gratuito + con clave) anotan 1 fila cada uno.
+    let cfg = crate::config::WebConfig::default();
+    let hn = WebSource::preset("hackernews", &c, Arc::clone(&store), &cfg)
+        .unwrap()
+        .with_base(&search_server.base)
+        .with_log(log.clone());
+    let tavily = WebSource::preset("tavily", &c, Arc::clone(&store), &cfg)
+        .unwrap()
+        .with_key("super-secret-tavily-key")
+        .with_base(&search_server.base)
+        .with_log(log);
+    let q = crate::Query::new("rust release");
+    assert!(!hn.search(&q).unwrap().is_empty());
+    assert!(!tavily.search(&q).unwrap().is_empty());
+
+    let rows = store.web_logs(50).unwrap();
+    // Orden inverso: tavily, hackernews, gemini (2.ª), gemini (1.ª), brave-answers (fallo)
+    let summary: Vec<(&str, &str, bool)> = rows
+        .iter()
+        .map(|r| (r.provider.as_str(), r.error.as_str(), r.chars > 0))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("tavily", "", true),
+            ("hackernews", "", true),
+            ("gemini", "", true),
+            ("gemini", "", true),
+            ("brave-answers", "quota", false),
+        ]
+    );
+    assert!(rows.iter().all(|r| r.agent == "claude"));
+    let serialized = serde_json::to_string(&rows).unwrap();
+    for secret in [
+        "super-secret-brave-key",
+        "super-secret-gemini-key",
+        "super-secret-tavily-key",
+        "secret-quota-body",
+        "Rust 1.90 answer body.",
+    ] {
+        assert!(
+            !serialized.contains(secret),
+            "filtró {secret}: {serialized}"
+        );
+    }
 }

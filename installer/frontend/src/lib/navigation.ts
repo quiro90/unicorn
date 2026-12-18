@@ -7,7 +7,7 @@ type Section = { icon: IconName; label: [string, string] }
 const all = {
   home: { icon: 'home', label: ['Resumen', 'Overview'] },
   agents: { icon: 'bot', label: ['Agentes', 'Agents'] },
-  api: { icon: 'key', label: ['Servicios API', 'API services'] },
+  api: { icon: 'globe', label: ['Búsquedas Web', 'Web search'] },
   stats: { icon: 'chart', label: ['Estadísticas', 'Statistics'] },
   memory: { icon: 'brain', label: ['Memorias', 'Memories'] },
   installed: { icon: 'database', label: ['Instalados', 'Installed'] },

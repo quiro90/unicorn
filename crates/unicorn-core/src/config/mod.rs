@@ -72,6 +72,7 @@
 //! footer_tokens = 50     # pie: lo omitido y los enlaces relacionados
 //! top = 3                # búsqueda sin API: resultados con extracto
 //! suggestions = 5        # búsqueda sin API: resultados en una línea
+//! log_limit = 50         # últimos registros por proveedor en tmp/sources.db (0 = apagado)
 //! api_penalty_minutes = 20 # pausa de una API web tras un fallo ocasional (1 a 1440)
 //! api_quota_hours = 24   # pausa sin cupo o con la clave rechazada (1 a 168)
 //! answer_tokens = 1500   # techo indicativo de la respuesta de una API inteligente
@@ -278,6 +279,8 @@ pub struct WebLimits {
     pub answer_top: usize,
     pub answer_suggestions: usize,
     pub answer_content_tokens: usize,
+    /// Filas máximas del registro de búsquedas web en `tmp/sources.db` (0 = desactivado).
+    pub log_limit: usize,
 }
 
 impl Default for WebLimits {
@@ -295,6 +298,7 @@ impl Default for WebLimits {
             answer_top: 1,
             answer_suggestions: 4,
             answer_content_tokens: 300,
+            log_limit: 50,
         }
     }
 }

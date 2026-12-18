@@ -86,7 +86,7 @@ url = "https://mi-proxy.dev/brave"
 - `url`: la base, no el endpoint (la ruta la arma Unicorn según el formato de cada API). `https://`, o `http://` solo para `localhost`, `127.0.0.1` o `[::1]`; sin query, fragmento ni usuario. Tiene que hablar el formato de la API oficial, y la clave de esa API viaja ahí.
 - Cada sección se valida por separado: una inválida (campo desconocido, valor fuera de regla, `model` en un motor) apaga solo esa API o motor. Un archivo que no se puede leer apaga todas las API y los motores de pago; la búsqueda integrada sigue. Una sección desconocida se ignora.
 - Si algo quedó apagado, `unicorn web` lo dice al final en una línea: `-- apis.toml: openai disabled (invalid entry); reset it in Unicorn Manager` o `-- apis.toml unreadable: …`.
-- `unicorn apis` (oculto) da al Manager el catálogo y el estado en JSON; `unicorn apis --check ARCHIVO` valida antes de guardar.
+- `unicorn apis` (oculto) da al Manager el catálogo y el estado en JSON; `unicorn apis --check ARCHIVO` valida antes de guardar; `--log`, `--log-clear` y `--log-trim` consultan, vacían y recortan el registro de búsquedas web (`web_log`).
 
 ## Captura de `curl`/`wget`/`iwr`
 
@@ -101,7 +101,7 @@ url = "https://mi-proxy.dev/brave"
 | `mod.rs` | trait `Source`; `Document {url, title, content, anchors, warnings, images, links, json}` (`url` conserva el `#ancla` pedido) |
 | `registry.rs`, `merge.rs`, `rank.rs` | registro, consulta en paralelo con timeout, RRF entre fuentes con dedup por URL, BM25F título (2) + descripción (1) |
 | `net.rs`, `robots.rs`, `guard.rs` | `ureq` + rustls: UA, transcodificación a UTF-8 (BOM, `charset` del header o `<meta>`, `encoding_rs`), limitador por fuente, backoff 429/`Retry-After`, tope de bytes, `robots.txt` (24 h) y bloqueo de direcciones internas; `post_json` para las API (caché por URL + hash del cuerpo, sin redirects) |
-| `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL y salud de cada fuente: las API guardan el vencimiento de su pausa; las nativas vuelven tras 1 h por desafío anti-bot o varios timeouts seguidos |
+| `store.rs` | `~/.unicorn/tmp/sources.db`: caché por URL con TTL, salud de cada fuente, pausas de las API y registro de búsquedas web (`web_log`: 1 fila por proveedor invocado con fecha, asistente, consulta, dirección, proveedor, fallo, tiempo y caracteres devueltos; sin respuestas ni claves) |
 | `keys.rs` | claves del almacén seguro; `Auth` (cabecera, prefijo e id), compartida por motores y API |
 | `apis.rs` | `apis.toml`: modelo y URL elegidos, validados por sección |
 | `penalty.rs` | por qué falló una API y cuánto queda en pausa |
@@ -127,7 +127,7 @@ Con `dev-log` ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir
 
 ## Límites por defecto (`[web]` de `unicorn.toml`)
 
-10 candidatos por motor (`candidates`), 5 s por motor (`timeout_secs`), 4 MB por página (`page_bytes`; RFC 9110, de 1,2 MB, entra entera y leerla tarda lo mismo que cortada a 1 MB). Los topes de la salida están en el Flujo. El idioma es el del SO o el de `language`.
+10 candidatos por motor (`candidates`), 5 s por motor (`timeout_secs`), 4 MB por página (`page_bytes`; RFC 9110, de 1,2 MB, entra entera y leerla tarda lo mismo que cortada a 1 MB) y 50 filas en `web_log` (`log_limit`, de `0` a `500`; `0` lo apaga). Los topes de la salida están en el Flujo. El idioma es el del SO o el de `language`.
 
 ## Sin verificar
 

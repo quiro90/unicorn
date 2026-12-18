@@ -25,7 +25,7 @@
     { key: 'config', group: 'config', title: ['Configuración', 'Configuration'], text: ['unicorn.toml (opciones avanzadas), apis.toml, intervalo y calibración de la memoria de sesiones.', 'unicorn.toml (advanced options), apis.toml, session memory interval and calibration.'] },
     { key: 'models', group: 'models', title: ['Modelos', 'Models'], text: ['Blink, Gemma y los llama-server descargados por Unicorn.', 'Blink, Gemma and the llama-server builds downloaded by Unicorn.'] },
     { key: 'stats', group: 'stats', title: ['Métricas', 'Metrics'], text: ['Estadísticas de uso por proyecto.', 'Usage statistics per project.'] },
-    { key: 'keys', group: '', title: ['Claves de Servicios API', 'API Services keys'], text: ['Quedan en el almacén seguro del sistema.', 'They stay in the system secure store.'] },
+    { key: 'keys', group: '', title: ['Claves de Búsquedas Web', 'Web search keys'], text: ['Quedan en el almacén seguro del sistema.', 'They stay in the system secure store.'] },
     { key: 'sessionKeys', group: '', title: ['Claves de memoria (Sesiones Cloud)', 'Memory keys (Cloud Sessions)'], text: ['Quedan en el almacén seguro del sistema.', 'They stay in the system secure store.'] },
   ]
 

@@ -37,7 +37,7 @@
   <Metric label={app.t('Consultas', 'Queries')} value={total ? fmt.num(total.queries) : '—'} sub={app.t('Todos los proyectos', 'All projects')} icon="search" />
   <Metric label={app.t('Tiempo medio', 'Average time')} value={total ? fmt.ms(total.avgMs) : '—'} sub={app.t('Por consulta', 'Per query')} icon="clock" />
   <Metric label={app.t('Agentes', 'Agents')} value={String(agents)} sub={app.t('Integraciones instaladas', 'Installed integrations')} icon="bot" />
-  <Metric label={app.t('Servicios API', 'API services')} value={String(services)} sub={app.t('Claves configuradas', 'Configured keys')} icon="key" />
+  <Metric label={app.t('Búsquedas Web', 'Web search')} value={String(services)} sub={app.t('Claves configuradas', 'Configured keys')} icon="key" />
 </div>
 
 <div class="grid {total ? 'two' : 'one'}">

@@ -41,6 +41,7 @@ impl Config {
             ("web.top", n(w.top)),
             ("web.suggestions", n(w.suggestions)),
             ("web.footer_tokens", n(w.footer_tokens)),
+            ("web.log_limit", n(w.log_limit)),
             ("web.answer_tokens", n(w.answer_tokens)),
             ("web.answer_top", n(w.answer_top)),
             ("web.answer_suggestions", n(w.answer_suggestions)),
@@ -256,6 +257,7 @@ pub const BOUNDS: &[Bound] = &[
     int("web.top", "web", "web", "results", 1.0, 10.0),
     int("web.suggestions", "web", "web", "results", 0.0, 15.0),
     int("web.footer_tokens", "web", "web", "tokens", 0.0, 300.0),
+    int("web.log_limit", "web", "web", "entries", 0.0, 500.0),
     int(
         "web.answer_tokens",
         "web",

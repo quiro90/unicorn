@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Aplicar cambios de Agentes y Servicios API: un solo botón guarda las dos secciones, así que
+  // Aplicar cambios de Agentes y Búsquedas Web: un solo botón guarda las dos secciones, así que
   // cada página avisa también si la otra tiene cambios. Sin cambios, o con el almacén seguro sin
   // responder, no se aplica.
   import { app } from '../lib/app.svelte'
@@ -11,7 +11,7 @@
   const own = $derived(section === 'agents' ? app.agentsDirty : app.apiDirty)
   const other = $derived(section === 'agents' ? app.apiDirty : app.agentsDirty)
   const otherPage = $derived(section === 'agents' ? 'api' : 'agents')
-  const otherName = $derived(section === 'agents' ? app.t('Servicios API', 'API services') : app.t('Agentes', 'Agents'))
+  const otherName = $derived(section === 'agents' ? app.t('Búsquedas Web', 'Web search') : app.t('Agentes', 'Agents'))
   const blocked = $derived(!!app.state?.keysError)
 </script>
 

@@ -105,7 +105,7 @@
       <input id="cloud-key" type="password" autocomplete="off" spellcheck="false" bind:value={key}
         placeholder={p.missing === 'key' ? '' : app.t('Vacío conserva la clave guardada', 'Leave empty to keep the saved key')} />
     </div>
-    <small>{app.t('Se guarda en el almacén seguro. Es independiente de las claves de Servicios API.', 'It is saved to the secure store. It is independent from the keys in API services.')}</small>
+    <small>{app.t('Se guarda en el almacén seguro. Es independiente de las claves de Búsquedas Web.', 'It is saved to the secure store. It is independent from the keys in Web search.')}</small>
     {#if p.needsAccount}
       <div class="field">
         <label for="cloud-account">Account ID</label>

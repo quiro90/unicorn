@@ -769,7 +769,7 @@ export interface UninstallKeep {
     "stats": boolean;
 
     /**
-     * Keys son las claves de Servicios API; SessionKeys, las de Sesiones Cloud.
+     * Keys son las claves de Búsquedas Web; SessionKeys, las de Sesiones Cloud.
      */
     "keys": boolean;
     "sessionKeys": boolean;
@@ -788,7 +788,7 @@ export interface UninstallPreview {
     "items": installation[] | null;
 
     /**
-     * Keys y SessionKeys son los ids que hay en el almacén (Servicios API y Sesiones Cloud);
+     * Keys y SessionKeys son los ids que hay en el almacén (Búsquedas Web y Sesiones Cloud);
      * KeysError, por qué no se pudo leer (igual se intentan borrar las que no se conservan).
      */
     "keys": string[] | null;
@@ -812,6 +812,29 @@ export interface UninstallPreview {
      * Running son los procesos de unicorn (exploración, corrida de sesiones) que se terminan antes.
      */
     "running": number[] | null;
+}
+
+/**
+ * WebSearchLog es la salida de `unicorn apis --log`: el tope configurado y las últimas filas.
+ */
+export interface WebSearchLog {
+    "limit": number;
+    "entries": WebSearchLogEntry[] | null;
+}
+
+/**
+ * WebSearchLogEntry es una fila del registro de búsquedas web (`unicorn apis --log`).
+ */
+export interface WebSearchLogEntry {
+    "id": number;
+    "at": number;
+    "agent": string;
+    "query": string;
+    "url": string;
+    "provider": string;
+    "error": string;
+    "ms": number;
+    "chars": number;
 }
 
 /**

@@ -36,11 +36,11 @@ pub(crate) use penalty::google as google_failure;
 pub use penalty::{Classifier, Failure, Penalties};
 pub use registry::Registry;
 pub(crate) use sse::read_chat;
-pub use store::Store;
 pub(crate) use store::definition_hash;
+pub use store::{Store, WebLogContext, WebLogEntry};
 pub use web::{
     PAID as PAID_CHAIN, PaidChain, WebReader, WebSource, html_document, keyed as keyed_engines,
-    presets as web_presets, register as register_web,
+    presets as web_presets, register as register_web, register_with_log as register_web_with_log,
 };
 
 use crate::{Candidate, Query, Retrieved};

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -37,7 +38,8 @@ func (s *ManagerService) AdvancedSettings() ([]Setting, error) {
 // SetAdvanced guarda los valores dados ("sección.clave" → valor) en unicorn.toml.
 func (s *ManagerService) SetAdvanced(values map[string]any) error {
 	lang := initialLanguage(s.env)
-	return s.changeAdvanced(func(cfg map[string]any, known map[string]Setting) error {
+	var trimLog bool
+	if err := s.changeAdvanced(func(cfg map[string]any, known map[string]Setting) error {
 		for key, value := range values {
 			setting, ok := known[key]
 			if !ok {
@@ -49,15 +51,26 @@ func (s *ManagerService) SetAdvanced(values map[string]any) error {
 			}
 			sec, name := splitKey(key)
 			section(cfg, sec)[name] = v
+			if key == "web.log_limit" {
+				trimLog = true
+			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if trimLog {
+		_, err := s.env.cli.run(s.env.home, "apis", "--log-trim")
+		return err
+	}
+	return nil
 }
 
 // ResetAdvanced saca esas claves de unicorn.toml (vuelven a su valor por defecto); sin claves,
 // todas las del catálogo. Una sección que queda vacía se borra.
 func (s *ManagerService) ResetAdvanced(keys []string) error {
-	return s.changeAdvanced(func(cfg map[string]any, known map[string]Setting) error {
+	var trimLog bool
+	if err := s.changeAdvanced(func(cfg map[string]any, known map[string]Setting) error {
 		if len(keys) == 0 {
 			for key := range known {
 				keys = append(keys, key)
@@ -77,8 +90,18 @@ func (s *ManagerService) ResetAdvanced(keys []string) error {
 				delete(cfg, sec)
 			}
 		}
+		if _, hasLog := known["web.log_limit"]; hasLog && slices.Contains(keys, "web.log_limit") {
+			trimLog = true
+		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if trimLog {
+		_, err := s.env.cli.run(s.env.home, "apis", "--log-trim")
+		return err
+	}
+	return nil
 }
 
 // changeAdvanced aplica change sobre unicorn.toml y lo guarda solo si Rust lo valida

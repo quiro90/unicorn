@@ -120,3 +120,31 @@ func TestResetAdvancedRemovesKeysAndEmptySections(t *testing.T) {
 		t.Fatalf("unicorn.toml:\n%s", text)
 	}
 }
+
+func TestChangingWebLogLimitTrimsStoredLogs(t *testing.T) {
+	s, _, _ := advancedService(t)
+	var trimmed int
+	s.env.cli.run = func(_ string, args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "settings":
+			return []byte(`[{"key":"web.log_limit","tab":"web","group":"web","unit":"entries","kind":"int","min":0,"max":500,"step":1,"default":50,"value":50}]`), nil
+		case "apis --log-trim":
+			trimmed++
+			return nil, nil
+		default:
+			if len(args) == 3 && args[0] == "settings" && args[1] == "--check" {
+				return nil, nil
+			}
+			return nil, errors.New("unexpected " + strings.Join(args, " "))
+		}
+	}
+	if err := s.SetAdvanced(map[string]any{"web.log_limit": float64(10)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResetAdvanced([]string{"web.log_limit"}); err != nil {
+		t.Fatal(err)
+	}
+	if trimmed != 2 {
+		t.Fatalf("esperaba 2 recortes, hubo %d", trimmed)
+	}
+}

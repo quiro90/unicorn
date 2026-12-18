@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_128;
 
 const FILE: &str = "sources.db";
@@ -21,8 +22,8 @@ pub const MAX_TIMEOUTS: u32 = 3;
 pub const DISABLED_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// Versión del esquema (`PRAGMA user_version`). Si el archivo es de otra, se recrea todo:
-/// caché y salud son descartables.
-const SCHEMA_VERSION: i64 = 3;
+/// caché, salud y registros web viven juntos.
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS cache (
@@ -46,7 +47,57 @@ CREATE TABLE IF NOT EXISTS health (
     timeouts INTEGER NOT NULL,
     hash     TEXT NOT NULL,
     since    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS web_log (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    at       INTEGER NOT NULL,
+    agent    TEXT NOT NULL,
+    query    TEXT NOT NULL,
+    url      TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    error    TEXT NOT NULL,
+    ms       INTEGER NOT NULL,
+    chars    INTEGER NOT NULL
 );";
+
+/// Una fila del registro de búsquedas y lecturas web (1 fila por proveedor invocado).
+/// Nunca guarda respuestas, claves ni cabeceras.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebLogEntry {
+    pub id: i64,
+    pub at: i64,
+    pub agent: String,
+    pub query: String,
+    pub url: String,
+    pub provider: String,
+    pub error: String,
+    pub ms: u64,
+    pub chars: usize,
+}
+
+/// Contexto común para anotar proveedores de una misma invocación web.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebLogContext {
+    pub agent: String,
+    pub limit: usize,
+}
+
+impl WebLogContext {
+    /// Anota `entry` completando `agent` y `at` si vienen vacíos; ignora errores de escritura para
+    /// no romper la respuesta web.
+    pub fn record(&self, store: &Store, mut entry: WebLogEntry) {
+        if self.limit == 0 {
+            return;
+        }
+        if entry.at == 0 {
+            entry.at = now();
+        }
+        if entry.agent.is_empty() {
+            entry.agent = self.agent.clone();
+        }
+        let _ = store.record_web_log(&entry, self.limit);
+    }
+}
 
 /// Respuesta guardada en la caché.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,7 +137,8 @@ fn prepare(conn: &mut Connection) -> Result<()> {
         tx.execute_batch(
             "DROP TABLE IF EXISTS cache;
              DROP TABLE IF EXISTS api_penalty;
-             DROP TABLE IF EXISTS health;",
+             DROP TABLE IF EXISTS health;
+             DROP TABLE IF EXISTS web_log;",
         )?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
@@ -132,6 +184,16 @@ impl Store {
                 Self::open(Path::new(":memory:"))
             }
         }
+    }
+
+    /// `~/.unicorn/tmp/sources.db` solo si el archivo ya existe (evita crearlo vacío al consultar
+    /// o limpiar el historial desde el Manager antes de la primera búsqueda).
+    pub fn open_default_existing() -> Result<Option<Self>> {
+        let path = crate::index::temp_state_dir().join(FILE);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(Self::open(&path)?))
     }
 
     /// Comprueba que la base acepta escrituras (un archivo de solo lectura se abre igual).
@@ -291,6 +353,82 @@ impl Store {
             health.reason = format!("{MAX_TIMEOUTS} timeouts seguidos");
         }
         self.save(source, hash, &health)
+    }
+
+    /// Anota una fila en `web_log` y descarta las más viejas por encima de `limit`; con `0` no
+    /// guarda nada.
+    pub fn record_web_log(&self, entry: &WebLogEntry, limit: usize) -> Result<()> {
+        if limit == 0 {
+            return Ok(());
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let at = if entry.at == 0 { now() } else { entry.at };
+        tx.execute(
+            "INSERT INTO web_log (at, agent, query, url, provider, error, ms, chars)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                at,
+                entry.agent,
+                entry.query,
+                entry.url,
+                entry.provider,
+                entry.error,
+                i64::try_from(entry.ms).unwrap_or(i64::MAX),
+                i64::try_from(entry.chars).unwrap_or(i64::MAX),
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM web_log WHERE id NOT IN (SELECT id FROM web_log ORDER BY id DESC LIMIT ?1)",
+            params![i64::try_from(limit).unwrap_or(i64::MAX)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Últimos `limit` registros de `web_log`, de más nuevo a más viejo.
+    pub fn web_logs(&self, limit: usize) -> Result<Vec<WebLogEntry>> {
+        if limit == 0 {
+            return Ok(vec![]);
+        }
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, at, agent, query, url, provider, error, ms, chars
+             FROM web_log ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+            Ok(WebLogEntry {
+                id: row.get(0)?,
+                at: row.get(1)?,
+                agent: row.get(2)?,
+                query: row.get(3)?,
+                url: row.get(4)?,
+                provider: row.get(5)?,
+                error: row.get(6)?,
+                ms: u64::try_from(row.get::<_, i64>(7)?).unwrap_or(0),
+                chars: usize::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Conserva a lo sumo `limit` filas más nuevas; con `0` vacía la tabla.
+    pub fn trim_web_logs(&self, limit: usize) -> Result<()> {
+        if limit == 0 {
+            return self.clear_web_logs();
+        }
+        self.conn().execute(
+            "DELETE FROM web_log WHERE id NOT IN (SELECT id FROM web_log ORDER BY id DESC LIMIT ?1)",
+            params![i64::try_from(limit).unwrap_or(i64::MAX)],
+        )?;
+        Ok(())
+    }
+
+    /// Borra todo el registro de búsquedas web.
+    pub fn clear_web_logs(&self) -> Result<()> {
+        self.conn().execute("DELETE FROM web_log", [])?;
+        Ok(())
     }
 
     /// Desactiva la fuente (pide autenticación, rechaza las consultas...).
@@ -467,5 +605,52 @@ mod tests {
         store.disable("s", &hash, "pide autenticación").unwrap();
         let health = store.health("s", &hash).unwrap();
         assert!(health.disabled && health.reason == "pide autenticación");
+    }
+
+    #[test]
+    fn web_log_keeps_newest_entries_trims_and_respects_zero_limit() {
+        let store = store();
+        let entry = |provider: &str, query: &str, err: &str, chars: usize| WebLogEntry {
+            id: 0,
+            at: 1_700_000_000,
+            agent: "claude".into(),
+            query: query.into(),
+            url: String::new(),
+            provider: provider.into(),
+            error: err.into(),
+            ms: 120,
+            chars,
+        };
+        // con límite 0 no inserta
+        store
+            .record_web_log(&entry("gemini", "ignored", "", 10), 0)
+            .unwrap();
+        assert!(store.web_logs(10).unwrap().is_empty());
+
+        for (p, q, err, chars) in [
+            ("brave-answers", "q1", "quota", 0),
+            ("gemini", "q1", "", 500),
+            ("tavily", "q2", "", 300),
+            ("wikipedia", "q3", "", 400),
+        ] {
+            store.record_web_log(&entry(p, q, err, chars), 3).unwrap();
+        }
+        let rows = store.web_logs(10).unwrap();
+        let providers: Vec<_> = rows.iter().map(|r| r.provider.as_str()).collect();
+        assert_eq!(providers, ["wikipedia", "tavily", "gemini"]);
+        assert_eq!(rows[0].agent, "claude");
+        assert_eq!(rows[0].chars, 400);
+
+        store.trim_web_logs(2).unwrap();
+        let providers: Vec<_> = store
+            .web_logs(10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.provider)
+            .collect();
+        assert_eq!(providers, ["wikipedia", "tavily"]);
+
+        store.trim_web_logs(0).unwrap();
+        assert!(store.web_logs(10).unwrap().is_empty());
     }
 }

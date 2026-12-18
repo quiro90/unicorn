@@ -58,5 +58,7 @@ export type {
     State,
     Stats,
     UninstallKeep,
-    UninstallPreview
+    UninstallPreview,
+    WebSearchLog,
+    WebSearchLogEntry
 } from "./models.js";

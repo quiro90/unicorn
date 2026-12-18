@@ -14,7 +14,7 @@ import (
 // binarios, PATH, tarea programada, accesos directos, skills y hooks se quitan siempre.
 type UninstallKeep struct {
 	Stats bool `json:"stats"`
-	// Keys son las claves de Servicios API; SessionKeys, las de Sesiones Cloud.
+	// Keys son las claves de Búsquedas Web; SessionKeys, las de Sesiones Cloud.
 	Keys        bool `json:"keys"`
 	SessionKeys bool `json:"sessionKeys"`
 	Memory      bool `json:"memory"`
@@ -68,7 +68,7 @@ func (keep UninstallKeep) discardedKeys() []string {
 type UninstallPreview struct {
 	// Items son skills, hooks y accesos directos (registro más escaneo de todos los perfiles).
 	Items []installation `json:"items"`
-	// Keys y SessionKeys son los ids que hay en el almacén (Servicios API y Sesiones Cloud);
+	// Keys y SessionKeys son los ids que hay en el almacén (Búsquedas Web y Sesiones Cloud);
 	// KeysError, por qué no se pudo leer (igual se intentan borrar las que no se conservan).
 	Keys        []string `json:"keys"`
 	SessionKeys []string `json:"sessionKeys"`
@@ -281,7 +281,7 @@ func keptNames(keep UninstallKeep, lang language) []string {
 		on     bool
 		es, en string
 	}{
-		{keep.Stats, "métricas", "metrics"}, {keep.Keys, "claves de Servicios API", "API Services keys"},
+		{keep.Stats, "métricas", "metrics"}, {keep.Keys, "claves de Búsquedas Web", "Web search keys"},
 		{keep.SessionKeys, "claves de Sesiones Cloud", "Cloud Sessions keys"}, {keep.Memory, "memoria", "memory"},
 		{keep.Models, "modelos", "models"}, {keep.Config, "configuración", "configuration"},
 	} {

@@ -17,7 +17,7 @@ mod util;
 mod wikipedia;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
@@ -27,9 +27,10 @@ use super::apis::Apis;
 use super::keys::Auth;
 
 use super::net::NetError;
-use super::penalty::Penalties;
+use super::penalty::{Failure, Penalties};
 use super::{
     Client, KeyStore, Policy, Registry, Source, SourceClient, SourceKind, Store, TIMEOUT_GRACE,
+    WebLogContext, WebLogEntry,
 };
 use crate::config::WebConfig;
 use crate::{Candidate, Origin, Query};
@@ -222,6 +223,7 @@ pub struct WebSource {
     timeout: Duration,
     client: SourceClient,
     store: Arc<Store>,
+    log: WebLogContext,
 }
 
 impl WebSource {
@@ -255,7 +257,17 @@ impl WebSource {
             timeout: config.limits.timeout + TIMEOUT_GRACE,
             client: client.source(name, policy),
             store,
+            log: WebLogContext {
+                agent: String::new(),
+                limit: config.limits.log_limit,
+            },
         })
+    }
+
+    /// Contexto de registro web (asistente y tope de filas) para esta fuente.
+    pub fn with_log(mut self, log: WebLogContext) -> Self {
+        self.log = log;
+        self
     }
 
     /// Autentica las peticiones con `key`, en la cabecera que declara la fuente. La key vive
@@ -357,20 +369,95 @@ impl Source for WebSource {
     }
 
     fn search(&self, q: &Query) -> Result<Vec<Candidate>> {
-        let ctx = Ctx::new(&self.base, &self.language, q.text.trim(), self.limit);
-        let result = if self.spec.paid {
-            self.client
-                .api_attempt(&self.penalties, None, || self.hits(&ctx))
+        let query = q.text.trim();
+        let ctx = Ctx::new(&self.base, &self.language, query, self.limit);
+        let (result, skipped_paused) = if self.spec.paid {
+            if let Some((reason, until)) = self.client.paused()? {
+                (
+                    Err(anyhow::anyhow!(
+                        "{} paused until {until}: {reason}",
+                        self.spec.name
+                    )),
+                    true,
+                )
+            } else {
+                let started = Instant::now();
+                let res = self
+                    .client
+                    .api_attempt(&self.penalties, None, || self.hits(&ctx));
+                let ms = started.elapsed().as_millis() as u64;
+                self.log_result(query, &res, ms);
+                (res, false)
+            }
         } else {
-            let result = self.hits(&ctx);
-            self.record(&result);
-            result
+            let started = Instant::now();
+            let res = self.hits(&ctx);
+            let ms = started.elapsed().as_millis() as u64;
+            self.record(&res);
+            self.log_result(query, &res, ms);
+            (res, false)
         };
+        let _ = skipped_paused;
         Ok(result?
             .into_iter()
             .take(self.limit)
             .map(|hit| hit.into_candidate(self.spec.name))
             .collect())
+    }
+}
+
+impl WebSource {
+    fn log_result(&self, query: &str, result: &Result<Vec<Hit>>, ms: u64) {
+        match result {
+            Ok(hits) => {
+                let chars: usize = hits
+                    .iter()
+                    .take(self.limit)
+                    .map(|h| h.title.chars().count() + h.description.chars().count())
+                    .sum();
+                self.log.record(
+                    &self.store,
+                    WebLogEntry {
+                        query: query.to_owned(),
+                        provider: self.spec.name.to_owned(),
+                        ms,
+                        chars,
+                        ..Default::default()
+                    },
+                );
+            }
+            Err(err) => {
+                let reason = if self.spec.paid {
+                    Failure::of(err, None).code().to_owned()
+                } else {
+                    free_error_code(err)
+                };
+                self.log.record(
+                    &self.store,
+                    WebLogEntry {
+                        query: query.to_owned(),
+                        provider: self.spec.name.to_owned(),
+                        error: reason,
+                        ms,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// Motivo corto y seguro de un error de motor gratuito (nunca incluye cuerpo ni cabeceras).
+fn free_error_code(err: &anyhow::Error) -> String {
+    if util::is_blocked(err) {
+        return "blocked".to_owned();
+    }
+    match net_error(err) {
+        Some(NetError::Timeout) => "timeout".to_owned(),
+        Some(NetError::RateLimited { .. }) => "busy".to_owned(),
+        Some(NetError::Status { code, .. }) => format!("http_{code}"),
+        Some(NetError::Blocked { .. }) => "blocked".to_owned(),
+        _ => "failed".to_owned(),
     }
 }
 
@@ -385,9 +472,34 @@ pub fn register(
     keys: &dyn KeyStore,
     apis: &Apis,
 ) -> Result<()> {
+    register_with_log(
+        registry,
+        client,
+        store,
+        config,
+        keys,
+        apis,
+        &WebLogContext {
+            agent: String::new(),
+            limit: config.limits.log_limit,
+        },
+    )
+}
+
+/// Como [`register`], pasando el contexto de registro web (asistente y tope de filas).
+pub fn register_with_log(
+    registry: &mut Registry,
+    client: &Client,
+    store: Arc<Store>,
+    config: &WebConfig,
+    keys: &dyn KeyStore,
+    apis: &Apis,
+    log: &WebLogContext,
+) -> Result<()> {
     let mut paid = vec![];
     for name in SPECS.iter().map(|s| s.name) {
-        let mut source = WebSource::preset(name, client, Arc::clone(&store), config)?;
+        let mut source =
+            WebSource::preset(name, client, Arc::clone(&store), config)?.with_log(log.clone());
         if let Some(auth) = &source.spec.auth {
             let key = apis.enabled(name).then(|| auth.key(keys)).flatten();
             match key {

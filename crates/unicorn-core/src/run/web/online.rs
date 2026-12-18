@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::*;
 use crate::budget::keep_if_smaller;
@@ -13,8 +14,8 @@ use crate::run::strikes::{self, Status};
 use crate::sources::apis::Apis;
 use crate::sources::web::json::json_fields;
 use crate::sources::{
-    Client, Document, LocalSource, NetError, Penalties, Registry, Store, WebReader, answers,
-    default_store, register_web,
+    Client, Document, LocalSource, NetError, Penalties, Registry, Store, WebLogContext,
+    WebLogEntry, WebReader, answers, default_store, register_web_with_log,
 };
 use crate::tokenize::{fold, fold_tokens};
 use crate::tokens::{chars_for, estimate_tokens};
@@ -44,7 +45,7 @@ pub fn execute(
         return download(tool, argv, &url, fetch.saves, cwd, config);
     }
     let q = question(&[], words);
-    match read_url(&url, &q, cwd, config) {
+    match read_url(&url, &q, cwd, config, false) {
         Err(e) if is_not_text(&e) => download(tool, argv, &url, false, cwd, config),
         other => other,
     }
@@ -90,7 +91,7 @@ fn web(argv: &[String], words: &[String], cwd: &Path, config: &Config) -> Result
         return Ok("-- error (web): missing query or URL\n".into());
     };
     if first.starts_with("http://") || first.starts_with("https://") {
-        return read_url(first, &question(&argv[1..], words), cwd, config);
+        return read_url(first, &question(&argv[1..], words), cwd, config, true);
     }
     search(&question(argv, words), cwd, config)
 }
@@ -303,9 +304,69 @@ fn footer(lines: Vec<String>, footer_tokens: usize) -> String {
     out
 }
 
-fn read_url(url: &str, q: &str, cwd: &Path, config: &Config) -> Result<String> {
-    let reader = WebReader::new(store(), &config.web);
-    let mut doc = reader.read(url)?;
+fn web_log_context(config: &Config) -> WebLogContext {
+    WebLogContext {
+        agent: crate::agent::name().unwrap_or_default(),
+        limit: config.web.limits.log_limit,
+    }
+}
+
+fn direct_error_code(err: &anyhow::Error) -> String {
+    for cause in err.chain() {
+        if let Some(net) = cause.downcast_ref::<NetError>() {
+            return match net {
+                NetError::Timeout => "timeout".to_owned(),
+                NetError::RateLimited { .. } => "busy".to_owned(),
+                NetError::Status { code, .. } => format!("http_{code}"),
+                NetError::Blocked { .. } => "blocked".to_owned(),
+                NetError::NotText(_) => "not_text".to_owned(),
+                NetError::Other(_) => "failed".to_owned(),
+            };
+        }
+    }
+    "failed".to_owned()
+}
+
+fn read_url(url: &str, q: &str, cwd: &Path, config: &Config, log_not_text: bool) -> Result<String> {
+    let store = store();
+    let log = web_log_context(config);
+    let reader = WebReader::new(Arc::clone(&store), &config.web);
+    let started = Instant::now();
+    let read = reader.read(url);
+    let ms = started.elapsed().as_millis() as u64;
+    let mut doc = match read {
+        Ok(doc) => {
+            log.record(
+                &store,
+                WebLogEntry {
+                    query: q.to_owned(),
+                    url: url.to_owned(),
+                    provider: "direct".to_owned(),
+                    ms,
+                    chars: doc.content.chars().count(),
+                    ..Default::default()
+                },
+            );
+            doc
+        }
+        Err(err) => {
+            if log_not_text || !is_not_text(&err) {
+                let code = direct_error_code(&err);
+                log.record(
+                    &store,
+                    WebLogEntry {
+                        query: q.to_owned(),
+                        url: url.to_owned(),
+                        provider: "direct".to_owned(),
+                        error: code,
+                        ms,
+                        ..Default::default()
+                    },
+                );
+            }
+            return Err(err);
+        }
+    };
     note_web(doc.content.chars().count());
     // el lector baja la página sin el ancla; la reducción la usa para leer solo esa sección
     if let Some(anchor) = fragment(url) {
@@ -462,16 +523,23 @@ struct Gathered {
 /// Motor web propio: busca en los motores registrados (gratuitos en paralelo; los de pago, de
 /// a uno), une por URL, ordena por relevancia con Blink y léxico, descarta lo ajeno y lee las
 /// `reads` mejores páginas en paralelo.
-fn gather(q: &str, reads: usize, config: &Config, apis: &Apis) -> Result<Gathered> {
-    let store = store();
+fn gather(
+    q: &str,
+    reads: usize,
+    config: &Config,
+    apis: &Apis,
+    store: Arc<Store>,
+    log: &WebLogContext,
+) -> Result<Gathered> {
     let mut registry = Registry::new();
-    register_web(
+    register_web_with_log(
         &mut registry,
         &Client::new(Arc::clone(&store)),
         Arc::clone(&store),
         &config.web,
         default_store().as_ref(),
         apis,
+        log,
     )?;
     let mut query = Query::new(q);
     query.paths.clear();
@@ -698,18 +766,25 @@ fn search(q: &str, cwd: &Path, config: &Config) -> Result<String> {
 /// sin respuesta, el WSM completo.
 fn answer_or_wsm(q: &str, cwd: &Path, config: &Config, apis: &Apis) -> Result<String> {
     let limits = &config.web.limits;
-    let chain = answers::configured(&Client::new(store()), default_store().as_ref(), apis);
+    let store = store();
+    let log = web_log_context(config);
+    let chain = answers::configured(
+        &Client::new(Arc::clone(&store)),
+        default_store().as_ref(),
+        apis,
+    );
     let reads = limits.top.max(limits.answer_top) + SPARE_READS;
     let (answer, gathered) = std::thread::scope(|scope| {
         let asked = scope.spawn(|| {
-            answers::first_answer_with_penalty(
+            answers::first_answer_with_log(
                 &chain,
                 q,
                 limits.answer_tokens,
                 &Penalties::from(limits),
+                &log,
             )
         });
-        let gathered = gather(q, reads, config, apis);
+        let gathered = gather(q, reads, config, apis, Arc::clone(&store), &log);
         (asked.join().ok().flatten(), gathered)
     });
     let Some(answer) = answer else {

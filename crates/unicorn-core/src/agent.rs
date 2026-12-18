@@ -53,6 +53,45 @@ pub fn identity() -> Option<String> {
     })
 }
 
+/// Nombre corto del asistente que corre este proceso (sin PID ni id de sesión); `None` si no se
+/// identifica.
+pub fn name() -> Option<String> {
+    name_from_env(|var| std::env::var(var).ok()).or_else(|| {
+        let tree = os::Tree::load()?;
+        agent_name(std::process::id(), |pid| tree.get(pid))
+    })
+}
+
+fn name_from_env(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    SESSION_VARS.iter().find_map(|name| {
+        let value = var(name)?;
+        if value.trim().is_empty() {
+            return None;
+        }
+        Some(match *name {
+            "CLAUDE_CODE_SESSION_ID" => "claude".to_owned(),
+            other => other.to_lowercase(),
+        })
+    })
+}
+
+fn agent_name(start: u32, info: impl Fn(u32) -> Option<Proc>) -> Option<String> {
+    let mut seen = vec![start];
+    let mut pid = info(start)?.parent;
+    for _ in 0..MAX_HOPS {
+        if pid == 0 || seen.contains(&pid) {
+            return None;
+        }
+        seen.push(pid);
+        let proc = info(pid)?;
+        if !SKIP.contains(&proc.name.as_str()) {
+            return Some(proc.name);
+        }
+        pid = proc.parent;
+    }
+    None
+}
+
 /// `env:<VARIABLE>:<valor>` de la primera variable de sesión con valor.
 fn from_env(var: impl Fn(&str) -> Option<String>) -> Option<String> {
     SESSION_VARS.iter().find_map(|name| {
@@ -296,6 +335,22 @@ mod tests {
         );
         assert_eq!(from_env(|_| Some("  ".to_owned())), None);
         assert_eq!(from_env(|_| None), None);
+    }
+
+    #[test]
+    fn short_name_uses_session_var_or_ancestor_process() {
+        let env = |v: &str| (v == "CLAUDE_CODE_SESSION_ID").then(|| "abc".to_owned());
+        assert_eq!(name_from_env(env).as_deref(), Some("claude"));
+        assert_eq!(name_from_env(|_| Some("  ".to_owned())), None);
+        let t = tree(&[
+            (30, 20, "unicorn", 3),
+            (20, 10, "pwsh", 2),
+            (10, 1, "codex", 1),
+        ]);
+        assert_eq!(
+            agent_name(30, |p| t.get(&p).cloned()).as_deref(),
+            Some("codex")
+        );
     }
 
     #[test]

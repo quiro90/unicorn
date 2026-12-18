@@ -34,6 +34,13 @@ export function CheckRelease(): $CancellablePromise<string> {
     return $Call.ByID(4015333891);
 }
 
+/**
+ * ClearWebSearchLogs vacía el registro de búsquedas web.
+ */
+export function ClearWebSearchLogs(): $CancellablePromise<void> {
+    return $Call.ByID(3613948856);
+}
+
 export function Diagnostics(): $CancellablePromise<$models.Diagnostics> {
     return $Call.ByID(3459616202);
 }
@@ -456,4 +463,11 @@ export function Update(): $CancellablePromise<$models.Result> {
  */
 export function VerifyModels(): $CancellablePromise<void> {
     return $Call.ByID(2019194513);
+}
+
+/**
+ * WebSearchLogs devuelve las últimas búsquedas y lecturas web registradas por unicorn.
+ */
+export function WebSearchLogs(): $CancellablePromise<$models.WebSearchLog> {
+    return $Call.ByID(4271007627);
 }

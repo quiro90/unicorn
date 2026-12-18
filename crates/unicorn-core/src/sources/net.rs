@@ -362,6 +362,11 @@ fn request_key(url: &str, body: Option<&str>) -> String {
 }
 
 impl SourceClient {
+    /// Acceso al almacén compartido de esta fuente (caché, pausas y registro web).
+    pub(crate) fn store(&self) -> &Store {
+        &self.client.0.store
+    }
+
     /// Un contenido inválido no debe renovar la pausa al volver a intentar la misma consulta.
     pub(super) fn discard_invalid(&self, url: &str, body: Option<&str>, page: &Page) {
         let _ =

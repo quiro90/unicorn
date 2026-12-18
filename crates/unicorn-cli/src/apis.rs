@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+use unicorn_core::config::Config;
+use unicorn_core::sources::Store;
 use unicorn_core::sources::answers::PROVIDERS;
 use unicorn_core::sources::apis::Apis;
 use unicorn_core::sources::keyed_engines;
@@ -18,8 +20,17 @@ pub struct ApisArgs {
     #[arg(long, requires = "check")]
     compatible: bool,
     /// Levanta la pausa de una API (al guardar otra clave).
-    #[arg(long, value_name = "NAME", conflicts_with = "check")]
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["check", "log", "log_clear", "log_trim"])]
     resume: Option<String>,
+    /// Devuelve los últimos registros de búsquedas web en JSON.
+    #[arg(long, conflicts_with_all = ["check", "resume", "log_clear", "log_trim"])]
+    log: bool,
+    /// Vacía el registro de búsquedas web.
+    #[arg(long, conflicts_with_all = ["check", "resume", "log", "log_trim"])]
+    log_clear: bool,
+    /// Recorta el registro de búsquedas web al límite vigente de `unicorn.toml`.
+    #[arg(long, conflicts_with_all = ["check", "resume", "log", "log_clear"])]
+    log_trim: bool,
 }
 
 pub fn run(a: ApisArgs) -> Result<String> {
@@ -36,16 +47,41 @@ pub fn run(a: ApisArgs) -> Result<String> {
         if !names().any(|n| n == name) {
             bail!("unknown API `{name}`");
         }
-        unicorn_core::sources::Store::open_default()?.resume_api(&name)?;
+        Store::open_default()?.resume_api(&name)?;
+        return Ok(String::new());
+    }
+    if a.log {
+        let limit = Config::load_user().unwrap_or_default().web.limits.log_limit;
+        return Ok(format!(
+            "{}\n",
+            log_report(Store::open_default_existing()?.as_ref(), limit)?
+        ));
+    }
+    if a.log_clear {
+        if let Some(store) = Store::open_default_existing()? {
+            store.clear_web_logs()?;
+        }
+        return Ok(String::new());
+    }
+    if a.log_trim {
+        let limit = Config::load_user().unwrap_or_default().web.limits.log_limit;
+        if let Some(store) = Store::open_default_existing()? {
+            store.trim_web_logs(limit)?;
+        }
         return Ok(String::new());
     }
     Ok(format!(
         "{}\n",
-        report(
-            &Apis::load(),
-            Some(&unicorn_core::sources::Store::open_default()?)
-        )
+        report(&Apis::load(), Some(&Store::open_default()?))
     ))
+}
+
+fn log_report(store: Option<&Store>, limit: usize) -> Result<Value> {
+    let entries = match store {
+        Some(store) => store.web_logs(limit)?,
+        None => vec![],
+    };
+    Ok(json!({ "limit": limit, "entries": entries }))
 }
 
 /// Las API que Unicorn conoce: las inteligentes y los motores de pago.
@@ -202,5 +238,31 @@ mod tests {
         assert_ne!(report(&broken, None)["file_error"], "");
         assert!(check(&broken).is_err());
         assert!(check(&Apis::parse("[openai]\nmodel = \"gpt-6.1-terra\"")).is_ok());
+    }
+
+    #[test]
+    fn log_report_handles_missing_store_and_lists_entries() {
+        let empty = log_report(None, 50).unwrap();
+        assert_eq!(empty, json!({ "limit": 50, "entries": [] }));
+
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let row = unicorn_core::sources::WebLogEntry {
+            id: 0,
+            at: 1_700_000_000,
+            agent: "codex".into(),
+            query: "wails bindings".into(),
+            url: String::new(),
+            provider: "tavily".into(),
+            error: String::new(),
+            ms: 85,
+            chars: 420,
+        };
+        store.record_web_log(&row, 50).unwrap();
+        let report = log_report(Some(&store), 50).unwrap();
+        assert_eq!(report["limit"], 50);
+        let entries = report["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["provider"], "tavily");
+        assert_eq!(entries[0]["agent"], "codex");
     }
 }

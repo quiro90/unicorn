@@ -11,7 +11,7 @@
   // las secciones con cambios, para que se sepa qué se aplica o se descarta
   const sections = $derived([
     app.agentsDirty && app.t('Agentes', 'Agents'),
-    app.apiDirty && app.t('Servicios API', 'API services'),
+    app.apiDirty && app.t('Búsquedas Web', 'Web search'),
     app.guard?.dirty() && app.t('Avanzado', 'Advanced'),
   ].filter(Boolean).join(', '))
 
