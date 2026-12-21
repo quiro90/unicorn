@@ -1,0 +1,3 @@
+5-7 @6 function add | (define (add a b) |
+9-9 @9 function square | (define (square x) (* x x)) |
+header 1-3

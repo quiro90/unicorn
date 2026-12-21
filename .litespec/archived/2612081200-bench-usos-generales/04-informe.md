@@ -1,0 +1,17 @@
+# 04 · Calificar y entregar el recorrido
+
+Resultado: cada corrida entrega un informe legible y datos por intento en un directorio independiente del histórico, fuera del corpus y excluido de Git. El modo manual usa el mismo calificador.
+
+- [x] Guardar por caso/variante versión de Unicorn y del agente, modelo, semilla, hash de prompt/corpus, perfil validado, orden, respuesta final y evidencia. Registrar tiempo de preparación aparte, tiempo de respuesta y número de llamadas. Medir texto de herramientas visible con la misma unidad (caracteres) en ambas ramas; métricas de uso del cliente solo si están disponibles. Indicar dato ausente y motivo. Redactar secretos y no guardar el entorno ni conversaciones privadas.
+- [x] Aplicar la rúbrica congelada del paso 02. Mostrar por fila ambos resultados: correcto, parcial (indicar hecho o evidencia que falta), incorrecto, o intento inválido por infraestructura/aislamiento. Marcar revisión manual cuando haga falta evaluar equivalencia de una cita o sustento web. Dejar evidencia para reproducir el veredicto. Un timeout o una API caída se distingue de un error de contenido; registrar los fallbacks que sí devolvieron respuesta útil.
+- [x] Mostrar calidad, llamadas, volumen y tiempo por par. No inferir mejoras generales de una sola pasada. Solo comparar métricas con la misma definición y dos datos observados. Identificar ausencia de uso de Unicorn en el brazo habilitado como observación. No buscar CSV por glob fuera del directorio de la corrida.
+- [x] En bench/general/README.md y .litespec/docs/benchmarks.md explicar requisitos, preflight, comando único, caso individual, reanudación, ruta del informe y modo manual. Identificar qué acciones consumen API/crédito o pueden superar un minuto antes de que se lancen.
+- [x] Prueba automatizada integral, breve, offline, sin llamadas pagas: simular siete pares, un distractor, respuesta parcial, hook filtrado, fallo web y reanudación. Comprobar independencia de cualquier informe antiguo y ausencia de cambios en el perfil personal. Añadir un procedimiento de aceptación real de un par local y luego la corrida completa, a ejecutar solo con autorización del usuario.
+
+Aceptación: una persona que parte del README puede elegir agente y modelo, obtener el informe de los siete pares y comprobar con la evidencia por qué cada respuesta se calificó así. Una prueba simulada se identifica explícitamente como tal.
+
+## Verificación de Apply · 2026-12-08
+
+Verificación final: python -m unittest discover -s bench/general -v: 9 tests, OK, 189.519 s; incluye siete pares, distractor, parcial, hook filtrado, fallo web, límites, importación manual, reanudación e independencia del histórico/perfil personal. compileall de suite e histórico y git diff --check: OK. Corrida simulada persistente: %PUBLIC%/unicorn-bench/unicorn-general-evaluator-2d68snsi/report.md (14 intentos; no es una medición real). Informes propios por intento y revisión humana sin modificar evidencia, métricas ausentes identificadas; indexación separada del tiempo de respuesta. README y documentación viva actualizados. Pendiente de ejecución por el usuario: aceptar F1 con el modelo elegido y luego las siete pruebas, revisar fuentes web y registrar el veredicto humano. No se invocó un modelo ni una API paga; no hubo descargas.
+
+Verificación incremental final: pasaron los tests específicos de separación de perfiles por backend y de fallos/reanudación después de fijar el namespace de autenticación. Los backends elegidos al crear la corrida no se cambian silenciosamente al reanudar.

@@ -1,0 +1,606 @@
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Text,
+    Regex,
+    /// Compara los términos con los nombres de símbolos y devuelve la definición.
+    Symbol,
+}
+
+/// Vía con la que se resolvió una consulta: un modo o una combinación del ruteo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Route {
+    #[default]
+    Text,
+    Regex,
+    Symbol,
+    /// Definiciones exactas con contenido y resultados de texto solo como refs.
+    Mixed,
+    Semantic,
+    Hybrid,
+}
+
+impl Route {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Route::Text => "text",
+            Route::Regex => "regex",
+            Route::Symbol => "symbol",
+            Route::Mixed => "mixed",
+            Route::Semantic => "semantic",
+            Route::Hybrid => "hybrid",
+        }
+    }
+}
+
+impl From<Mode> for Route {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Text => Route::Text,
+            Mode::Regex => Route::Regex,
+            Mode::Symbol => Route::Symbol,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    /// Por defecto: ubicar. Una línea por resultado con sus líneas coincidentes (como `rg -n`);
+    /// solo el primero lleva contenido, y solo si es `high` (a lo sumo `LOCATE_LINES` líneas).
+    Locate,
+    /// Contenido para los primeros `AUTO_CONTENT` fragmentos; el resto solo cabecera.
+    Auto,
+    Refs,
+    Fragments,
+    Full,
+}
+
+/// Umbral por defecto: relevancia media o alta.
+pub const DEFAULT_MIN_SCORE: f32 = 0.5;
+/// Score de `high` / `medium` (score absoluto).
+pub const HIGH_SCORE: f32 = 0.75;
+pub const MEDIUM_SCORE: f32 = 0.5;
+/// Fragmentos con contenido en `Detail::Auto`.
+pub const AUTO_CONTENT: usize = 3;
+/// Presupuesto por defecto de `search` y `read`, en tokens estimados (`tokens::estimate_tokens`).
+pub const DEFAULT_MAX_TOKENS: usize = 2500;
+/// Presupuesto de salida por defecto en caracteres (`--max-chars`): 2500 tokens × 2.4.
+pub const DEFAULT_MAX_CHARS: usize = 6000;
+/// Presupuesto de `search` con `Detail::Locate` (sin `--max-chars`): ubicar cuesta poco; ver, con `read`.
+pub const LOCATE_MAX_CHARS: usize = 2000;
+/// Líneas de contenido del primer resultado en `Detail::Locate`.
+pub const LOCATE_LINES: usize = 20;
+/// Líneas coincidentes por resultado en `Detail::Locate`.
+pub const LOCATE_HITS: usize = 2;
+/// Caracteres de una línea coincidente (`hits`).
+pub const HIT_CHARS: usize = 160;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Limits {
+    pub max_files: usize,
+    pub max_fragments: usize,
+    pub max_fragment_lines: usize,
+    pub max_tokens: usize,
+    pub max_chars: Option<usize>,
+    pub min_score: Option<f32>,
+    pub detail: Detail,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_files: 6,
+            max_fragments: 8,
+            max_fragment_lines: 80,
+            max_tokens: DEFAULT_MAX_TOKENS,
+            max_chars: None,
+            min_score: Some(DEFAULT_MIN_SCORE),
+            detail: Detail::Auto,
+        }
+    }
+}
+
+/// Controles independientes de expansión léxica para una búsqueda.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct QueryExpansion {
+    pub stem: bool,
+    pub synonyms: bool,
+    pub prf: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Query {
+    pub text: String,
+    /// Modo explícito; `None` deja que el ruteo de consulta elija la vía.
+    pub mode: Option<Mode>,
+    pub paths: Vec<PathBuf>,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    /// Lo que no se recorre (`[search] exclude`); `None` = las de por defecto.
+    #[serde(skip)]
+    pub exclusions: Option<crate::exclude::Exclusions>,
+    /// Plazo de la búsqueda de contenido (`--timeout`): al vencerse, lo leído y `partial`.
+    #[serde(skip)]
+    pub deadline: Option<std::time::Instant>,
+    pub context: Option<String>,
+    pub expansion: QueryExpansion,
+    /// Recorrer archivos y carpetas ocultos (por defecto sí).
+    pub hidden: bool,
+    pub limits: Limits,
+    /// Usa el índice (`.unicorn/index.db`) si existe; `false` fuerza la búsqueda directa.
+    pub use_index: bool,
+    /// Directorio del índice en lugar del `.unicorn/` del proyecto.
+    pub index_dir: Option<PathBuf>,
+    /// Bono de proximidad (términos juntos en el código); `false` para medirlo aparte.
+    pub proximity: bool,
+    /// Factores de tests y ruido (`[search]`); `admin eval` usa los de por defecto.
+    pub weights: Weights,
+}
+
+/// Factores (1 = sin castigo) de los fragmentos de tests y de ruido (generado, vendorizado,
+/// lockfiles).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Weights {
+    pub test: f32,
+    pub noise: f32,
+}
+
+impl Default for Weights {
+    fn default() -> Self {
+        Self {
+            test: crate::score::TEST_PENALTY,
+            noise: crate::score::NOISE_PENALTY,
+        }
+    }
+}
+
+impl Query {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            mode: None,
+            paths: vec![PathBuf::from(".")],
+            include: vec![],
+            exclude: vec![],
+            exclusions: None,
+            deadline: None,
+            context: None,
+            expansion: QueryExpansion::default(),
+            hidden: true,
+            limits: Limits::default(),
+            use_index: true,
+            index_dir: None,
+            proximity: true,
+            weights: Weights::default(),
+        }
+    }
+}
+
+/// Referencia canónica a un resultado: `path:a-b`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub struct Ref(String);
+
+impl Ref {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Ref {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// De dónde viene un resultado. En JSON va aplanado en su portador, con `origin` como etiqueta.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(tag = "origin", rename_all = "lowercase")]
+pub enum Origin {
+    Local {
+        /// Ruta relativa con separador '/'.
+        path: String,
+        /// `[inicio, fin]`, 1-based, inclusivo.
+        lines: [u32; 2],
+    },
+}
+
+impl Origin {
+    pub fn local(path: impl Into<String>, start: u32, end: u32) -> Self {
+        Origin::Local {
+            path: path.into(),
+            lines: [start, end],
+        }
+    }
+
+    /// Identifica el documento: dos rangos del mismo archivo lo comparten.
+    pub fn path(&self) -> &str {
+        let Origin::Local { path, .. } = self;
+        path
+    }
+
+    /// Rango de líneas.
+    pub fn lines(&self) -> [u32; 2] {
+        let Origin::Local { lines, .. } = self;
+        *lines
+    }
+
+    /// Cambia el rango del resultado.
+    pub fn set_lines(&mut self, new: [u32; 2]) {
+        let Origin::Local { lines, .. } = self;
+        *lines = new;
+    }
+
+    /// Referencia canónica: la usan la deduplicación, la memoria y `read`.
+    pub fn reference(&self) -> Ref {
+        let Origin::Local { path, lines } = self;
+        Ref(format!("{path}:{}-{}", lines[0], lines[1]))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Candidate {
+    #[serde(flatten)]
+    pub origin: Origin,
+    pub content: String,
+    pub symbol: Option<String>,
+    pub kind: Option<String>,
+    pub matches: Vec<String>,
+    /// Primera línea de la declaración (sin cuerpo, hasta 100 caracteres).
+    pub signature: Option<String>,
+    /// Algún término de la consulta aparece en el símbolo o en la firma.
+    pub name_match: bool,
+    /// 1-based: línea de la declaración (decide si se muestra `sig:`).
+    #[serde(skip)]
+    pub decl_line: u32,
+    /// Miembros directos de un contenedor (clase, struct, impl) entregado entero;
+    /// base de su esquema cuando el cuerpo no cabe.
+    #[serde(skip)]
+    pub members: Vec<Member>,
+}
+
+impl Candidate {
+    /// Primera línea (1-based).
+    pub fn start_line(&self) -> u32 {
+        self.origin.lines()[0]
+    }
+
+    /// Última línea (1-based, inclusive).
+    pub fn end_line(&self) -> u32 {
+        self.origin.lines()[1]
+    }
+}
+
+/// Miembro de un contenedor: su símbolo, su firma y sus líneas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub symbol: String,
+    pub signature: String,
+    /// 1-based, inclusivo.
+    pub lines: [u32; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Relevance {
+    /// score >= 0.75
+    High,
+    /// score >= 0.5
+    Medium,
+    Low,
+}
+
+impl Relevance {
+    pub fn from_score(score: f32) -> Self {
+        if score >= HIGH_SCORE {
+            Relevance::High
+        } else if score >= MEDIUM_SCORE {
+            Relevance::Medium
+        } else {
+            Relevance::Low
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Relevance::High => "high",
+            Relevance::Medium => "medium",
+            Relevance::Low => "low",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Ranked {
+    pub candidate: Candidate,
+    /// 0..=1
+    pub score: f32,
+    pub relevance: Relevance,
+    /// Por cada término de `Retrieved::terms`: aparece en el fragmento.
+    #[serde(skip)]
+    pub present: Vec<bool>,
+    /// Parte de `score` que viene de ser la definición de lo buscado: el corte por salto de
+    /// score se mide sin ella, así una definición arriba no deja afuera al resto.
+    #[serde(skip)]
+    pub boost: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Retrieved {
+    /// Ordenado por score descendente.
+    pub ranked: Vec<Ranked>,
+    pub files_found: usize,
+    /// El mejor score queda bajo `MEDIUM_SCORE` (búsqueda probablemente errónea).
+    pub low_confidence: bool,
+    /// Términos principales de la consulta (solo modo `text`): base del informe de cobertura.
+    pub terms: Vec<String>,
+    pub expanded: Vec<String>,
+    /// Vía con la que se resolvió la consulta.
+    pub route: Route,
+    /// Tope de tokens impuesto por la vía (símbolo exacto); `None` = solo los límites del usuario.
+    pub token_cap: Option<usize>,
+    /// Fragmentos con contenido impuestos por la vía (el resto, solo refs); `None` = `detail`.
+    pub content_cap: Option<usize>,
+    pub warnings: Vec<String>,
+    /// Archivos nuevos o modificados desde el último `unicorn admin index` (se leyeron en directo).
+    pub stale: usize,
+    /// Filtros y señales que pidió quien busca, tal como se aplicaron (`FILTER:`).
+    pub filters: Option<Filters>,
+    /// Se venció el plazo (`--timeout`) antes de leer todo.
+    pub partial: bool,
+    /// Fragmentos `(ruta, desde, hasta)` con similitud semántica alta con la consulta (vacío sin
+    /// motor semántico). Cuentan como relación aunque no compartan palabras.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub similar: Vec<(String, u32, u32)>,
+}
+
+/// Lo que se aplicó de los filtros pedidos: patrones normalizados (relativos a la raíz),
+/// cuánto dejaron fuera y qué patrones no coincidieron con nada.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Filters {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    /// Archivos descartados por los filtros (los de directorios podados no se cuentan).
+    pub excluded_files: usize,
+    /// Directorios podados durante el recorrido (no se entra en ellos).
+    pub excluded_dirs: usize,
+    /// Patrones tal como se escribieron que no coincidieron con ningún archivo ni directorio.
+    pub unmatched: Vec<String>,
+}
+
+impl Filters {
+    /// Algún filtro que actúa al recorrer (tiene sentido contar lo que dejó fuera).
+    pub fn has_path_filters(&self) -> bool {
+        !(self.include.is_empty() && self.exclude.is_empty())
+    }
+}
+
+impl Retrieved {
+    /// Salta los `n` primeros resultados de la lista ordenada.
+    pub fn skip(&mut self, n: usize) {
+        let n = n.min(self.ranked.len());
+        self.ranked.drain(..n);
+        self.content_cap = self.content_cap.map(|cap| cap.saturating_sub(n));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Ok,
+    Truncated,
+    Empty,
+    /// Solo coincidencias débiles (bajo el umbral o búsqueda floja): lo más parecido, no evidencia.
+    Weak,
+    /// Se venció `--timeout`/`--files-timeout`: el resultado cubre lo recorrido hasta ahí.
+    Partial,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Truncated => "truncated",
+            Status::Empty => "empty",
+            Status::Weak => "weak",
+            Status::Partial => "partial",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitKind {
+    Files,
+    Fragments,
+    Chars,
+}
+
+impl LimitKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LimitKind::Files => "files",
+            LimitKind::Fragments => "fragments",
+            LimitKind::Chars => "chars",
+        }
+    }
+}
+
+/// Motivo del corte adaptativo de resultados.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutKind {
+    /// Resultados con score muy por debajo del primero.
+    ScoreGap,
+}
+
+impl CutKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CutKind::ScoreGap => "score-gap",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Count {
+    pub delivered: usize,
+    pub found: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Caracteres de la salida compact: usados y presupuesto.
+pub struct CharUsage {
+    pub used: usize,
+    pub budget: usize,
+}
+
+/// Cuántos fragmentos contienen un término de la consulta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TermCoverage {
+    pub term: String,
+    /// Entregados donde el término se ve: en las líneas, el nombre, la firma o el esquema mostrados.
+    pub visible: usize,
+    /// Entregados que lo contienen solo en lo que no se mostró (refs o la parte recortada).
+    pub refs: usize,
+    /// Entre todos los candidatos.
+    pub candidates: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Fragment {
+    #[serde(flatten)]
+    pub origin: Origin,
+    pub symbol: Option<String>,
+    pub kind: Option<String>,
+    pub score: f32,
+    pub relevance: Relevance,
+    pub matches: Vec<String>,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    pub signature: Option<String>,
+    /// 1-based: otros fragmentos entregados cuyo símbolo se menciona aquí (máx. 3).
+    pub refs: Vec<usize>,
+    pub name_match: bool,
+    /// Solo formato compact: imprimir `sig:`.
+    #[serde(skip)]
+    pub show_sig: bool,
+    /// Contenedor cuyo cuerpo no cabe: su lista de miembros sustituye al contenido.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Vec<SchemaMember>>,
+    /// Extracto: `content` son solo estos tramos `[inicio, fin]` (1-based, inclusivos), en orden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpts: Option<Vec<[u32; 2]>>,
+    /// Sin contenido: líneas que coinciden con la consulta (`Detail::Locate`), como `rg -n`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hits: Vec<Hit>,
+}
+
+/// Línea coincidente de un resultado sin contenido.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hit {
+    /// 1-based.
+    pub line: u32,
+    pub text: String,
+}
+
+impl Fragment {
+    /// `[inicio, fin]` del fragmento (1-based, inclusivo).
+    pub fn lines(&self) -> [u32; 2] {
+        self.origin.lines()
+    }
+}
+
+/// Miembro en el esquema de un contenedor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SchemaMember {
+    pub signature: String,
+    /// `[inicio, fin]`, 1-based, inclusivo.
+    pub lines: [u32; 2],
+    /// 1-based: fragmento entregado que es este miembro (coincide con la consulta).
+    pub fragment: Option<usize>,
+    /// Símbolo para enlazar con los fragmentos entregados.
+    #[serde(skip)]
+    pub symbol: String,
+}
+
+/// Versión del formato de `Response` (JSON); subirla al cambiar campos.
+pub const RESPONSE_SCHEMA: u32 = 6;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Response {
+    pub schema_version: u32,
+    pub query: String,
+    pub status: Status,
+    pub files: Count,
+    pub fragments_count: Count,
+    pub chars: CharUsage,
+    pub limit: Option<LimitKind>,
+    pub fragments: Vec<Fragment>,
+    /// Máx. 5 referencias `path:a-b Symbol`.
+    pub omitted: Vec<String>,
+    pub omitted_count: usize,
+    /// Candidatos descartados por `min_score`.
+    pub below_min: usize,
+    /// Corte adaptativo aplicado (los resultados cortados no son `omitted`).
+    pub cut: Option<CutKind>,
+    pub cut_count: usize,
+    /// Vía con la que se resolvió la consulta.
+    pub route: Route,
+    /// Un elemento por término de la consulta (vacío fuera del modo `text`).
+    pub coverage: Vec<TermCoverage>,
+    /// Búsqueda floja: nombres reales del código parecidos a la consulta (`TRY:`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expanded: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Archivos obsoletos del índice, leídos en directo (0 sin índice o con el índice al día).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub stale: usize,
+    /// Filtros aplicados; ausente si no se pidió ninguno.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Filters>,
+    /// Cabecera completa en compact (`--detail full`); si no, solo lo que sirve para decidir.
+    #[serde(skip)]
+    pub verbose: bool,
+    /// Sin `--detail locate|refs` (lectura, `auto`, `fragments`): `OMITTED` lista las refs que no
+    /// entraron; al ubicar, solo `MORE` con cuántas quedan.
+    #[serde(skip)]
+    pub list_omitted: bool,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Con más archivos obsoletos que estos, `search` avisa de que conviene `unicorn admin index`.
+pub const STALE_WARN_THRESHOLD: usize = 50;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn references_are_canonical() {
+        assert_eq!(
+            Origin::local("src/a.rs", 3, 9).reference().as_str(),
+            "src/a.rs:3-9"
+        );
+    }
+
+    #[test]
+    fn an_origin_serializes_flat_with_its_kind() {
+        let json = serde_json::to_value(Origin::local("a.rs", 1, 2)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"origin": "local", "path": "a.rs", "lines": [1, 2]})
+        );
+    }
+}

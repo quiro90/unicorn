@@ -1,0 +1,47 @@
+import { Widget } from './widget';
+
+export const MAX = 8;
+
+/** Un lienzo. */
+export class Canvas extends Widget implements Drawable {
+  private zoom = 1;
+
+  constructor(zoom: number) {
+    super();
+    this.zoom = zoom;
+  }
+
+  setZoom(v: number): void {
+    this.zoom = v;
+  }
+
+  @memo
+  get scale(): number {
+    return this.zoom * 2;
+  }
+}
+
+export interface Drawable {
+  draw(): void;
+}
+
+export type Size = { w: number; h: number };
+
+export enum Tool {
+  Brush,
+  Eraser,
+}
+
+export namespace Paint {
+  export function reset(): void {}
+}
+
+export abstract class Shape {
+  abstract area(): number;
+}
+
+export function add(a: number, b: number): number {
+  return a + b;
+}
+
+export const square = (x: number): number => x * x;

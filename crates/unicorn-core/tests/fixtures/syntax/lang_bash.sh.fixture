@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source ./lib.sh
+
+# Muestra ayuda.
+usage() {
+  echo "uso"
+}
+
+function build {
+  cargo build
+}
+
+main() {
+  usage
+  build
+}
+
+main "$@"

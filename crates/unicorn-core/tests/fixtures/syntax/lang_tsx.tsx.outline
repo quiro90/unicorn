@@ -1,0 +1,6 @@
+3-5 @3 interface Props | interface Props |
+7-9 @7 function Header | export function Header({ title }: Props) |
+11-11 @11 function Footer | export const Footer = () => <footer />; |
+13-17 @13 class Page | export default class Page extends React.Component<Props> | parent
+14-16 @14 method Page.render | render() |
+header 1-1

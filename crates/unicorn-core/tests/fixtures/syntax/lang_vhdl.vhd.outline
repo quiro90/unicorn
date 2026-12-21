@@ -1,0 +1,3 @@
+4-7 @5 module adder | entity adder is |
+9-12 @9 module rtl | architecture rtl of adder is |
+header 1-2

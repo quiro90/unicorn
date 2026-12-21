@@ -1,0 +1,4 @@
+3-8 @3 namespace paint | namespace eval paint | parent
+5-7 @5 function paint::add | proc add |
+10-12 @10 function square | proc square |
+header 1-1

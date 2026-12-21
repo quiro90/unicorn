@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.5.19"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+
+# Builds de desarrollo mas livianos en disco: cada copia en target\debug\deps pesaba
+# 130-180 MB, casi todo informacion de depuracion. Con esto los backtraces siguen
+# mostrando archivo y linea, pero el depurador no ve variables locales.
+[profile.dev]
+debug = "line-tables-only"
+
+# Las dependencias externas no necesitan informacion de depuracion.
+[profile.dev.package."*"]
+debug = false

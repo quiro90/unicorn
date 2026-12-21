@@ -1,0 +1,13 @@
+;;; paint.el --- lienzos
+
+(require 'cl-lib)
+
+(defvar paint-zoom 1.0)
+
+;; Suma dos enteros.
+(defun paint-add (a b)
+  "Suma A y B."
+  (+ a b))
+
+(defmacro paint-twice (x)
+  `(* 2 ,x))

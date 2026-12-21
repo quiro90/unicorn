@@ -1,0 +1,52 @@
+18-33 @19 struct Chunk | pub struct Chunk |
+35-48 @35 impl Chunk | impl Chunk | parent
+36-47 @36 method Chunk::plain | fn plain(start: usize, end: usize, symbol: Option<String>, kind: Option<String>) -> Self |
+50-54 @51 fn is_comment_line | pub(crate) fn is_comment_line(line: &str) -> bool |
+56-58 @56 fn is_documentation_line | pub(crate) fn is_documentation_line(c: &Chunk, row: usize, line: &str) -> bool |
+60-72 @62 fn split_doc | pub fn split_doc(c: &Chunk, lines: &[&str]) -> (String, String) |
+103-114 @104 fn is_code | pub fn is_code(path: &str) -> bool |
+116-121 @118 fn is_markdown | pub fn is_markdown(path: &str) -> bool |
+123-125 @123 fn indent | fn indent(line: &str) -> usize |
+127-129 @127 fn blank | fn blank(line: &str) -> bool |
+131-143 @135 fn chunk_file | pub fn chunk_file( | test
+145-162 @146 fn chunk_file_in | pub fn chunk_file_in( |
+164-175 @164 fn def_chunk | fn def_chunk(d: &syntax::Def, start: usize, end: usize) -> Chunk |
+177-186 @178 fn member_list | fn member_list(o: &Outline, parent: usize) -> Vec<Member> |
+188-284 @188 fn syntax_chunks | fn syntax_chunks( |
+289-313 @290 fn symbol_score | fn symbol_score(q_norm: &str, terms: &[String], name: &str, symbol: &str) -> Option<f32> |
+315-325 @317 fn symbol_chunks | pub fn symbol_chunks( | test
+327-367 @328 fn symbol_chunks_in | pub fn symbol_chunks_in( |
+369-393 @371 fn const_block | fn const_block(lines: &[&str], i: usize) -> (usize, usize) |
+395-415 @397 fn constants | fn constants<'a>( |
+417-423 @417 fn const_chunk | fn const_chunk(lines: &[&str], i: usize, symbol: String) -> Chunk |
+425-441 @427 fn constant_chunks | fn constant_chunks( |
+443-486 @448 fn constant_chunks_at_hits | pub fn constant_chunks_at_hits( |
+488-503 @488 fn heading | fn heading(line: &str) -> Option<(usize, String)> |
+505-549 @505 fn markdown_chunks | fn markdown_chunks(lines: &[&str], hits: &[bool]) -> Vec<Chunk> |
+551-585 @551 fn window_for | fn window_for(lines: &[&str], i: usize) -> (usize, usize) |
+587-615 @587 fn window_chunks | fn window_chunks(lines: &[&str], hits: &[bool], terms: &[String]) -> Vec<Chunk> |
+617-625 @617 fn def_at | fn def_at(line: &str, top_level: bool) -> Option<(String, String)> |
+627-677 @632 fn find_symbol | fn find_symbol( |
+679-961 @680 mod tests | mod tests | test parent
+683-685 @683 fn tests::hits | fn hits(text: &str, pat: &str) -> Vec<bool> | test
+687-690 @687 fn tests::chunks | fn chunks(path: &str, text: &str, pat: &str, terms: &[&str]) -> Vec<Chunk> | test
+692-703 @693 fn tests::markdown_sections_with_path | fn markdown_sections_with_path() | test
+705-711 @706 fn tests::markdown_ignores_fenced_hashes | fn markdown_ignores_fenced_hashes() | test
+713-725 @714 fn tests::heuristic_window_expands_to_impl_and_names_symbol | fn heuristic_window_expands_to_impl_and_names_symbol() | test
+727-733 @728 fn tests::symbol_fallback_upwards | fn symbol_fallback_upwards() | test
+735-741 @736 fn tests::contiguous_windows_merge | fn contiguous_windows_merge() | test
+745-759 @746 fn tests::rust_method_is_the_fragment | fn rust_method_is_the_fragment() | test
+761-778 @762 fn tests::split_doc_separates_comments_above_the_declaration | fn split_doc_separates_comments_above_the_declaration() | test
+780-792 @781 fn tests::rust_container_own_text_and_leaf_struct | fn rust_container_own_text_and_leaf_struct() | test
+794-804 @795 fn tests::rust_header_chunk_and_tests_by_node | fn rust_header_chunk_and_tests_by_node() | test
+806-822 @807 fn tests::big_leaf_is_windowed_around_hit | fn big_leaf_is_windowed_around_hit() | test
+826-846 @827 fn tests::symbol_route_finds_named_constants_with_their_doc | fn symbol_route_finds_named_constants_with_their_doc() | test
+848-874 @849 fn tests::header_constants_become_their_own_chunks | fn header_constants_become_their_own_chunks() | test
+876-892 @877 fn tests::dart_method_qualified_with_class | fn dart_method_qualified_with_class() | test
+896-910 @897 fn tests::csharp_method_qualified_and_test_attribute | fn csharp_method_qualified_and_test_attribute() | test
+912-929 @913 fn tests::symbol_mode_ranks_exact_prefix_tokens | fn symbol_mode_ranks_exact_prefix_tokens() | test
+931-953 @932 fn tests::exact_container_carries_its_direct_members_only | fn exact_container_carries_its_direct_members_only() | test
+955-960 @956 fn tests::code_is_known_languages_and_configs | fn code_is_known_languages_and_configs() | test
+header 1-16
+header 74-101
+header 286-287

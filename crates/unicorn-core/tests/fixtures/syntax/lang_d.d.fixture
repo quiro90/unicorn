@@ -1,0 +1,28 @@
+module paint.canvas;
+
+import std.stdio;
+
+/// Un lienzo.
+class Canvas {
+    double zoom = 1;
+
+    this(double zoom) {
+        this.zoom = zoom;
+    }
+
+    void setZoom(double v) {
+        zoom = v;
+    }
+}
+
+struct Point {
+    double x;
+}
+
+int add(int a, int b) {
+    return a + b;
+}
+
+unittest {
+    assert(add(1, 2) == 3);
+}

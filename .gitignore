@@ -1,0 +1,18 @@
+/target
+/out/
+.unicorn/
+bench/**/*.local.*
+.agents/
+.claude/
+.codex/
+installer/backend/dist/
+installer/backend/payload/*
+!installer/backend/payload/README.md
+# recursos de Windows: los generan los scripts desde assets/unicorn.logo.png
+installer/backend/rsrc_windows_*.syso
+# binarios y temporales del instalador y de pruebas
+*.exe
+*.part
+*.bak-unicorn
+installer/backend/*.test
+__pycache__/

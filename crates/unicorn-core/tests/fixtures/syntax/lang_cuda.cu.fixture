@@ -1,0 +1,14 @@
+#include <cuda_runtime.h>
+
+__global__ void scale(float *v, float k, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) v[i] *= k;
+}
+
+__device__ float square(float x) {
+    return x * x;
+}
+
+void launch(float *v, int n) {
+    scale<<<1, 256>>>(v, 2.0f, n);
+}

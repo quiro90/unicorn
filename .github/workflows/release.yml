@@ -1,0 +1,126 @@
+name: Test and release Unicorn
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # La condición evita reservar runners si el workflow se lanza sobre una rama.
+  test:
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: installer/backend/go.sum
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: installer/frontend/package-lock.json
+      # Wails 3.1 usa GTK 4 y WebKitGTK 6.0 en Linux (cgo).
+      - name: Dependencias de Wails en Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
+      # Go necesita el frontend compilado en backend/dist antes de vet y test.
+      - name: Frontend del manager
+        working-directory: installer/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+          npm run build
+      - name: Go vet y tests del manager
+        working-directory: installer/backend
+        run: |
+          go vet ./...
+          go test ./...
+
+  # Solo en tags vX.Y.Z: compila unicorn y Unicorn Manager en cada plataforma nativa.
+  package:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-amd64 }
+          - { os: windows-11-arm, name: windows-arm64 }
+          - { os: ubuntu-latest, name: linux-amd64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+          - { os: macos-15-intel, name: darwin-amd64 }
+          - { os: macos-latest, name: darwin-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-${{ matrix.name }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: installer/backend/go.sum
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: installer/frontend/package-lock.json
+      - name: Dependencias de Wails en Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
+      - name: Compilar y empaquetar
+        shell: pwsh
+        run: ./unicorn_build.ps1 --version $env:GITHUB_REF_NAME --package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unicorn-${{ matrix.name }}
+          path: |
+            out/*.zip
+            out/*.tar.gz
+            out/*.sha256
+          if-no-files-found: error
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sumas SHA256
+        run: cat dist/*.sha256 > dist/SHA256SUMS.txt && rm dist/*.sha256
+      - name: Publicar el release en GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          options=(--verify-tag --generate-notes)
+          if [[ $GITHUB_REF_NAME == *-* ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${options[@]}" dist/*

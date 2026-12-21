@@ -1,0 +1,19 @@
+// Las páginas del administrador, en el orden de la barra lateral (y de Ctrl+1…6), con su ícono y
+// su nombre en español e inglés. Qué componente muestra cada una lo sabe App.svelte.
+import type { IconName } from './icons'
+
+type Section = { icon: IconName; label: [string, string] }
+
+const all = {
+  home: { icon: 'home', label: ['Resumen', 'Overview'] },
+  agents: { icon: 'bot', label: ['Agentes', 'Agents'] },
+  stats: { icon: 'chart', label: ['Estadísticas', 'Statistics'] },
+  memory: { icon: 'brain', label: ['Relación de archivos', 'File relations'] },
+  settings: { icon: 'settings', label: ['Configuración', 'Settings'] },
+  advanced: { icon: 'sliders', label: ['Avanzado', 'Advanced'] },
+} satisfies Record<string, Section>
+
+export type Page = keyof typeof all
+
+export const sections: Record<Page, Section> = all
+export const pages = Object.keys(all) as Page[]

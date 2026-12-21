@@ -1,0 +1,6 @@
+4-6 @5 function add | (defun add (a b) |
+8-9 @8 macro twice | (defmacro twice (x) |
+11-12 @11 class canvas | (defclass canvas () |
+14-15 @14 method set-zoom | (defmethod set-zoom ((c canvas) v) |
+header 1-2
+header 17-17

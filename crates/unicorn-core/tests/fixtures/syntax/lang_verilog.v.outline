@@ -1,0 +1,2 @@
+1-13 @2 module adder | module adder ( | parent
+9-12 @9 function adder.twice | function [7:0] twice; |

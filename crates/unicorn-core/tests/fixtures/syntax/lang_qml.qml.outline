@@ -1,0 +1,6 @@
+4-19 @5 object ApplicationWindow | ApplicationWindow | parent
+7-7 @7 property ApplicationWindow.zoom | property real zoom: 1.0 |
+8-8 @8 property ApplicationWindow.zoomed | signal zoomed(real value) |
+10-13 @10 method ApplicationWindow.setZoom | function setZoom(v) |
+15-18 @15 object ApplicationWindow.Rectangle | Rectangle |
+header 1-2

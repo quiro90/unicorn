@@ -1,0 +1,5 @@
+6-8 @7 target all | all: paint |
+9-11 @9 target paint | paint: canvas.o main.o |
+12-14 @12 target clean | clean: |
+15-17 @15 macro greet | define greet |
+header 1-3

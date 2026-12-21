@@ -1,0 +1,4 @@
+1-2 @2 type canvas | type canvas |
+4-4 @4 function add | val add : int -> int -> int |
+6-8 @6 module Helpers | module Helpers : sig | parent
+7-7 @7 function Helpers.square | val square : int -> int |

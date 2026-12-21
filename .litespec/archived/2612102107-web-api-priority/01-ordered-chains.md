@@ -1,0 +1,11 @@
+# Ordered API chains
+
+Outcome: the Manager and runtime share the same priority per group. Defaults remain Brave Answers → Gemini → Perplexity → OpenAI → Grok, and Brave Search → Tavily → Exa → Perplexity Search.
+
+- [x] Extend `crates/unicorn-core/src/sources/apis.rs` and the existing `unicorn apis` report/check in `crates/unicorn-cli/src/apis.rs`. Proposed format: optional `[priority]` table in `~/.unicorn/apis.toml` with `answers` and `search` arrays of provider IDs. Resolve listed IDs in order, then unlisted eligible providers in default order. Listing an ID never enables a provider. Validate duplicates, unknown IDs and wrong-group IDs. For invalid priority data in otherwise valid TOML, report the problem and use the affected group's default order.
+- [x] Apply the resolved order in `answers::configured` and `web::register` after provider eligibility checks. Keep existing stop conditions, native fan-out and output pipeline. Update `.litespec/docs/fuentes.md` with the file format, defaults and fallback behavior.
+- [x] Test absent, partial and invalid lists, inactive IDs and hand-edited order. Using local mocks, hold the first answer call open and verify the first search API and available native sources start independently. Release a successful response and verify zero calls to the second provider in each successful chain. Force failure in only one group and verify only its successor runs. Cover no active APIs and direct URL reads.
+
+Verification passed with 29 local-server tests in `cargo test --offline -p unicorn-core --test web_sources`. The custom-order regression holds OpenAI and Tavily in flight, observes native Hacker News starting, and checks zero requests to both successors. Tavily succeeds and Brave Search stays unused. Releasing a failing OpenAI starts Gemini, and a later query skips OpenAI. Inactive listed IDs are ignored. The other chain tests cover both defaults, failures and successful short-circuiting. Three CLI report/check tests and the invalid-group fallback test passed. Direct URL dispatch was reviewed in `online.rs::web`; 12 focused online rendering/reader checks passed.
+
+Docs: `.litespec/docs/fuentes.md` records the optional priority lists, omitted ID behavior and independent stop conditions.

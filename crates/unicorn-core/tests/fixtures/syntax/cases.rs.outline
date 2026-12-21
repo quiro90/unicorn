@@ -1,0 +1,24 @@
+12-16 @14 struct Layer | pub struct Layer |
+18-21 @18 union Bits | pub union Bits |
+23-26 @23 enum Mode | pub enum Mode |
+28-32 @28 macro square | macro_rules! square |
+34-39 @34 trait Shape | pub trait Shape | parent
+35-35 @35 method Shape::area | fn area(&self) -> f64; |
+36-38 @36 method Shape::name | fn name(&self) -> String |
+41-45 @41 impl Holder | impl<T> crate::wrap::Holder<T> | parent
+42-44 @42 method Holder::get | pub fn get(&self) -> &T |
+47-51 @47 impl Layer | impl Display for Layer | parent
+48-50 @48 method Layer::fmt | fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result |
+53-55 @53 impl Layer | impl &mut Layer | parent
+54-54 @54 method Layer::touch | fn touch(self) |
+57-76 @57 mod geometry | pub mod geometry | parent
+58-60 @58 struct geometry::Point | pub struct Point |
+62-71 @62 impl geometry::Point | impl Point | parent
+63-70 @65 method geometry::Point::norm | pub fn norm(&self) -> f64 |
+73-75 @73 fn geometry::origin | pub fn origin() -> Point |
+78-81 @78 fn run | pub fn run(layers: &[Layer]) -> usize |
+83-93 @84 mod tests | mod tests | test parent
+87-90 @88 fn tests::runs_empty | fn runs_empty() | test
+92-92 @92 fn tests::helper | fn helper() | test
+95-96 @96 fn async_case | async fn async_case() | test
+header 1-10

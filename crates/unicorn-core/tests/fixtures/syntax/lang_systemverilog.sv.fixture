@@ -1,0 +1,19 @@
+// Sumador.
+module adder #(parameter W = 8) (
+    input  logic [W-1:0] a,
+    input  logic [W-1:0] b,
+    output logic [W-1:0] sum
+);
+    assign sum = a + b;
+endmodule
+
+class Packet;
+    int id;
+    function void show();
+        $display("%0d", id);
+    endfunction
+endclass
+
+interface bus_if;
+    logic valid;
+endinterface

@@ -1,0 +1,4 @@
+3-6 @4 function add | add <- function(a, b) |
+8-8 @8 function square | square = function(x) x * x |
+header 1-1
+header 10-10

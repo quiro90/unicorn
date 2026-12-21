@@ -1,0 +1,9 @@
+#lang racket
+
+(require racket/list)
+
+;; Suma dos enteros.
+(define (add a b)
+  (+ a b))
+
+(define (square x) (* x x))

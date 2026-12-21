@@ -1,0 +1,5 @@
+5-5 @5 record canvas | -record(canvas, {zoom = 1.0}). |
+7-9 @8 function add | add(A, B) -> |
+11-12 @11 function reset | reset() -> |
+14-15 @14 function add_test | add_test() -> | test
+header 1-3

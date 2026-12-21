@@ -1,0 +1,4 @@
+6-9 @7 function Add | Public Function Add(ByVal a As Integer, ByVal b As Integer) As Integer |
+11-13 @11 function Reset | Public Sub Reset() |
+15-17 @15 property Zoom | Private Property Get Zoom() As Double |
+header 1-4

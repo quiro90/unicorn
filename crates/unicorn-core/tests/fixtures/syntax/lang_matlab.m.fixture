@@ -1,0 +1,8 @@
+function y = add(a, b)
+% Suma dos números.
+    y = a + b;
+end
+
+function r = square(x)
+    r = x * x;
+end

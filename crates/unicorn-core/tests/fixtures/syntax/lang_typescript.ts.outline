@@ -1,0 +1,15 @@
+5-22 @6 class Canvas | export class Canvas extends Widget implements Drawable | parent
+9-12 @9 method Canvas.constructor | constructor(zoom: number) |
+14-16 @14 method Canvas.setZoom | setZoom(v: number): void |
+18-21 @19 method Canvas.scale | get scale(): number |
+24-26 @24 interface Drawable | export interface Drawable | parent
+25-25 @25 method Drawable.draw | draw(): void; |
+28-28 @28 type Size | export type Size = |
+30-33 @30 enum Tool | export enum Tool |
+35-37 @35 namespace Paint | export namespace Paint | parent
+36-36 @36 function Paint.reset | export function reset(): void |
+39-41 @39 class Shape | export abstract class Shape | parent
+40-40 @40 method Shape.area | abstract area(): number; |
+43-45 @43 function add | export function add(a: number, b: number): number |
+47-47 @47 function square | export const square = (x: number): number => x * x; |
+header 1-3

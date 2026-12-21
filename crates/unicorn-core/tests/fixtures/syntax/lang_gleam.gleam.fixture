@@ -1,0 +1,16 @@
+import gleam/io
+
+/// Un lienzo.
+pub type Canvas {
+  Canvas(zoom: Float)
+}
+
+pub const max_layers = 8
+
+pub fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn helper(x) {
+  x
+}

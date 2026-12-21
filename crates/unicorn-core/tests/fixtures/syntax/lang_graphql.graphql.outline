@@ -1,0 +1,6 @@
+2-4 @2 type Canvas | type Canvas |
+6-8 @6 interface Shape | interface Shape |
+10-12 @10 enum Tool | enum Tool |
+14-16 @14 type CanvasInput | input CanvasInput |
+18-20 @18 type Query | type Query |
+22-24 @22 function GetCanvas | query GetCanvas($id: ID!) |

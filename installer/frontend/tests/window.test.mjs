@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { modules } from './modules.mjs'
+
+const [selection, { formats, monogram, percent }, { pages, sections }] = await modules(
+  '/src/lib/selection.ts', '/src/lib/format.ts', '/src/lib/navigation.ts')
+const { agentsDiffer, chosenProfiles, draftFrom, requestFrom } = selection
+
+const state = {
+  clients: [
+    { name: 'Claude Code', selected: true, profiles: [{ path: '/a', selected: true }, { path: '/b', selected: false }] },
+    { name: 'Codex', selected: false, profiles: [{ path: '/c', selected: true }] },
+    { name: 'Cursor', selected: true, profiles: null },
+  ],
+  shortcuts: { menu: true, desktop: false },
+}
+
+test('the pages keep the order of Ctrl+1…6 and have both names', () => {
+  assert.deepEqual(pages, ['home', 'agents', 'stats', 'memory', 'settings', 'advanced'])
+  for (const page of pages) assert.equal(new Set(sections[page].label).size, 2, page)
+})
+
+test('what comes from the state is not a change', () => {
+  const draft = draftFrom(state)
+  assert.equal(agentsDiffer(state, draft), false)
+  draft.shortcuts.desktop = true
+  assert.equal(state.shortcuts.desktop, false)
+})
+
+test('clients and profiles change the agents', () => {
+  const differs = (change) => {
+    const draft = draftFrom(state)
+    change(draft)
+    return agentsDiffer(state, draft)
+  }
+  assert.equal(differs((d) => d.clients.delete('Cursor')), true)
+  assert.equal(differs((d) => d.profiles.get('Claude Code').add('/b')), true)
+  assert.equal(differs(() => {}), false)
+})
+
+test('the request carries the chosen agents, profiles and shortcuts', () => {
+  const draft = draftFrom(state)
+  assert.deepEqual(requestFrom(draft, 'en'), {
+    language: 'en',
+    clients: ['Claude Code', 'Cursor'],
+    profiles: { 'Claude Code': ['/a'], Codex: ['/c'] },
+    shortcuts: { menu: true, desktop: false },
+  })
+  assert.deepEqual(chosenProfiles(draft), ['/a']) // Codex no está marcado
+})
+
+test('numbers follow the language at each call', () => {
+  let lang = 'es'
+  const fmt = formats(() => lang)
+  assert.deepEqual([fmt.num(12345), fmt.mb(1048576 * 1234.6), fmt.date(0)], ['12.345', '1.235 MB', '—'])
+  lang = 'en'
+  assert.equal(fmt.num(12345), '12,345')
+  assert.deepEqual([fmt.ms(999), fmt.ms(1000)], ['999 ms', '1.0 s'])
+})
+
+test('progress is capped and names get two letters', () => {
+  assert.deepEqual([null, { progress: null }, { progress: { done: 1, total: 0 } }, { progress: { done: 1, total: 3 } }, { progress: { done: 9, total: 3 } }].map(percent), [0, 0, 0, 33, 100])
+  assert.deepEqual(['Claude Code', 'Codex', 'Kimi (CLI)'].map(monogram), ['CC', 'CO', 'KI'])
+})

@@ -1,0 +1,5 @@
+3-6 @4 type Canvas | pub type Canvas |
+10-12 @10 function add | pub fn add(a: Int, b: Int) -> Int |
+14-16 @14 function helper | fn helper(x) |
+header 1-1
+header 8-8

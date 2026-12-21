@@ -1,0 +1,9 @@
+# La skill se compara byte a byte y se instala tal cual: siempre LF, también en checkouts de Windows.
+skills/** text eol=lf
+# Rust también: hay strings con saltos de línea (SQL, ayuda, fixtures) que en CRLF cambiarían.
+*.rs text eol=lf
+# Fixtures e instantáneas del esquema: las filas dependen de los saltos de línea.
+*.fixture text eol=lf
+*.outline text eol=lf
+# Los scripts de bash se rompen con CRLF ($'\r': command not found), también en Git Bash.
+*.sh text eol=lf

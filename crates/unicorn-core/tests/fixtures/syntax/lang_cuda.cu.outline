@@ -1,0 +1,4 @@
+3-6 @3 function scale | __global__ void scale(float *v, float k, int n) |
+8-10 @8 function square | __device__ float square(float x) |
+12-14 @12 function launch | void launch(float *v, int n) |
+header 1-1

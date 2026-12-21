@@ -1,0 +1,8 @@
+(* Un lienzo. *)
+type canvas
+
+val add : int -> int -> int
+
+module Helpers : sig
+  val square : int -> int
+end

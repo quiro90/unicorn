@@ -1,0 +1,4 @@
+5-7 @5 struct Light | struct Light |
+9-12 @10 function scale | vec3 scale(vec3 c, float k) |
+14-16 @14 function main | void main() |
+header 1-3

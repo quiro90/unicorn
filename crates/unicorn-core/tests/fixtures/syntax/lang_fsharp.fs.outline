@@ -1,0 +1,11 @@
+6-8 @6 class Canvas | type Canvas(zoom: float) = | parent
+7-7 @7 method Canvas.Zoom | member this.Zoom = zoom |
+8-8 @8 method Canvas.SetZoom | member this.SetZoom(v: float) = Canvas(v) |
+10-12 @10 type Tool | type Tool = |
+14-14 @14 record Point | type Point = |
+16-16 @16 function add | let add a b = a + b |
+18-19 @18 function fact | let rec fact n = |
+21-22 @21 module Helpers | module Helpers = | parent
+22-22 @22 function Helpers.square | let square x = x * x |
+24-26 @25 function ``zoom starts at one`` | let ``zoom starts at one`` () = | test
+header 3-3

@@ -1,0 +1,11 @@
+# Manager priority controls
+
+Outcome: the installer and the installed Manager display the same effective order and let users move active APIs within each group. The Manager shows temporary penalties separately from activation.
+
+- [x] Extend the shared `installer/frontend/src/components/ProviderRows.svelte` and the state/plan flow through `installer/providers.go` and `installer/apis.go`. Put a drag handle to the left of each active card's logo. Inactive cards stay below the active cards with no handle. Reject cross-group moves. Use pending key additions/removals when determining the active rows in the editor. Preserve the relative order of other active rows when activation changes.
+- [x] Load and apply the two priority arrays from step 01, including on first install before the CLI is available. Support reopening and cancelling edits through the existing screen workflows. Preserve model, URL and credential choices. Use the step 02 report to display the pause reason and local expiry date/time without changing priority. Verify the minutes setting is editable in Advanced. Update `.litespec/docs/instalador.md` for both screens.
+- [x] Verify first install with staged credentials and subsequent edits with stored keys. Move Tavily above Brave Search, leave Gemini inactive, apply and reopen. Verify the saved order, unchanged answer group, and zero calls to Gemini. Check deactivation, pending edits discarded on cancel, and a paused active row retaining its position. Use isolated `UNICORN_HOME`, mocked keyring and local services. Run frontend check/build and Manager Go verification plus a drag-and-reopen check on both screens.
+
+Verification passed with 13 targeted Go tests covering state, plan/application, secure-store isolation, preinstall priority and persisted TOML. A headless Edge smoke check mounted the actual Wizard and API views with a simulated Manager state, dispatched drag events, verified the request order, rejected a cross-group drop, checked inactive rows, discarded draft changes and reopened both screens with saved priority. Svelte check reported zero errors and warnings. The Vite production build passed.
+
+Docs: `.litespec/docs/instalador.md` records where to move active providers, apply priority and configure penalties.

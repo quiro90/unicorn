@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.20)
+project(paint)
+
+# Agrega una prueba.
+function(add_paint_test name)
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+macro(paint_option name)
+  option(${name} "opcion" OFF)
+endmacro()
+
+add_library(paint canvas.cpp)

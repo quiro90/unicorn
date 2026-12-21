@@ -1,0 +1,11 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+
+  export let zoom = 1;
+
+  function setZoom(v: number) {
+    zoom = v;
+  }
+</script>
+
+<div on:click={() => setZoom(2)}>{zoom}</div>

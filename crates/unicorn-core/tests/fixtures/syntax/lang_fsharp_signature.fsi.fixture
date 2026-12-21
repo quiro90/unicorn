@@ -1,0 +1,8 @@
+module Paint.Canvas
+
+/// Suma dos enteros.
+val add : int -> int -> int
+
+type Canvas =
+    new : float -> Canvas
+    member Zoom : float

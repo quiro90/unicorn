@@ -1,0 +1,24 @@
+[
+  {
+    "name": "blink-code-16m",
+    "repo": "minishlab/blink-code-16M",
+    "revision": "7cdb353564dc53be1fb7e039f4bb9ad793cec015",
+    "license": "MIT",
+    "files": [
+      { "name": "config.json", "size": 89, "sha256": "38526cfc629dd36c9eec41977ff6dcbf54f6f6da65bae8921c0acdaa4f7af6de" },
+      { "name": "tokenizer.json", "size": 1565224, "sha256": "e045b2a8f3fefb32d2a3e3a0b50ef7c9bfa019387513d80cbb17bc4368d964d1" },
+      { "name": "model.safetensors", "size": 64000088, "sha256": "0ed06d11fb406a1292d0d06841742dc67292879edc25154217e29e546c901248" }
+    ]
+  },
+  {
+    "name": "blink-multilingual-64m",
+    "repo": "minishlab/blink-multilingual-64M",
+    "revision": "be0565fc0d7792f1c12ebcb8f6a3dcf399b95a86",
+    "license": "MIT",
+    "files": [
+      { "name": "config.json", "size": 89, "sha256": "38526cfc629dd36c9eec41977ff6dcbf54f6f6da65bae8921c0acdaa4f7af6de" },
+      { "name": "tokenizer.json", "size": 11647800, "sha256": "ef35c27d219591f17dede1e0c14f4c5b9ccf5240faad4b1bb24bcbf51470b97d" },
+      { "name": "model.safetensors", "size": 256000088, "sha256": "e5709f744dde2ccdff6799e608308765cb55f7ca9287f33f38bfe2d4a965b3d0" }
+    ]
+  }
+]

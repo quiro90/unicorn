@@ -1,0 +1,16 @@
+#version 450
+
+uniform float zoom;
+
+struct Light {
+    vec3 color;
+};
+
+// Escala un color.
+vec3 scale(vec3 c, float k) {
+    return c * k;
+}
+
+void main() {
+    gl_FragColor = vec4(scale(vec3(1.0), zoom), 1.0);
+}

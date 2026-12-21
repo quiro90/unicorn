@@ -1,0 +1,12 @@
+package require Tcl 8.6
+
+namespace eval paint {
+    # Suma dos enteros.
+    proc add {a b} {
+        return [expr {$a + $b}]
+    }
+}
+
+proc square {x} {
+    return [expr {$x * $x}]
+}

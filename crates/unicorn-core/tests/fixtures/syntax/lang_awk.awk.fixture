@@ -1,0 +1,10 @@
+BEGIN { FS = "," }
+
+# Suma dos números.
+function add(a, b) {
+    return a + b
+}
+
+{ total += add($1, $2) }
+
+END { print total }

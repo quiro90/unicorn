@@ -1,0 +1,273 @@
+use crate::model::{
+    Filters, Fragment, Response, STALE_WARN_THRESHOLD, SchemaMember, Status, TermCoverage,
+};
+
+/// Bloque compacto de un fragmento (`n` es 1-based).
+pub fn render_fragment(n: usize, f: &Fragment) -> String {
+    let mut s = format!("[{n}] {}", f.origin.reference());
+    if let Some(sym) = &f.symbol {
+        s.push(' ');
+        s.push_str(sym);
+    }
+    if let Some(kind) = &f.kind {
+        s.push_str(&format!(" ({kind})"));
+    }
+    s.push_str(&format!(" {}", f.relevance.as_str()));
+    if !f.matches.is_empty() {
+        s.push_str(&format!(" [{}]", f.matches.join(",")));
+    }
+    if !f.refs.is_empty() {
+        let refs: Vec<String> = f.refs.iter().map(|r| r.to_string()).collect();
+        s.push_str(&format!(" refs:[{}]", refs.join(",")));
+    }
+    if f.truncated {
+        s.push_str(" truncated");
+    }
+    s.push('\n');
+    if f.show_sig
+        && let Some(sig) = &f.signature
+    {
+        s.push_str("sig: ");
+        s.push_str(sig);
+        s.push('\n');
+    }
+    for h in &f.hits {
+        s.push_str(&format!("{}: {}\n", h.line, h.text));
+    }
+    if let Some(members) = &f.schema {
+        s.push_str(&render_schema(members));
+    }
+    if let Some(c) = &f.content {
+        let mut lines = c.lines();
+        let [start, end] = f.origin.lines();
+        if let Some(spans) = &f.excerpts {
+            // extracto: cada tramo con sus números reales y `…` donde se saltan líneas
+            let mut next = start;
+            for &[a, b] in spans {
+                if a > next {
+                    s.push_str("…\n");
+                }
+                for (n, line) in (a..=b).zip(lines.by_ref()) {
+                    push_numbered(&mut s, n, line);
+                }
+                next = b + 1;
+            }
+            if next <= end {
+                s.push_str("…\n");
+            }
+        } else {
+            // cada línea lleva su número real (sin relleno)
+            for (n, line) in (start..).zip(lines) {
+                push_numbered(&mut s, n, line);
+            }
+        }
+    }
+    s
+}
+
+/// `n texto`, o solo `n` si la línea está vacía.
+fn push_numbered(s: &mut String, n: u32, line: &str) {
+    if line.is_empty() {
+        s.push_str(&format!("{n}\n"));
+    } else {
+        s.push_str(&format!("{n} {line}\n"));
+    }
+}
+
+/// Miembros de un contenedor: `  a-b firma` y, si es un fragmento entregado, ` [n]`.
+fn render_schema(members: &[SchemaMember]) -> String {
+    let mut s = String::from("members:\n");
+    for m in members {
+        s.push_str(&format!("  {}-{} {}", m.lines[0], m.lines[1], m.signature));
+        if let Some(n) = m.fragment {
+            s.push_str(&format!(" [{n}]"));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// Línea `COVERAGE: t1 ✓2 · t2 ✓1+2ref · t3 ref1 · t4 ✗`: ✓ con los fragmentos entregados donde el
+/// término se ve; `ref` con los que lo tienen solo en lo no mostrado (refs o la parte recortada).
+fn render_coverage(coverage: &[TermCoverage]) -> String {
+    let parts: Vec<String> = coverage
+        .iter()
+        .map(|c| match (c.visible, c.refs) {
+            (0, 0) => format!("{} ✗", c.term),
+            (v, 0) => format!("{} ✓{v}", c.term),
+            (0, r) => format!("{} ref{r}", c.term),
+            (v, r) => format!("{} ✓{v}+{r}ref", c.term),
+        })
+        .collect();
+    format!("COVERAGE: {}\n", parts.join(" · "))
+}
+
+/// Formato `compact` (por defecto).
+/// `FILTER: +lib/ -*.md (12 files, 3 dirs out) · no match: nada/`
+pub fn render_filters(f: &Filters) -> String {
+    let mut groups: Vec<String> = Vec::new();
+    let paths: Vec<String> = f
+        .include
+        .iter()
+        .map(|g| format!("+{g}"))
+        .chain(f.exclude.iter().map(|g| format!("-{g}")))
+        .collect();
+    if !paths.is_empty() {
+        groups.push(paths.join(" "));
+    }
+    let mut s = format!("FILTER: {}", groups.join(" · "));
+    if f.has_path_filters() {
+        s.push_str(&format!(
+            " ({} files, {} dirs out)",
+            f.excluded_files, f.excluded_dirs
+        ));
+    }
+    if !f.unmatched.is_empty() {
+        s.push_str(&format!(" · no match: {}", f.unmatched.join(", ")));
+    }
+    s.push('\n');
+    s
+}
+
+pub fn render_compact(r: &Response) -> String {
+    if !r.verbose {
+        return render_lean(r);
+    }
+    let mut s = String::new();
+    s.push_str(&format!("QUERY: {}\n", r.query));
+    s.push_str(&format!(
+        "STATUS: {}  ROUTE: {}\n",
+        r.status.as_str(),
+        r.route.as_str()
+    ));
+    s.push_str(&format!(
+        "FILES: {}/{}  FRAGMENTS: {}/{}  CHARS: {}/{}  LIMIT: {}\n",
+        r.files.delivered,
+        r.files.found,
+        r.fragments_count.delivered,
+        r.fragments_count.found,
+        r.chars.used,
+        r.chars.budget,
+        r.limit.map_or("none", |l| l.as_str()),
+    ));
+    if r.below_min > 0 {
+        s.pop();
+        s.push_str(&format!("  LOW: {}\n", r.below_min));
+    }
+    if let Some(c) = r.cut {
+        s.pop();
+        s.push_str(&format!("  CUT: {}\n", c.as_str()));
+    }
+    if r.stale > 0 {
+        s.pop();
+        s.push_str(&format!("  STALE: {}\n", r.stale));
+    }
+    push_notices(&mut s, r);
+    if !r.coverage.is_empty() {
+        s.push_str(&render_coverage(&r.coverage));
+    }
+    if !r.expanded.is_empty() {
+        s.push_str("EXPANDED: +");
+        s.push_str(&r.expanded.join(",+"));
+        s.push('\n');
+    }
+    push_try(&mut s, r);
+    for (i, f) in r.fragments.iter().enumerate() {
+        s.push_str(&render_fragment(i + 1, f));
+    }
+    // los avisos (archivos binarios/grandes omitidos) solo viajan en JSON
+    if r.omitted_count > 0 {
+        push_omitted(&mut s, r);
+    }
+    s
+}
+
+/// Cabecera mínima (todo salvo `--detail full`): solo lo que sirve para decidir el paso
+/// siguiente. `QUERY`, `ROUTE`, `FILES`, `CHARS`, `EXPANDED` y `OMITTED` quedan en JSON y en full.
+fn render_lean(r: &Response) -> String {
+    let mut s = format!(
+        "STATUS: {}  FRAGMENTS: {}/{}",
+        r.status.as_str(),
+        r.fragments_count.delivered,
+        r.fragments_count.found
+    );
+    if let Some(l) = r.limit {
+        s.push_str(&format!("  LIMIT: {}", l.as_str()));
+    }
+    if r.stale > 0 {
+        s.push_str(&format!("  STALE: {}", r.stale));
+    }
+    s.push('\n');
+    match r.status {
+        Status::Weak => {
+            s.push_str("WEAK: no strong match; these are only the closest, not evidence\n")
+        }
+        Status::Empty => s.push_str("EMPTY: nothing matched this search\n"),
+        _ => {}
+    }
+    push_notices(&mut s, r);
+    // solo si algún término quedó sin ver: es lo que obliga a decidir algo
+    if r.coverage.iter().any(|c| c.visible == 0) {
+        s.push_str(&render_coverage(&r.coverage));
+    }
+    push_try(&mut s, r);
+    for (i, f) in r.fragments.iter().enumerate() {
+        s.push_str(&render_fragment(i + 1, f));
+    }
+    if r.omitted_count > 0 && r.list_omitted {
+        push_omitted(&mut s, r);
+    } else if r.omitted_count > 0 {
+        s.push_str(&format!(
+            "MORE: {} → repeat the same search for the next ones, or `unicorn read` a ref\n",
+            r.omitted_count
+        ));
+    }
+    s
+}
+
+/// Avisos de la cabecera: índice viejo, motor semántico y notas, filtros y fuentes.
+fn push_notices(s: &mut String, r: &Response) {
+    if r.stale > STALE_WARN_THRESHOLD {
+        s.push_str(&format!(
+            "WARNING: {} files changed since the last index; run `unicorn admin index`\n",
+            r.stale
+        ));
+    }
+    // avisos del motor semántico (p. ej. `SEMANTIC: timeout`)
+    for warning in r
+        .warnings
+        .iter()
+        .filter(|w| w.starts_with("SEMANTIC:") || w.starts_with("NOTE:"))
+    {
+        s.push_str(warning);
+        s.push('\n');
+    }
+    if let Some(f) = &r.filters {
+        s.push_str(&render_filters(f));
+    }
+}
+
+/// `TRY:` con las sugerencias, si hay.
+fn push_try(s: &mut String, r: &Response) {
+    if !r.suggestions.is_empty() {
+        s.push_str("TRY: ");
+        s.push_str(&r.suggestions.join(", "));
+        s.push('\n');
+    }
+}
+
+/// `OMITTED:` con los archivos que no entraron y cuántos más.
+fn push_omitted(s: &mut String, r: &Response) {
+    s.push_str("OMITTED: ");
+    s.push_str(&r.omitted.join(", "));
+    let rest = r.omitted_count.saturating_sub(r.omitted.len());
+    if rest > 0 {
+        s.push_str(&format!(" (+{rest})"));
+    }
+    s.push('\n');
+}
+
+/// Formato `json` (una línea).
+pub fn render_json(r: &Response) -> String {
+    serde_json::to_string(r).expect("Response es serializable")
+}

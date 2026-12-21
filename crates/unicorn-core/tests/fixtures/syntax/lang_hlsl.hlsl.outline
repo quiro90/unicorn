@@ -1,0 +1,4 @@
+5-7 @5 struct VSOut | struct VSOut |
+9-12 @10 function scale | float3 scale(float3 c, float k) |
+14-16 @14 function main | float4 main(VSOut i) : SV_TARGET |
+header 1-2

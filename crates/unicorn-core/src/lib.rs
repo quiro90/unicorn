@@ -1,0 +1,45 @@
+//! Núcleo de Unicorn: tipos de frontera, constructor de contexto y render.
+pub mod agent;
+pub mod budget;
+pub mod calendar;
+pub mod chunk;
+pub mod config;
+pub mod container;
+pub mod content;
+pub mod context;
+pub mod corpus;
+pub mod definition;
+pub mod devlog;
+pub mod engine;
+pub mod eval;
+pub mod exclude;
+pub mod expand;
+pub mod fuse;
+pub mod index;
+pub mod memory;
+pub mod mmr;
+pub mod model;
+pub mod neural;
+pub mod prefilter;
+pub mod query;
+pub mod render;
+pub mod retrieve;
+pub mod run;
+pub mod score;
+pub mod semantic;
+pub mod stats;
+pub mod suggest;
+pub mod symbol;
+mod synonyms;
+pub mod syntax;
+#[cfg(test)]
+mod test_util;
+pub mod tokenize;
+pub mod tokens;
+pub mod walk;
+
+pub use context::build_context;
+pub use model::*;
+pub use render::{render_compact, render_json};
+pub use retrieve::retrieve;
+pub use tokens::{chars_for, estimate_tokens, tokens_for};

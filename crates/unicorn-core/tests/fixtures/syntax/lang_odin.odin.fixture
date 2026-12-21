@@ -1,0 +1,17 @@
+package paint
+
+import "core:fmt"
+
+// Un lienzo.
+Canvas :: struct {
+	zoom: f64,
+}
+
+add :: proc(a, b: int) -> int {
+	return a + b
+}
+
+Tool :: enum {
+	Brush,
+	Eraser,
+}

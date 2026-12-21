@@ -1,0 +1,4 @@
+5-7 @6 type Canvas | type alias Canvas = |
+9-11 @9 type Tool | type Tool |
+13-15 @13 function add | add : Int -> Int -> Int |
+header 1-3

@@ -1,0 +1,22 @@
+(ns paint.canvas
+  (:require [clojure.string :as str]))
+
+(def max-layers 8)
+
+;; Suma dos enteros.
+(defn add
+  "Suma a y b."
+  [a b]
+  (+ a b))
+
+(defn- helper [x] x)
+
+(defmacro twice [x] `(* 2 ~x))
+
+(defprotocol Drawable
+  (draw [this]))
+
+(defrecord Point [x y])
+
+(deftest add-test
+  (is (= 3 (add 1 2))))

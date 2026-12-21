@@ -1,0 +1,170 @@
+<script lang="ts">
+  // Relación de archivos: qué archivos se usan juntos. Siempre activa: se explora, se controla y
+  // se vacía, no se apaga. Todo pasa por `unicorn memory …`; acá no se abre la base. Acá se ve y
+  // se actúa; los topes se ajustan en Avanzado › Archivos y búsqueda.
+  import { onDestroy } from 'svelte'
+  import { app, fmt } from '../lib/app.svelte'
+  import { attempt } from '../lib/actions'
+  import { ProjectListing } from '../lib/listing.svelte'
+  import { Poller } from '../lib/poll'
+  import { ManagerService } from '../../bindings/github.com/quiro90/unicorn/installer'
+  import type { MemoryStatus } from '../../bindings/github.com/quiro90/unicorn/installer'
+  import Heading from './Heading.svelte'
+  import Metric from '../components/Metric.svelte'
+  import Icon from '../components/Icon.svelte'
+  import Modal from '../components/Modal.svelte'
+  import ConfirmDialog, { type Confirmation } from '../components/ConfirmDialog.svelte'
+  import Pager from '../components/Pager.svelte'
+  import ProjectList from '../components/ProjectList.svelte'
+  import SpaceCard from '../components/SpaceCard.svelte'
+  let status = $state<MemoryStatus | null>(null)
+  let confirm = $state<Confirmation | null>(null)
+  const listing = new ProjectListing((project, filter, offset, limit) => ManagerService.MemoryList(project, filter, offset, limit))
+  // mientras explora, se mira el avance cada segundo
+  const poll = new Poller(refresh, 1000)
+
+  const running = $derived(status?.running != null)
+  const progress = $derived(status?.progress ?? null)
+  const totals = $derived({
+    projects: status?.projects?.length ?? 0,
+    files: (status?.projects ?? []).reduce((n, p) => n + p.files, 0),
+    pairs: (status?.projects ?? []).reduce((n, p) => n + p.pairs, 0),
+  })
+  const lastExplored = $derived(Math.max(0, ...(status?.projects ?? []).map((p) => p.explored_at)))
+
+  async function refresh() {
+    await attempt(async () => (status = await ManagerService.MemoryStatus()))
+    // al terminar una exploración, lo abierto cambió
+    if (poll.keep(running) && listing.project) await listing.load()
+  }
+  $effect(() => { refresh() })
+  onDestroy(() => poll.stop())
+
+  async function call(action: () => Promise<unknown>): Promise<boolean> {
+    const done = await attempt(action)
+    await refresh()
+    return done
+  }
+
+  const explore = () => call(() => ManagerService.MemoryExplore())
+  const cancel = () => call(() => ManagerService.MemoryCancel())
+
+  function ask(title: string, text: string, label: string, action: () => Promise<unknown>) {
+    confirm = { title, text, label, action: async () => { await call(action); if (listing.project) await listing.load() } }
+  }
+
+  function phaseName(phase: string): string {
+    const names: Record<string, [string, string]> = {
+      agents: ['Leyendo historiales de los agentes', 'Reading agent histories'],
+      projects: ['Agrupando proyectos', 'Grouping projects'],
+      git: ['Leyendo Git', 'Reading Git'],
+      cleanup: ['Limpiando archivos que ya no existen', 'Cleaning up files that no longer exist'],
+      saving: ['Guardando', 'Saving'],
+      done: ['Exploración terminada', 'Exploration finished'],
+      failed: ['La exploración falló', 'The exploration failed'],
+    }
+    const [es, en] = names[phase] ?? [phase, phase]
+    return app.t(es, en)
+  }
+
+  // lo que vino de Git, del uso real o de ambos
+  function origin(git: number, used: number): string {
+    if (git > 0 && used > 0) return app.t('Git y uso', 'Git and use')
+    return used > 0 ? app.t('uso', 'use') : 'Git'
+  }
+</script>
+
+<Heading eyebrow={app.t('Relaciones locales', 'Local relations')} title={app.t('Relación de archivos', 'File relations')}
+  text={app.t('Qué archivos se usan juntos, aprendido de Git y del uso, para sugerirlos después de una búsqueda.', 'Which files are used together, learned from Git and use, to suggest them after a search.')}>
+  {#snippet action()}<button type="button" class="btn" onclick={refresh}><Icon name="refresh" />{app.t('Recargar datos', 'Reload data')}</button>{/snippet}
+</Heading>
+
+<div class="grid four">
+    <Metric label={app.t('Proyectos', 'Projects')} value={fmt.num(totals.projects)} sub={`${app.t('Última exploración', 'Last exploration')}: ${fmt.date(lastExplored)}`} icon="folder" />
+    <Metric label={app.t('Archivos', 'Files')} value={fmt.num(totals.files)} sub={app.t('Con alguna relación', 'With some relation')} icon="search" />
+    <Metric label={app.t('Relaciones', 'Relations')} value={fmt.num(totals.pairs)} sub={app.t('De Git y del uso real', 'From Git and real use')} icon="link" />
+    <Metric label={app.t('Espacio', 'Space')} value={fmt.mb(status?.size_bytes ?? 0)} sub={`${app.t('de', 'of')} ${fmt.num(status?.budget_mb ?? 300)} MB`} icon="database" />
+  </div>
+
+  <div class="grid two">
+    <div class="glass card">
+      <h2>{app.t('Explorar relaciones', 'Explore relations')}</h2>
+      <p>{app.t('Lee los historiales de tus agentes y Git para aprender qué archivos se usan juntos, y borra los que ya no existen. Corre aparte y con prioridad baja: podés seguir usando el Manager y tus agentes.', 'Reads your agents’ histories and Git to learn which files are used together, and removes the ones that no longer exist. It runs on its own at low priority: you can keep using the Manager and your agents.')}</p>
+      {#if running && progress}
+        <div class="progress-track"><div class="progress-fill" class:busy={!progress.total} style="width:{progress.total ? (100 * progress.done) / progress.total : 0}%"></div></div>
+        <p><b>{phaseName(progress.phase)}</b>{progress.total ? ` · ${progress.done} / ${progress.total}` : ''}</p>
+        {#if progress.current}<p class="mono small">{progress.current}</p>{/if}
+      {:else if progress?.phase === 'failed'}
+        <div class="notice error"><Icon name="info" />{progress.error}</div>
+      {:else if progress && progress.phase !== 'done'}
+        <div class="notice"><Icon name="info" />{app.t('La última exploración se cortó. Lo guardado quedó bien; al explorar de nuevo, sigue desde ahí.', 'The last exploration was cut short. What was saved is fine; exploring again continues from there.')}</div>
+      {/if}
+      {#each progress?.notes ?? [] as note}<div class="notice"><Icon name="info" />{note}</div>{/each}
+      <div class="foot">
+        {#if running}
+          <button type="button" class="btn" onclick={cancel}><Icon name="close" />{app.t('Cancelar', 'Cancel')}</button>
+        {:else}
+          <button type="button" class="btn primary" onclick={explore}><Icon name="search" />{app.t('Explorar relaciones', 'Explore relations')}</button>
+        {/if}
+      </div>
+    </div>
+
+    <SpaceCard size={status?.size_bytes ?? 0} budgetMb={status?.budget_mb ?? 300} disabled={running} emptyLabel={app.t('Vaciar relaciones', 'Clear relations')}
+      text={app.t('Siempre activa. Al pasar el 90 % del tope se olvidan las relaciones menos usadas hasta bajar al 75 %.', 'Always on. Past 90% of the limit, the least used relations are forgotten until it is back at 75%.')}
+      onempty={() => ask(
+        app.t('¿Vaciar las relaciones?', 'Clear all relations?'),
+        app.t('Se borran todas las relaciones de todos los proyectos. El seguimiento sigue activo y vuelve a aprender desde cero.', 'All relations of every project are deleted. Tracking stays on and learns again from scratch.'),
+        app.t('Vaciar relaciones', 'Clear relations'), () => ManagerService.MemoryForgetAll())} />
+  </div>
+
+  <ProjectList projects={status?.projects ?? []} disabled={running} openLabel={app.t('Controlar', 'Review')}
+    empty={app.t('Todavía no hay nada. Explorá relaciones, o se va llenando solo cuando tu agente usa unicorn.', 'Nothing yet. Explore relations, or it fills up on its own when your agent uses unicorn.')}
+    excludedText={app.t('Excluido: no aprende', 'Excluded: does not learn')}
+    detail={(p) => `${fmt.num(p.files)} ${app.t('archivos', 'files')} · ${fmt.num(p.pairs)} ${app.t('relaciones', 'relations')} · ${fmt.date(p.explored_at)}`}
+    onopen={(root) => listing.open(root)}
+    onexclude={(roots, excluded) => call(() => ManagerService.MemoryExclude(roots, excluded))}
+    onforget={(roots) => call(() => ManagerService.MemoryForgetProjects(roots))} />
+
+  {#if listing.project}
+    {@const project = listing.project}
+    <Modal title={app.t('Controlar', 'Review')} subtitle={project} size="large" onclose={() => listing.close()}>
+      {#snippet tools()}
+        <input class="search" type="search" placeholder={app.t('Buscar por ruta', 'Search by path')} aria-label={app.t('Buscar por ruta', 'Search by path')} value={listing.filter} oninput={(e) => listing.search(e.currentTarget.value)} />
+      {/snippet}
+      {#if listing.data}
+        {#if !listing.data.files?.length}<p>{app.t('Ningún archivo coincide.', 'No file matches.')}</p>{/if}
+        <div class="list">
+          {#each listing.data.files ?? [] as f (f.path)}
+            <div class="listrow file">
+              <div class="body">
+                <h3 class="mono">{f.path}</h3>
+                {#each f.relations ?? [] as r (r.path)}
+                  <div class="relation">
+                    <span class="mono">↔ {r.path}</span>
+                    <span class="tag neutral">{origin(r.git, r.used)}</span>
+                    <small>{r.score.toFixed(1)} · {r.seen}×{r.last_use ? ` · ${fmt.date(r.last_use)}` : ''}</small>
+                    <button type="button" class="btn small danger" disabled={running} aria-label={app.t('Borrar relación', 'Delete relation')}
+                      onclick={() => call(async () => { await ManagerService.MemoryForgetPair(project, f.path, r.path); await listing.load() })}><Icon name="close" /></button>
+                  </div>
+                {/each}
+              </div>
+              <button type="button" class="btn small danger" disabled={running} aria-label={app.t('Borrar archivo y sus relaciones', 'Delete file and its relations')}
+                onclick={() => ask(app.t('¿Borrar este archivo y sus relaciones?', 'Delete this file and its relations?'),
+                  app.t(`Se borran ${f.path} y todas sus relaciones. Puede volver a aprenderse con uso o commits nuevos.`, `${f.path} and all its relations are deleted. It can be learned again from new use or commits.`),
+                  app.t('Borrar', 'Delete'), () => ManagerService.MemoryForgetFile(project, f.path))}><Icon name="trash" /></button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      {#snippet actions()}<Pager {listing} />{/snippet}
+    </Modal>
+{/if}
+
+<ConfirmDialog bind:request={confirm} />
+
+<style>
+  .file { align-items: flex-start }
+  .relation { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap }
+  .relation small { color: var(--muted) }
+  .small { font-size: 11px; word-break: break-all }
+</style>

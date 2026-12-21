@@ -1,0 +1,16 @@
+cbuffer Params : register(b0) {
+    float zoom;
+};
+
+struct VSOut {
+    float4 pos : SV_POSITION;
+};
+
+// Escala un color.
+float3 scale(float3 c, float k) {
+    return c * k;
+}
+
+float4 main(VSOut i) : SV_TARGET {
+    return float4(scale(float3(1, 1, 1), zoom), 1);
+}

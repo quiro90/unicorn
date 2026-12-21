@@ -1,0 +1,76 @@
+using System;
+using System.Collections.Generic;
+extern alias Legacy;
+
+namespace Paint.Core
+{
+    /// <summary>Un lienzo.</summary>
+    [Serializable]
+    public class Canvas
+    {
+        private double _zoom = 1;
+
+        public Canvas(double zoom)
+        {
+            _zoom = zoom;
+        }
+
+        public double Zoom { get; set; }
+
+        public void SetZoom(double v)
+        {
+            _zoom = v;
+        }
+
+        public class Inner
+        {
+            public int Value() => 1;
+        }
+    }
+
+    public struct Point
+    {
+        public double X;
+        public double Norm() => Math.Abs(X);
+    }
+
+    public interface IShape
+    {
+        double Area();
+    }
+
+    public record Brush(string Name)
+    {
+        public string Label() => Name;
+    }
+
+    public record struct Size(int W, int H);
+
+    public enum Tool
+    {
+        Brush,
+        Eraser,
+    }
+
+    public delegate void Changed(object sender);
+}
+
+namespace Paint.Tests
+{
+    public class CanvasTests
+    {
+        [Fact]
+        public void ZoomStartsAtOne()
+        {
+        }
+
+        [TestMethod]
+        public void Other()
+        {
+        }
+
+        private void Helper()
+        {
+        }
+    }
+}

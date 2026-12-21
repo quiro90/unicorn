@@ -1,0 +1,339 @@
+//! Las capas de `unicorn.toml` (usuario y proyecto): lectura, fusión campo a campo con los
+//! valores por defecto, validación y ubicación de los archivos.
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use super::catalog::{bound, number_text, validate_exclude};
+use super::*;
+use crate::index::DIR_NAME;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOutput {
+    min_tokens: Option<usize>,
+    max_tokens: Option<usize>,
+    search_high_percent: Option<usize>,
+    search_rest_percent: Option<usize>,
+    list_percent: Option<usize>,
+    max_candidates: Option<usize>,
+    related_tokens: Option<usize>,
+    related_max: Option<usize>,
+    often_used_max: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSearch {
+    max_files: Option<usize>,
+    test_weight: Option<f32>,
+    noise_weight: Option<f32>,
+    docs_weight: Option<f32>,
+    omit_unrelated_from: Option<usize>,
+    exclude: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSemantic {
+    candidates: Option<usize>,
+    timeout_secs: Option<f64>,
+    idle_minutes: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRun {
+    max_lines: Option<usize>,
+    timeout_secs: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawStrikes {
+    empty: Option<u32>,
+    weak: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMemory {
+    relations_mb: Option<u64>,
+    recent_secs: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUi {
+    language: Option<String>,
+}
+
+/// Una capa del archivo (usuario o proyecto), antes de fusionar.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layer {
+    #[serde(default)]
+    output: RawOutput,
+    #[serde(default)]
+    search: RawSearch,
+    /// Solo en el archivo del usuario (ver [`Config::parse`]).
+    semantic: Option<RawSemantic>,
+    #[serde(default)]
+    run: RawRun,
+    #[serde(default)]
+    strikes: RawStrikes,
+    #[serde(default)]
+    ui: RawUi,
+    #[serde(default)]
+    memory: RawMemory,
+}
+
+/// El archivo del proyecto gana sobre el del usuario clave por clave: cada clave que el proyecto
+/// escribe en una sección reemplaza la del usuario (una lista, entera) y el resto se conserva.
+/// Se fusionan las tablas antes de leerlas para no repetir cada campo en código.
+fn merge(mut user: toml::Table, project: toml::Table) -> toml::Table {
+    for (section, value) in project {
+        match (user.get_mut(&section), value) {
+            (Some(toml::Value::Table(base)), toml::Value::Table(over)) => base.extend(over),
+            (_, value) => {
+                user.insert(section, value);
+            }
+        }
+    }
+    user
+}
+
+/// El texto de un `unicorn.toml` como tabla, validado por separado: el error nombra el archivo.
+fn read_layer(text: Option<&str>, who: &str) -> Result<toml::Table> {
+    let Some(text) = text else {
+        return Ok(toml::Table::new());
+    };
+    let table: toml::Table =
+        toml::from_str(text).with_context(|| format!("invalid {who} {FILE}"))?;
+    toml::Value::Table(table.clone())
+        .try_into::<Layer>()
+        .with_context(|| format!("invalid {who} {FILE}"))?;
+    Ok(table)
+}
+
+fn search(raw: RawSearch, d: Search) -> Search {
+    Search {
+        max_files: raw.max_files.unwrap_or(d.max_files),
+        test_weight: raw.test_weight.unwrap_or(d.test_weight),
+        noise_weight: raw.noise_weight.unwrap_or(d.noise_weight),
+        docs_weight: raw.docs_weight.unwrap_or(d.docs_weight),
+        omit_unrelated_from: raw.omit_unrelated_from.unwrap_or(d.omit_unrelated_from),
+        exclude: raw.exclude.unwrap_or(d.exclude),
+    }
+}
+
+fn semantic(raw: RawSemantic, d: Semantic) -> Result<Semantic> {
+    Ok(Semantic {
+        candidates: raw.candidates.unwrap_or(d.candidates),
+        timeout: secs(raw.timeout_secs, d.timeout, "semantic.timeout_secs")?,
+        idle_minutes: raw.idle_minutes.unwrap_or(d.idle_minutes),
+    })
+}
+
+fn secs(value: Option<f64>, default: Duration, field: &str) -> Result<Duration> {
+    match value {
+        None => Ok(default),
+        Some(s) if s.is_finite() && s > 0.0 => Ok(Duration::from_secs_f64(s)),
+        Some(_) => bail!("{field} must be greater than 0"),
+    }
+}
+
+impl Config {
+    /// Fusiona usuario y proyecto (el texto de cada `unicorn.toml`, si existe). `locale` es el
+    /// idioma del sistema, que vale cuando ningún archivo fija `ui.language`.
+    pub fn parse(
+        user: Option<&str>,
+        project: Option<&str>,
+        locale: Option<String>,
+    ) -> Result<Self> {
+        let project = read_layer(project, "project")?;
+        // el daemon de embeddings es uno para todos los proyectos
+        if project.contains_key("semantic") {
+            bail!("[semantic] is only allowed in the user {FILE}");
+        }
+        let raw: Layer = toml::Value::Table(merge(read_layer(user, "user")?, project))
+            .try_into()
+            .with_context(|| format!("invalid {FILE}"))?;
+        let d = Config::default();
+        // lo escribe el instalador; sin la clave, el idioma del sistema (es o en)
+        let ui = Ui {
+            language: raw
+                .ui
+                .language
+                .unwrap_or_else(|| ui_language(locale.as_deref()).to_owned()),
+        };
+        let cfg = Config {
+            ui,
+            output: Output {
+                min_tokens: raw.output.min_tokens.unwrap_or(d.output.min_tokens),
+                max_tokens: raw.output.max_tokens.unwrap_or(d.output.max_tokens),
+                search_high_percent: raw
+                    .output
+                    .search_high_percent
+                    .unwrap_or(d.output.search_high_percent),
+                search_rest_percent: raw
+                    .output
+                    .search_rest_percent
+                    .unwrap_or(d.output.search_rest_percent),
+                list_percent: raw.output.list_percent.unwrap_or(d.output.list_percent),
+                max_candidates: raw.output.max_candidates.unwrap_or(d.output.max_candidates),
+                related_tokens: raw.output.related_tokens.unwrap_or(d.output.related_tokens),
+                related_max: raw.output.related_max.unwrap_or(d.output.related_max),
+                often_used_max: raw.output.often_used_max.unwrap_or(d.output.often_used_max),
+            },
+            search: search(raw.search, d.search),
+            semantic: semantic(raw.semantic.unwrap_or_default(), d.semantic)?,
+            run: Run {
+                max_lines: raw.run.max_lines.unwrap_or(d.run.max_lines),
+                timeout: secs(raw.run.timeout_secs, d.run.timeout, "run.timeout_secs")?,
+            },
+            strikes: Strikes {
+                empty: raw.strikes.empty.unwrap_or(d.strikes.empty),
+                weak: raw.strikes.weak.unwrap_or(d.strikes.weak),
+            },
+            memory: Memory {
+                relations_mb: raw.memory.relations_mb.unwrap_or(d.memory.relations_mb),
+                recent_secs: raw.memory.recent_secs.unwrap_or(d.memory.recent_secs),
+            },
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<()> {
+        for (key, value) in self.numbers() {
+            let b = bound(key).with_context(|| format!("{key} has no range"))?;
+            if !(b.min..=b.max).contains(&value) {
+                bail!(
+                    "{key} must be between {} and {}",
+                    number_text(b.min),
+                    number_text(b.max)
+                );
+            }
+            if !b.fits_step(value) {
+                bail!("{key} goes in steps of {}", number_text(b.step));
+            }
+        }
+        if self.output.min_tokens > self.output.max_tokens {
+            bail!("output: min_tokens cannot exceed max_tokens");
+        }
+        if self.output.search_high_percent + self.output.search_rest_percent > 100 {
+            bail!("output: search_high_percent + search_rest_percent cannot exceed 100");
+        }
+        validate_exclude(&self.search.exclude)?;
+        if !matches!(self.ui.language.as_str(), "es" | "en") {
+            bail!("ui.language must be \"es\" or \"en\"");
+        }
+        Ok(())
+    }
+
+    /// Carga la config de usuario (`user_dir/unicorn.toml`) y la del proyecto más cercana a
+    /// `start` (`.unicorn/unicorn.toml` hacia arriba, sin contar la carpeta de usuario).
+    pub fn load_from(user_dir: Option<&Path>, start: &Path) -> Result<Self> {
+        Self::load_files(
+            user_dir.map(|d| d.join(FILE)),
+            project_file(start, user_dir),
+        )
+    }
+
+    /// Como [`load_from`](Self::load_from), con la carpeta de usuario de Unicorn.
+    pub fn load(start: &Path) -> Result<Self> {
+        Self::load_from(user_dir().as_deref(), start)
+    }
+
+    /// Solo el `unicorn.toml` del usuario, sin proyecto: lo que es de toda la instalación
+    /// (`[semantic]`) y lo que lee el Manager.
+    pub fn load_user() -> Result<Self> {
+        Self::load_files(user_dir().map(|d| d.join(FILE)), None)
+    }
+
+    /// Lee y combina las capas que existen. Un error queda en el registro de diagnóstico: hay
+    /// quien llama y sigue sin config (`.ok()`), y el motivo se perdería.
+    fn load_files(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Self> {
+        let loaded = Self::parse_files(user.as_deref(), project.as_deref());
+        if loaded.is_err() {
+            crate::dev_log!(
+                config,
+                invalid {
+                    user,
+                    project,
+                    error: crate::devlog::error(&loaded),
+                }
+            );
+        }
+        loaded
+    }
+
+    fn parse_files(user: Option<&Path>, project: Option<&Path>) -> Result<Self> {
+        let user = read_file(user)?;
+        let project = read_file(project)?;
+        Self::parse(user.as_deref(), project.as_deref(), system_language())
+    }
+}
+
+/// El texto de un `unicorn.toml`, si existe.
+fn read_file(path: Option<&Path>) -> Result<Option<String>> {
+    path.filter(|p| p.is_file())
+        .map(|p| std::fs::read_to_string(p).with_context(|| p.display().to_string()))
+        .transpose()
+}
+
+/// Carpeta de usuario con `unicorn.toml`: la redirigida por `UNICORN_HOME`, la instalación
+/// o `~/.unicorn`. En las pruebas, solo la redirigida: el archivo real de la persona no cuenta.
+fn user_dir() -> Option<PathBuf> {
+    let dir = crate::index::home_override();
+    #[cfg(not(test))]
+    let dir = dir
+        .or_else(crate::neural::installation_home)
+        .or_else(crate::index::user_dir);
+    dir
+}
+
+/// `.unicorn/unicorn.toml` más cercano a `start`, subiendo; ignora la carpeta de usuario y
+/// también `~/.unicorn`, que con `UNICORN_HOME` redirigido sigue sin ser de un proyecto.
+fn project_file(start: &Path, user_dir: Option<&Path>) -> Option<PathBuf> {
+    let os_user_dir = crate::index::os_home().map(|h| h.join(DIR_NAME));
+    let skip: Vec<&Path> = [user_dir, os_user_dir.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    nearest_project_file(start, &skip)
+}
+
+pub(super) fn nearest_project_file(start: &Path, skip: &[&Path]) -> Option<PathBuf> {
+    let start = crate::index::absolute(start);
+    let start = if start.is_file() {
+        start.parent()?.to_path_buf()
+    } else {
+        start
+    };
+    // canónicas: en Windows la misma carpeta puede llegar con nombre corto (`JUANQU~1`)
+    let skip: Vec<PathBuf> = skip.iter().filter_map(|d| d.canonicalize().ok()).collect();
+    start
+        .ancestors()
+        .map(|dir| dir.join(DIR_NAME))
+        .filter(|dir| dir.canonicalize().is_ok_and(|d| !skip.contains(&d)))
+        .map(|dir| dir.join(FILE))
+        .find(|file| file.is_file())
+}
+
+/// Idioma/región del sistema (`LC_ALL`/`LANG` en Unix, locale de usuario en Windows): sin la
+/// clave, decide `ui.language`.
+fn system_language() -> Option<String> {
+    sys_locale::get_locale()
+}
+
+/// `ui.language` a partir del idioma del sistema: español si empieza con `es`, si no inglés.
+fn ui_language(locale: Option<&str>) -> &'static str {
+    match locale {
+        Some(l) if l.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("es")) => "es",
+        _ => "en",
+    }
+}

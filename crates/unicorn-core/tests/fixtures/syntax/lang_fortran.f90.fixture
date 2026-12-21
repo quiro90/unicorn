@@ -1,0 +1,25 @@
+module geometry
+  implicit none
+  integer, parameter :: max_layers = 8
+contains
+  ! Suma dos enteros.
+  function add(a, b) result(c)
+    integer, intent(in) :: a, b
+    integer :: c
+    c = a + b
+  end function add
+
+  subroutine reset(x)
+    real, intent(inout) :: x
+    x = 0.0
+  end subroutine reset
+end module geometry
+
+program main
+  use geometry
+  implicit none
+  print *, add(1, 2)
+contains
+  subroutine helper()
+  end subroutine helper
+end program main

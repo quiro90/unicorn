@@ -1,0 +1,18 @@
+const std = @import("std");
+
+/// Un lienzo.
+pub const Canvas = struct {
+    zoom: f64,
+
+    pub fn setZoom(self: *Canvas, v: f64) void {
+        self.zoom = v;
+    }
+};
+
+pub fn add(a: i32, b: i32) i32 {
+    return a + b;
+}
+
+test "add" {
+    try std.testing.expect(add(1, 2) == 3);
+}

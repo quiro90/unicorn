@@ -1,0 +1,26 @@
+module Paint.Canvas
+
+open System
+
+/// Un lienzo.
+type Canvas(zoom: float) =
+    member this.Zoom = zoom
+    member this.SetZoom(v: float) = Canvas(v)
+
+type Tool =
+    | Brush
+    | Eraser
+
+type Point = { X: float; Y: float }
+
+let add a b = a + b
+
+let rec fact n =
+    if n <= 1 then 1 else n * fact (n - 1)
+
+module Helpers =
+    let square x = x * x
+
+[<Fact>]
+let ``zoom starts at one`` () =
+    Assert.Equal(1, 1)

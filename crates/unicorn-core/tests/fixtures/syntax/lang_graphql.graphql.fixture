@@ -1,0 +1,24 @@
+# Un lienzo.
+type Canvas {
+  zoom: Float!
+}
+
+interface Shape {
+  area: Float!
+}
+
+enum Tool {
+  BRUSH
+}
+
+input CanvasInput {
+  zoom: Float
+}
+
+type Query {
+  canvas(id: ID!): Canvas
+}
+
+query GetCanvas($id: ID!) {
+  canvas(id: $id) { zoom }
+}

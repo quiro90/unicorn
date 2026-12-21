@@ -1,0 +1,23 @@
+module Paint
+
+using LinearAlgebra
+
+"Un lienzo."
+struct Canvas
+    zoom::Float64
+end
+
+# Suma dos enteros.
+function add(a, b)
+    return a + b
+end
+
+square(x) = x * x
+
+macro twice(x)
+    :(2 * $x)
+end
+
+abstract type Shape end
+
+end

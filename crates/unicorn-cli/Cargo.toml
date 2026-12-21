@@ -1,0 +1,31 @@
+[package]
+name = "unicorn-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "unicorn"
+path = "src/main.rs"
+
+[features]
+# Solo para desarrollo (ver `unicorn-core`); lo activan `unicorn_build --dev-log` y `--debug`.
+dev-log = ["unicorn-core/dev-log"]
+
+[dependencies]
+unicorn-core = { path = "../unicorn-core" }
+clap.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+# Ya están en el árbol (vía clap y otras): consola de Windows y tamaño de la terminal.
+anstyle-query = "1.1.5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
+regex = "1.13.2"

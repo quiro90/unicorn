@@ -1,0 +1,11 @@
+8-25 @8 class Canvas | class Canvas(Widget): | parent
+11-12 @11 method Canvas.__init__ | def __init__(self, zoom): |
+14-16 @15 method Canvas.set_zoom | def set_zoom(self, v): |
+18-20 @19 method Canvas.scale | def scale(self): |
+22-25 @22 method Canvas.load | async def load(self): |
+28-29 @28 function add | def add(a, b): |
+32-34 @33 function square | def square(x): |
+37-38 @37 function test_add | def test_add(): | test
+41-43 @41 class TestCanvas | class TestCanvas: | test parent
+42-43 @42 method TestCanvas.test_zoom | def test_zoom(self): | test
+header 2-5

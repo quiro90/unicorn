@@ -1,0 +1,16 @@
+open Printf
+
+(* Un lienzo. *)
+type canvas = { zoom : float }
+
+let add a b = a + b
+
+let rec fact n = if n <= 1 then 1 else n * fact (n - 1)
+
+module Helpers = struct
+  let square x = x * x
+end
+
+class point x = object
+  method get_x = x
+end

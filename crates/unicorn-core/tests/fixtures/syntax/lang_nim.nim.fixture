@@ -1,0 +1,16 @@
+import std/math
+
+type
+  Canvas* = object
+    zoom: float
+
+## Suma dos enteros.
+proc add*(a, b: int): int =
+  a + b
+
+func square(x: int): int = x * x
+
+method draw(c: Canvas) {.base.} =
+  discard
+
+template twice(x: untyped): untyped = x * 2
