@@ -20,6 +20,7 @@ Unicorn uses no generative LLM.
 | `crates/unicorn-cli/` | CLI, hooks, stats, and administration. |
 | `installer/backend/` | Manager backend and Wails 3 entry point (Go). |
 | `installer/frontend/` | Manager UI (Svelte). Build it before Go to generate `installer/backend/dist/`. |
+| `npm/` | `npx` distribution (`@unicornhub/unicorn`): platform launcher, packager, publisher, and Node tests. |
 | `skills/unicorn/SKILL.md` | Agent guide: LF line endings, under 450 tokens. |
 | `.litespec/docs/` | Living documentation. Start with `index.md`. |
 | `.litespec/specs/`, `.litespec/archived/` | Active and archived specifications. |
@@ -55,6 +56,7 @@ npm --prefix installer/frontend run build
 gofmt -l installer/backend
 go -C installer/backend vet ./...
 go -C installer/backend test ./...
+node --test npm/test
 ```
 
 - Full verification: `./unicorn_build.ps1 --test` or `./unicorn_build.sh --test`. Use `--core` for Rust only.

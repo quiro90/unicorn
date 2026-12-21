@@ -10,7 +10,7 @@ English | [Español](README.ES.md)
 - **Documents and archives:** it reads Word, Excel, PowerPoint and LibreOffice files as Markdown, and `.zip`, `.7z` and `.tar.gz` as folders, with nothing extracted.
 - **File relations:** it learns which files change or are used together and suggests which ones to check.
 
-> **Experimental (v0.5.19).** The integration may behave differently depending on the client and its version. Verified on Windows. CI builds and tests on Linux and macOS, but it has not been tried on everyday machines.
+> **Experimental (v0.5.20).** The integration may behave differently depending on the client and its version. Verified on Windows. CI builds and tests on Linux and macOS, but it has not been tried on everyday machines.
 
 A real example, shortened:
 
@@ -30,9 +30,20 @@ $ unicorn rg relations_mb crates/unicorn-core/src --words "relations space limit
 
 ## Install
 
+**Via `npx` (requires Node.js 18+):**
+
+```
+npx @unicornhub/unicorn@latest
+```
+
+Close the agents you want to configure, run the command to open **Unicorn Manager** for your system (published on npm with provenance), and follow the wizard. On Linux, Unicorn Manager requires `glibc`, GTK 4 and WebKitGTK 6.0.
+
+**Or download from GitHub:**
+
 1. Download the package for your system from [GitHub Releases](https://github.com/quiro90/unicorn/releases) and check it against `SHA256SUMS.txt`. `darwin` is macOS, `amd64` is x64 and `arm64` includes Apple Silicon.
 2. Close the agents you want to configure, then open `unicorn-manager`. The wizard asks for language, agents and shortcuts.
-3. Open a new terminal and check the install with `unicorn admin status`.
+
+After installing, open a new terminal and verify with `unicorn admin status`.
 
 Everything is installed for your user only, in `~/.unicorn`, without admin rights. The Manager downloads two embedding models (~318 MB), adds `unicorn` to the PATH, and sets up the skill and the hook of each agent you choose. It is also where you change settings, view statistics, manage file relations, update and uninstall. [Manager guide (Spanish)](.litespec/docs/instalador.md)
 
@@ -123,6 +134,7 @@ If Windows does not let you run scripts: `powershell -ExecutionPolicy Bypass -Fi
 | `crates/unicorn-cli` | The `unicorn` command and the hook |
 | `installer/backend/` | Unicorn Manager (Go and Wails 3) |
 | `installer/frontend/` | Unicorn Manager UI (Svelte and TypeScript) |
+| `npm/` | `npx` distribution (`@unicornhub/unicorn`) |
 | `skills/unicorn/SKILL.md` | The guide agents read |
 | `.litespec/` | [Documentation](.litespec/docs/index.md) and specs (Spanish) |
 

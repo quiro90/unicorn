@@ -50,6 +50,8 @@ jobs:
           npm run check
           npm test
           npm run build
+      - name: Paquete npm
+        run: node --test npm/test
       - name: Go vet y tests del manager
         working-directory: installer/backend
         run: |
@@ -124,3 +126,39 @@ jobs:
             options+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" "${options[@]}" dist/*
+
+  # Publica los 6 paquetes de plataforma y @unicornhub/unicorn directamente en npm (latest) con provenance.
+  publish-npm:
+    needs: [package, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sumas SHA256
+        run: cat dist/*.sha256 > dist/SHA256SUMS.txt && rm dist/*.sha256
+      - name: Preparar paquetes npm
+        run: node npm/prepare.mjs --version "$GITHUB_REF_NAME" --dist dist --out out/npm --checksums dist/SHA256SUMS.txt
+      - name: Publicar en npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          # Sin NPM_TOKEN, limpia el _authToken vacío que escribe setup-node para que npm 11 use OIDC Trusted Publishing.
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            unset NODE_AUTH_TOKEN
+            if [ -n "${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
+              sed -i '/_authToken=/d' "$NPM_CONFIG_USERCONFIG"
+            fi
+          fi
+          node npm/publish.mjs --dir out/npm

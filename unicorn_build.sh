@@ -17,7 +17,8 @@ Opciones (se pueden combinar):
   --test            Antes de compilar corre las verificaciones; si alguna
                     falla, no compila nada. Con --core, solo las de Rust
                     (fmt, clippy, test); sin --core, también las del
-                    frontend (svelte-check, test) y las de Go (gofmt, vet, test).
+                    frontend (svelte-check, test), Go (gofmt, vet, test)
+                    y npm (node --test).
   --clean           Compilación limpia: borra out/, target/release y lo
                     intermedio del backend (payload, dist y .syso)
                     antes de empezar, y lo intermedio otra vez al terminar.
@@ -56,7 +57,7 @@ Ejemplos:
   ./unicorn_build.sh --purge             compila y deja solo out/
   ./unicorn_build.sh --core --bench      núcleo y medición rápida
   ./unicorn_build.sh --core --debug      núcleo con registro de diagnóstico
-  ./unicorn_build.sh --version v0.5.19 --package   paquete de release
+  ./unicorn_build.sh --version v0.5.20 --package   paquete de release
 EOF
 }
 
@@ -94,7 +95,10 @@ main() {
   build_core
   if ! $core; then
     build_frontend
-    if $test; then test_go; fi
+    if $test; then
+      test_go
+      test_npm
+    fi
     build_manager
     if $package; then make_package; fi
   fi
@@ -257,6 +261,14 @@ test_go() {
     [ -z "$unformatted" ] || stop "gofmt: sin formato:"$'\n'"$unformatted"
     go vet ./...
     go test ./...
+  )
+}
+
+test_npm() {
+  step "verificaciones del paquete npm (node --test)"
+  (
+    cd "$repo"
+    node --test npm/test
   )
 }
 

@@ -18,7 +18,8 @@ Opciones (se pueden combinar):
   --test            Antes de compilar corre las verificaciones; si alguna
                     falla, no compila nada. Con --core, solo las de Rust
                     (fmt, clippy, test); sin --core, también las del
-                    frontend (svelte-check, test) y las de Go (gofmt, vet, test).
+                    frontend (svelte-check, test), Go (gofmt, vet, test)
+                    y npm (node --test).
   --clean           Compilación limpia: borra out/, target/release y lo
                     intermedio del backend (payload, dist y .syso)
                     antes de empezar, y lo intermedio otra vez al terminar.
@@ -60,7 +61,7 @@ Ejemplos:
   .\unicorn_build.ps1 --purge            compila y deja solo out/
   .\unicorn_build.ps1 --core --bench     núcleo y medición rápida
   .\unicorn_build.ps1 --core --debug     núcleo con registro de diagnóstico
-  .\unicorn_build.ps1 --version v0.5.19 --package   paquete de release
+  .\unicorn_build.ps1 --version v0.5.20 --package   paquete de release
 '@
 
 # El flujo principal; PowerShell necesita las funciones definidas antes de llamarlas, por
@@ -92,7 +93,10 @@ function Invoke-Build([string[]]$arguments) {
     Build-Core
     if (-not $opt.Core) {
         Build-Frontend
-        if ($opt.Test) { Test-Go }
+        if ($opt.Test) {
+            Test-Go
+            Test-Npm
+        }
         Build-Manager
         if ($opt.Package) { New-Package }
     }
@@ -275,6 +279,14 @@ function Test-Go {
         if ($unformatted) { Stop-Build "gofmt: sin formato:`n$($unformatted -join "`n")" }
         Invoke-Tool go vet ./...
         Invoke-Tool go test ./...
+    } finally { Pop-Location }
+}
+
+function Test-Npm {
+    Step 'verificaciones del paquete npm (node --test)'
+    Push-Location $repo
+    try {
+        Invoke-Tool node --test npm/test
     } finally { Pop-Location }
 }
 

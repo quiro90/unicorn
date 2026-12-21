@@ -2,6 +2,13 @@
 
 English | [Español](CHANGELOG.ES.md)
 
+## [0.5.20] - 2026-12-21
+
+### Added
+
+- Distribution via `npx @unicornhub/unicorn@latest` to launch Unicorn Manager on Windows, Linux (`glibc`), and macOS (`x64` and `arm64`), using per-platform npm packages (`@unicornhub/unicorn-<os>-<arch>`) published with provenance.
+- Automated npm publishing in the release workflow (`publish-npm`) and `npm/` test suite (`node --test npm/test`) in CI and the build scripts.
+
 ## [0.5.19] - 2026-12-20
 
 ### Removed

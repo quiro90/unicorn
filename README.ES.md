@@ -10,7 +10,7 @@
 - **Documentos y comprimidos:** lee Word, Excel, PowerPoint y LibreOffice como Markdown, y `.zip`, `.7z` y `.tar.gz` como carpetas, sin extraer nada.
 - **Relación de archivos:** aprende qué archivos cambian o se usan juntos y sugiere cuáles mirar.
 
-> **Experimental (v0.5.19).** La integración puede comportarse de forma distinta según el cliente y su versión. Verificado en Windows. El CI compila y prueba en Linux y macOS, pero no se probó en máquinas de uso real.
+> **Experimental (v0.5.20).** La integración puede comportarse de forma distinta según el cliente y su versión. Verificado en Windows. El CI compila y prueba en Linux y macOS, pero no se probó en máquinas de uso real.
 
 Un ejemplo real, recortado:
 
@@ -30,9 +30,20 @@ $ unicorn rg relations_mb crates/unicorn-core/src --words "relations space limit
 
 ## Instalación
 
+**Por `npx` (requiere Node.js 18+):**
+
+```
+npx @unicornhub/unicorn@latest
+```
+
+Cerrá los agentes que quieras configurar, corré el comando para abrir **Unicorn Manager** para tu sistema (publicado en npm con provenance) y seguí el asistente. En Linux, Unicorn Manager requiere `glibc`, GTK 4 y WebKitGTK 6.0.
+
+**O descargándolo desde GitHub:**
+
 1. Descargá el paquete de tu sistema desde [GitHub Releases](https://github.com/quiro90/unicorn/releases) y verificalo con `SHA256SUMS.txt`. `darwin` es macOS, `amd64` es x64 y `arm64` incluye Apple Silicon.
 2. Cerrá los agentes que quieras configurar y abrí `unicorn-manager`. El asistente te pide idioma, agentes y accesos directos.
-3. Abrí una terminal nueva y comprobá la instalación con `unicorn admin status`.
+
+Después de instalar, abrí una terminal nueva y comprobá la instalación con `unicorn admin status`.
 
 Todo se instala solo para tu usuario, en `~/.unicorn`, sin permisos de administrador. El Manager descarga dos modelos de embeddings (~318 MB), agrega `unicorn` al PATH y configura la skill y el hook de cada agente elegido. Desde ahí también cambiás opciones, ves estadísticas, administrás la relación de archivos, actualizás y desinstalás. [Guía del Manager](.litespec/docs/instalador.md)
 
@@ -123,6 +134,7 @@ Si Windows no deja ejecutar scripts: `powershell -ExecutionPolicy Bypass -File .
 | `crates/unicorn-cli` | El comando `unicorn` y el hook |
 | `installer/backend/` | Unicorn Manager (Go y Wails 3) |
 | `installer/frontend/` | Interfaz de Unicorn Manager (Svelte y TypeScript) |
+| `npm/` | Distribución por `npx` (`@unicornhub/unicorn`) |
 | `skills/unicorn/SKILL.md` | La guía que leen los agentes |
 | `.litespec/` | [Documentación](.litespec/docs/index.md) y specs |
 
