@@ -286,7 +286,7 @@ function Test-Npm {
     Step 'verificaciones del paquete npm (node --test)'
     Push-Location $repo
     try {
-        Invoke-Tool node --test npm/test
+        Invoke-Tool node --test 'npm/test/*.test.mjs'
     } finally { Pop-Location }
 }
 

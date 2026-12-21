@@ -348,11 +348,18 @@ test('prepare: arma los 7 paquetes válidos, verifica Cargo.toml/SHA-256 y pasa 
       'npm-cli.js',
     );
     const runPack = (dir) => {
-      if (process.platform === 'win32' && statSync(npmCli, { throwIfNoEntry: false })) {
-        return spawnSync(process.execPath, [npmCli, 'pack', '--dry-run', '--json'], {
-          cwd: dir,
-          encoding: 'utf8',
-        });
+      if (process.platform === 'win32') {
+        if (statSync(npmCli, { throwIfNoEntry: false })) {
+          return spawnSync(process.execPath, [npmCli, 'pack', '--dry-run', '--json'], {
+            cwd: dir,
+            encoding: 'utf8',
+          });
+        }
+        return spawnSync(
+          process.env.ComSpec || 'cmd.exe',
+          ['/d', '/s', '/c', 'npm', 'pack', '--dry-run', '--json'],
+          { cwd: dir, encoding: 'utf8' },
+        );
       }
       return spawnSync('npm', ['pack', '--dry-run', '--json'], { cwd: dir, encoding: 'utf8' });
     };

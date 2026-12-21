@@ -56,7 +56,7 @@ npm --prefix installer/frontend run build
 gofmt -l installer/backend
 go -C installer/backend vet ./...
 go -C installer/backend test ./...
-node --test npm/test
+node --test npm/test/*.test.mjs
 ```
 
 - Full verification: `./unicorn_build.ps1 --test` or `./unicorn_build.sh --test`. Use `--core` for Rust only.

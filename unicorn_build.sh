@@ -268,7 +268,7 @@ test_npm() {
   step "verificaciones del paquete npm (node --test)"
   (
     cd "$repo"
-    node --test npm/test
+    node --test npm/test/*.test.mjs
   )
 }
 

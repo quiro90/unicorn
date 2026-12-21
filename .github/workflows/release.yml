@@ -51,7 +51,7 @@ jobs:
           npm test
           npm run build
       - name: Paquete npm
-        run: node --test npm/test
+        run: node --test npm/test/*.test.mjs
       - name: Go vet y tests del manager
         working-directory: installer/backend
         run: |

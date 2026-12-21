@@ -7,3 +7,5 @@ skills/** text eol=lf
 *.outline text eol=lf
 # Los scripts de bash se rompen con CRLF ($'\r': command not found), también en Git Bash.
 *.sh text eol=lf
+# El launcher de npm lleva shebang Unix: siempre LF, también en checkouts de Windows.
+npm/**/*.mjs text eol=lf
