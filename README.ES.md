@@ -36,7 +36,7 @@ $ unicorn rg relations_mb crates/unicorn-core/src --words "relations space limit
 npx @unicornhub/unicorn@latest
 ```
 
-Cerrá los agentes que quieras configurar, corré el comando para abrir **Unicorn Manager** para tu sistema (publicado en npm con provenance) y seguí el asistente. En Linux, Unicorn Manager requiere `glibc`, GTK 4 y WebKitGTK 6.0.
+Cerrá los agentes que quieras configurar, corré el comando para abrir **Unicorn Manager** para tu sistema (publicado en [npm](https://www.npmjs.com/package/@unicornhub/unicorn) con provenance) y seguí el asistente. En Linux, Unicorn Manager requiere `glibc`, GTK 4 y WebKitGTK 6.0.
 
 **O descargándolo desde GitHub:**
 
