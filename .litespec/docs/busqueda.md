@@ -13,7 +13,7 @@ El motor ordena la salida de la herramienta que corrió la IA ([cli.md](cli.md))
 
 ## Ranking de la salida de la herramienta (`run/analyze.rs`)
 
-- El motor (`neural::retrieve` en modo texto, con sinónimos) corre sobre hasta `[search] max_files` (300) archivos de la salida; cada línea va al fragmento con nombre que la contiene (antes que al encabezado anónimo) o queda suelta. Rutas cruzadas relativas a `cwd`.
+- El motor (`neural::retrieve` en modo texto, con sinónimos) corre sobre hasta `[search] max_files` (300) archivos de la salida; si hay más, pasan los que más prometen (`Intent::promise`: la fracción de `--words` en su ruta y sus líneas encontradas, más `--weight`) y, sin `--words` ni `--weight`, los primeros. Cada línea va al fragmento con nombre que la contiene (antes que al encabezado anónimo) o queda suelta. Rutas cruzadas relativas a `cwd`.
 - Puntaje = motor + `--weight` + 0.02·ln(1+coincidencias); docs × `docs_weight` (0.75) si el patrón es regex o identificador. Los globs de `--weight` se compilan una vez por consulta (`Intent::new`).
 - **Relación** (`Intent::relates`): comparte una palabra de `--words`, un sinónimo (`expand.rs`) o su raíz (Snowball), o una zona o palabra de `--weight`, o tiene similitud semántica alta. El patrón no cuenta. Sin `--words` ni `--weight`, todo tiene relación.
 - **Orden:** con relación primero; después puntaje; a igual puntaje, el orden de la herramienta.

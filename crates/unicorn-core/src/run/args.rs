@@ -25,94 +25,69 @@ pub enum Style {
 
 /// Separa `args` según `style`; `takes_value(flag)` dice si el flag consume un valor.
 pub fn scan(args: &[String], style: Style, takes_value: impl Fn(&str) -> bool) -> Vec<Arg> {
+    if matches!(style, Style::Slash) {
+        return args.iter().map(|a| slash_arg(a)).collect();
+    }
     let mut out = vec![];
-    let mut i = 0;
+    let mut rest = args.iter();
     let mut options_done = false;
-    while i < args.len() {
-        let a = &args[i];
-        i += 1;
-        if matches!(style, Style::Slash) {
-            out.push(slash_arg(a));
-            continue;
-        }
-        let is_flag = !options_done && a.len() > 1 && a.starts_with('-') && a != "-";
-        if !is_flag {
+    while let Some(a) = rest.next() {
+        if options_done || a.len() < 2 || !a.starts_with('-') {
             out.push(Arg::Positional(a.clone()));
             continue;
         }
-        if a == "--" && matches!(style, Style::Gnu) {
+        let gnu = matches!(style, Style::Gnu);
+        if gnu && a == "--" {
             options_done = true;
             continue;
         }
-        match style {
-            Style::Gnu if a.starts_with("--") => {
-                if let Some((name, value)) = a.split_once('=') {
-                    out.push(Arg::Flag(name.to_owned(), Some(value.to_owned())));
-                } else if takes_value(a) && i < args.len() {
-                    out.push(Arg::Flag(a.clone(), Some(args[i].clone())));
-                    i += 1;
-                } else {
-                    out.push(Arg::Flag(a.clone(), None));
-                }
-            }
-            Style::Gnu => {
-                // `-inA3`: flags cortos juntos; el primero que toma valor se queda con el resto
-                let chars: Vec<char> = a[1..].chars().collect();
-                let mut k = 0;
-                while k < chars.len() {
-                    let name = format!("-{}", chars[k]);
-                    k += 1;
-                    if takes_value(&name) {
-                        let rest: String = chars[k..].iter().collect();
-                        if !rest.is_empty() {
-                            out.push(Arg::Flag(name, Some(rest)));
-                        } else if i < args.len() {
-                            out.push(Arg::Flag(name, Some(args[i].clone())));
-                            i += 1;
-                        } else {
-                            out.push(Arg::Flag(name, None));
-                        }
-                        break;
-                    }
-                    // `-5` (grep: contexto) o `-n5`: dígitos sueltos son el valor de `-NUM`
-                    if chars[k - 1].is_ascii_digit() {
-                        let digits: String = chars[k - 1..]
-                            .iter()
-                            .take_while(|c| c.is_ascii_digit())
-                            .collect();
-                        k += digits.len() - 1;
-                        out.push(Arg::Flag("-NUM".into(), Some(digits)));
-                        continue;
-                    }
-                    out.push(Arg::Flag(name, None));
-                }
-            }
-            Style::PowerShell => {
-                let (name, value) = match a.split_once(':') {
-                    Some((n, v)) => (n.to_owned(), Some(v.to_owned())),
-                    None => (a.clone(), None),
-                };
-                if value.is_some() {
-                    out.push(Arg::Flag(name, value));
-                } else if takes_value(&name.to_lowercase()) && i < args.len() {
-                    out.push(Arg::Flag(name, Some(args[i].clone())));
-                    i += 1;
-                } else {
-                    out.push(Arg::Flag(name, None));
-                }
-            }
-            Style::Slash => unreachable!("resuelto arriba"),
-            Style::Find => {
-                if takes_value(a) && i < args.len() {
-                    out.push(Arg::Flag(a.clone(), Some(args[i].clone())));
-                    i += 1;
-                } else {
-                    out.push(Arg::Flag(a.clone(), None));
-                }
-            }
+        if gnu && !a.starts_with("--") {
+            short_flags(&a[1..], &mut rest, &takes_value, &mut out);
+            continue;
         }
+        let (attached, known_as) = match style {
+            Style::PowerShell => (a.split_once(':'), a.to_lowercase()),
+            Style::Gnu => (a.split_once('='), a.clone()),
+            _ => (None, a.clone()),
+        };
+        out.push(match attached {
+            Some((name, value)) => Arg::Flag(name.to_owned(), Some(value.to_owned())),
+            None if takes_value(&known_as) => Arg::Flag(a.clone(), rest.next().cloned()),
+            None => Arg::Flag(a.clone(), None),
+        });
     }
     out
+}
+
+/// `-inA3`: flags cortos juntos; el primero que toma valor se queda con el resto o, si no queda
+/// nada, con el argumento siguiente.
+fn short_flags(
+    bundle: &str,
+    rest: &mut std::slice::Iter<String>,
+    takes_value: &impl Fn(&str) -> bool,
+    out: &mut Vec<Arg>,
+) {
+    let mut left = bundle;
+    while let Some(c) = left.chars().next() {
+        let after = &left[c.len_utf8()..];
+        let name = format!("-{c}");
+        if takes_value(&name) {
+            let attached = (!after.is_empty()).then(|| after.to_owned());
+            out.push(Arg::Flag(name, attached.or_else(|| rest.next().cloned())));
+            return;
+        }
+        // `-5` (grep: contexto) o `-n5`: dígitos sueltos son el valor de `-NUM`
+        if c.is_ascii_digit() {
+            let end = left
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(left.len());
+            out.push(Arg::Flag("-NUM".into(), Some(left[..end].to_owned())));
+            left = &left[end..];
+        } else {
+            out.push(Arg::Flag(name, None));
+            left = after;
+        }
+    }
 }
 
 /// `/S` → `/s`; `/C:texto` → (`/c`, `texto`); lo que no empieza con `/` (o no es un nombre de

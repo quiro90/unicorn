@@ -1,6 +1,7 @@
 use super::*;
 use crate::run::analyze::{RankedLines, Unit};
-use crate::run::found::{Content, Found, Hit};
+use crate::run::exec;
+use crate::run::found::{Content, Cut, Found, Hit};
 
 /// El pedido de una respuesta de Unicorn, sin strikes.
 fn answer<'a>(out: &'a Output, intent: &'a Intent, limits: &'a Limits) -> Request<'a> {
@@ -8,10 +9,60 @@ fn answer<'a>(out: &'a Output, intent: &'a Intent, limits: &'a Limits) -> Reques
         out,
         intent,
         limits,
-        max_lines: 100,
         tally: &Tally::NEUTRAL,
         policy: Policy::Answer,
     }
+}
+
+#[test]
+fn an_unfinished_search_never_says_there_are_no_results() {
+    let intent = Intent::default();
+    let limits = Limits::default();
+    let mut out = Output::new(Found::Files(vec![]), "built-in rg");
+    let page = |out: &Output| paths(&answer(out, &intent, &limits), "", &[], None).0;
+    assert_eq!(page(&out), "-- no results (built-in rg)\n");
+    out.cut = Some(Cut::Time(std::time::Duration::from_secs(20)));
+    assert_eq!(
+        page(&out),
+        "-- search not finished: cut at the 20 s time limit with no results so far \
+         (built-in rg); narrow with -g or a path\n"
+    );
+}
+
+#[test]
+fn the_foot_names_the_limit_that_cut_the_output() {
+    let intent = Intent::default();
+    let limits = Limits::default();
+    let files = vec!["a.rs".to_owned()];
+    let mut out = Output::new(Found::Files(files.clone()), "rg");
+    out.cut = Some(Cut::Lines(15_000));
+    let (text, _) = paths(
+        &answer(&out, &intent, &limits),
+        "-- 1 file (rg):",
+        &files,
+        None,
+    );
+    assert!(
+        text.ends_with("-- output cut at 15000 lines; narrow with -g or a path\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_direct_command_says_what_stopped_it() {
+    let ran = |cut| exec::Ran {
+        lines: vec!["a".into()],
+        cut,
+        ..exec::Ran::default()
+    };
+    let limits = Limits::default();
+    let timed = Some(Cut::Time(std::time::Duration::from_secs(20)));
+    let text = direct("find", &ran(timed), &limits);
+    assert!(
+        text.ends_with("a\n-- stopped at the 20 s time limit\n"),
+        "{text}"
+    );
+    assert!(!direct("find", &ran(None), &limits).contains("stopped"));
 }
 
 /// Una página con suficientes coincidencias como para que la salida con extractos sea menor

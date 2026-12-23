@@ -61,7 +61,7 @@ Ejemplos:
   .\unicorn_build.ps1 --purge            compila y deja solo out/
   .\unicorn_build.ps1 --core --bench     núcleo y medición rápida
   .\unicorn_build.ps1 --core --debug     núcleo con registro de diagnóstico
-  .\unicorn_build.ps1 --version v0.5.20 --package   paquete de release
+  .\unicorn_build.ps1 --version v0.5.21 --package   paquete de release
 '@
 
 # El flujo principal; PowerShell necesita las funciones definidas antes de llamarlas, por

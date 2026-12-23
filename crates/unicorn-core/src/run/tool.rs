@@ -37,9 +37,7 @@ pub enum Tool {
 impl Tool {
     /// El comando como lo escribe la IA (cmdlets y alias de PowerShell sin distinguir mayúsculas).
     pub fn recognize(cmd: &str) -> Option<Tool> {
-        let lower = cmd.to_lowercase();
-        let lower = lower.strip_suffix(".exe").unwrap_or(&lower);
-        Some(match lower {
+        Some(match command_name(cmd).as_str() {
             "rg" => Tool::Rg,
             "grep" | "egrep" | "fgrep" => Tool::Grep,
             "select-string" | "sls" => Tool::SelectString,
@@ -131,6 +129,12 @@ impl Tool {
     }
 }
 
+/// El nombre de un comando sin lo que Windows ignora: mayúsculas y `.exe`.
+pub fn command_name(cmd: &str) -> String {
+    let lower = cmd.to_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
+}
+
 /// `git grep …` llega como dos argumentos; Unicorn lo trata como un solo comando (`"git grep"`)
 /// para que `git` con cualquier otro subcomando nunca se reconozca.
 pub fn join_subcommand(argv: &[String]) -> Vec<String> {
@@ -195,7 +199,8 @@ pub fn refusal(tool: Tool, parsed: &[Arg]) -> Option<String> {
 
 /// No es una lectura (escribe, borra o ejecuta otro programa): se ejecuta la herramienta real
 /// tal cual y su salida vuelve sin rankear. Rankearla daría "0 resultados" y un strike falso.
-pub fn is_direct(tool: Tool, parsed: &[Arg]) -> bool {
+pub fn is_direct(tool: Tool, argv: &[String]) -> bool {
+    let parsed = &tool.scan(argv);
     let has = |names: &[&str]| args::has(parsed, names);
     match tool {
         Tool::Find => has(&[
@@ -204,11 +209,23 @@ pub fn is_direct(tool: Tool, parsed: &[Arg]) -> bool {
         ]),
         Tool::Rg => has(&["--pre", "--pre-glob", "--hostname-bin"]),
         Tool::Fd => has(&["-x", "--exec", "-X", "--exec-batch"]),
-        Tool::Tree => has(&["-o"]),
-        Tool::GitGrep => has(&["-O", "--open-files-in-pager"]),
+        // `-o` escribe un archivo y `-R` un `00Tree.html` por carpeta. Se miran los argumentos sin
+        // clasificar: en `tree -Lo 2 salida` cada flag toma su valor de los argumentos siguientes
+        Tool::Tree => argv
+            .iter()
+            .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(['o', 'R'])),
+        Tool::GitGrep => has(&["-O"]) || opens_pager(parsed),
         Tool::Sed => !sed_prints_only(parsed),
         _ => false,
     }
+}
+
+/// `git grep --open-files-in-pager`, que ejecuta un programa. Git acepta abreviaturas (`--open`).
+fn opens_pager(parsed: &[Arg]) -> bool {
+    parsed.iter().any(|a| {
+        matches!(a, Arg::Flag(name, _)
+            if name.starts_with("--o") && "--open-files-in-pager".starts_with(name.as_str()))
+    })
 }
 
 /// Flags de `sed` que solo cambian cómo se lee. GNU sed acepta abreviaturas (`--in-pl` es
@@ -512,11 +529,21 @@ mod tests {
 
     #[test]
     fn what_is_not_a_read_goes_direct() {
-        let direct = |tool: Tool, a: &[&str]| is_direct(tool, &tool.scan(&s(a)));
+        let direct = |tool: Tool, a: &[&str]| is_direct(tool, &s(a));
         assert!(direct(Tool::Find, &[".", "-name", "*.rs", "-delete"]));
         assert!(direct(Tool::Find, &[".", "-exec", "rm", "{}", ";"]));
         assert!(direct(Tool::Rg, &["--pre", "sh", "x"]));
         assert!(direct(Tool::Rg, &["--hostname-bin=sh", "x"]));
+        assert!(direct(Tool::GitGrep, &["--open=sh", "x"]));
+        assert!(direct(Tool::GitGrep, &["-nOsh", "x"]));
+        assert!(!direct(Tool::GitGrep, &["--or", "--only-matching", "x"]));
+        assert!(direct(Tool::Tree, &["-aR", "-L", "2"]));
+        assert!(direct(Tool::Tree, &["-Lo", "2", "out.txt"]));
+        assert!(direct(Tool::Tree, &["-L2o", "out.txt"]));
+        assert!(!direct(
+            Tool::Tree,
+            &["-L", "2", "-P", "*.toml", "--noreport"]
+        ));
         assert!(direct(Tool::Sed, &["-i", "s/a/b/", "f"]));
         assert!(direct(Tool::Sed, &["s/a/b/w out", "f"]));
         assert!(direct(Tool::Sed, &["-n", "1e echo x", "f"]));

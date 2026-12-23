@@ -1,18 +1,8 @@
 //! ¿Conviene anteponer `unicorn` a una línea que la IA mandó a su terminal? Lo usa
 //! `unicorn hook pre-tool`: solo un comando simple, de lectura, con una herramienta que en esa
 //! shell significa lo mismo que en Unicorn. Ante la duda, no se toca.
-use super::split::split_command;
+use super::split::{Shell, is_simple, operators};
 use super::tool::{self, Tool};
-
-/// La shell donde va a correr la línea: decide qué nombres son seguros.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shell {
-    /// bash, sh, zsh (Git Bash en Windows).
-    Posix,
-    PowerShell,
-    /// No se sabe (un agente que en Windows usa PowerShell y en Unix bash).
-    Unknown,
-}
 
 /// Cómo se invoca `program` (`unicorn` o la ruta del binario) en `shell`. Una ruta con
 /// espacios va entre comillas, y en PowerShell con `&` (sin él, la cadena entre comillas no se
@@ -64,8 +54,8 @@ const NOT_POSIX: &[&str] = &["findstr"];
 pub fn rewrite(line: &str, shell: Shell, unicorn: &str) -> Option<String> {
     let mut out = String::new();
     let mut reads = false;
-    for (part, separator) in split_chain(line.trim())? {
-        if is_cd(part) {
+    for (part, separator) in split_chain(line.trim(), shell)? {
+        if is_cd(part, shell) {
             out.push_str(part);
         } else {
             out.push_str(&format!("{unicorn} {}", read_part(part, shell)?));
@@ -88,11 +78,11 @@ fn read_part(part: &str, shell: Shell) -> Option<String> {
 /// Las partes de una cadena, cada una con el separador que la sigue (`" && "`, `"; "`, el salto
 /// de línea, o `""` al final). Los demás operadores quedan dentro de la parte y los decide
 /// [`read_part`]. `None` con una parte vacía, salvo la última después de `;` o un salto de línea.
-fn split_chain(line: &str) -> Option<Vec<(&str, &'static str)>> {
+fn split_chain(line: &str, shell: Shell) -> Option<Vec<(&str, &'static str)>> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut skip_to = 0;
-    for at in operators(line) {
+    for at in operators(line, shell)? {
         if at < skip_to {
             continue;
         }
@@ -122,8 +112,8 @@ fn split_chain(line: &str) -> Option<Vec<(&str, &'static str)>> {
 }
 
 /// `cd DIR` o `Set-Location DIR`, sin nada más.
-fn is_cd(part: &str) -> bool {
-    split_command(part).is_ok_and(|argv| {
+fn is_cd(part: &str, shell: Shell) -> bool {
+    is_simple(part, shell, |argv| {
         argv.len() == 2 && matches!(argv[0].to_lowercase().as_str(), "cd" | "set-location")
     })
 }
@@ -143,18 +133,13 @@ fn powershell_alias(line: &str, shell: Shell) -> String {
 /// Sin pipe, la línea; con un único pipe a `head -N` o `Select-Object -First N`, lo de antes;
 /// con cualquier otro pipe, `None` (cambia lo que se ve).
 fn strip_head_pipe(line: &str, shell: Shell) -> Option<&str> {
-    let pipe = operators(line)
+    let pipe = operators(line, shell)?
         .into_iter()
         .find(|&at| line[at..].starts_with('|'));
     let Some(at) = pipe else {
         return Some(line);
     };
-    let tail = &line[at + 1..];
-    if has_operator(tail) {
-        return None;
-    }
-    let argv = split_command(tail.trim()).ok()?;
-    is_limit(&argv, shell).then_some(line[..at].trim_end())
+    is_simple(&line[at + 1..], shell, |argv| is_limit(argv, shell)).then_some(line[..at].trim_end())
 }
 
 /// `head -20`, `head -n 20`, `head -n20`, `head --lines=20` (bash) o `Select-Object -First 20`
@@ -183,15 +168,17 @@ fn is_limit(argv: &[String], shell: Shell) -> bool {
     }
 }
 
-/// Quita la redirección de errores del final (`2>/dev/null`, `2>&1`, `2>$null`). Si estaba
-/// dentro de comillas, lo que queda tiene una comilla abierta y [`wraps`] lo rechaza.
+/// Quita la redirección de errores del final (`2>/dev/null`, `2>&1`, `2>$null`). El `2` tiene que
+/// estar suelto: en `rg x2>&1` es parte del patrón. Si estaba dentro de comillas, lo que queda
+/// tiene una comilla abierta y [`wraps`] lo rechaza.
 fn strip_stderr(line: &str) -> &str {
     let mut line = line.trim_end();
     loop {
         let rest = ["/dev/null", "&1", "$null"]
             .iter()
             .find_map(|target| line.strip_suffix(target))
-            .and_then(|rest| rest.trim_end().strip_suffix("2>"));
+            .and_then(|rest| rest.trim_end().strip_suffix("2>"))
+            .filter(|rest| rest.ends_with([' ', '\t']));
         match rest {
             Some(rest) => line = rest.trim_end(),
             None => return line,
@@ -200,14 +187,13 @@ fn strip_stderr(line: &str) -> &str {
 }
 
 /// La línea se puede pasar por Unicorn sin cambiar lo que hace.
-pub fn wraps(line: &str, shell: Shell) -> bool {
-    if has_operator(line) {
-        return false;
-    }
-    let Ok(argv) = split_command(line) else {
-        return false;
-    };
-    let argv = tool::join_subcommand(&argv);
+fn wraps(line: &str, shell: Shell) -> bool {
+    is_simple(line, shell, |argv| is_read(argv, shell))
+}
+
+/// Una lectura con una herramienta que en `shell` es la que Unicorn conoce.
+fn is_read(argv: &[String], shell: Shell) -> bool {
+    let argv = tool::join_subcommand(argv);
     let Some(first) = argv.first() else {
         return false;
     };
@@ -215,8 +201,8 @@ pub fn wraps(line: &str, shell: Shell) -> bool {
     if super::archives::translate(&argv).is_some() {
         return true;
     }
-    let name = first.to_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    let name = tool::command_name(first);
+    let name = name.as_str();
     let allowed = ANY.contains(&name)
         || match shell {
             Shell::Posix => POSIX_ONLY.contains(&name),
@@ -227,37 +213,8 @@ pub fn wraps(line: &str, shell: Shell) -> bool {
         return false;
     };
     let (rest, _, _) = tool::reserved(&argv[1..]);
-    let parsed = tool.scan(&rest);
     // escrituras y otros programas: Unicorn las correría tal cual, sin ganar nada
-    !tool::is_direct(tool, &parsed)
-}
-
-/// Tubería, `&&`, `;`, redirección o salto de línea fuera de comillas: no es un comando simple.
-fn has_operator(line: &str) -> bool {
-    !operators(line).is_empty()
-}
-
-/// Posiciones (en bytes) de los operadores fuera de comillas. Una comilla sin cerrar cuenta
-/// como operador al final: tampoco es un comando simple.
-fn operators(line: &str) -> Vec<usize> {
-    let mut found = Vec::new();
-    let mut quote = None;
-    let mut chars = line.char_indices();
-    while let Some((at, c)) = chars.next() {
-        match (quote, c) {
-            (None, '\'' | '"') => quote = Some(c),
-            (Some(q), c) if c == q => quote = None,
-            (None | Some('"'), '\\') => {
-                chars.next();
-            }
-            (None, '|' | '&' | ';' | '<' | '>' | '\n' | '\r' | '`') => found.push(at),
-            _ => {}
-        }
-    }
-    if quote.is_some() {
-        found.push(line.len());
-    }
-    found
+    !tool::is_direct(tool, &rest)
 }
 
 #[cfg(test)]
@@ -509,6 +466,62 @@ mod tests {
         ] {
             assert!(!wraps(line, Shell::Posix), "{line}");
         }
+    }
+
+    #[test]
+    fn a_hidden_program_or_write_is_never_rewritten() {
+        for line in [
+            r"rg --pr\e sh x",
+            "rg {--pre,sh} x",
+            r#"rg --pre$IFS"sh" x"#,
+            r#"rg "$(touch x)" src"#,
+            "rg $(touch x) src",
+            "rg <(touch x) src",
+            "rg $'a' src",
+            r#"cd "$(touch x)" && rg a"#,
+            "cd .>out && rg a",
+            "cd a # b && rg x",
+            "git grep --open=sh x",
+            "git grep -nOsh x",
+            "tree -R -L 2",
+            "tree -Lo 2 out.txt",
+            "tree -L2o out.txt",
+            "rg x2>&1",
+        ] {
+            assert_eq!(posix(line), None, "{line}");
+        }
+        for line in [
+            "rg x ’; Set-Content out.txt si; echo ‘",
+            r#"rg "a\" --pre sh "b""#,
+            r#"rg "a"--pre sh x"#,
+            r#"rg "b --pre sh x" , y"#,
+            "fd x,\nrg -x sh",
+            "rg --% '|touch x'",
+            "rg \"$(touch x)\"",
+        ] {
+            assert_eq!(rewrite(line, Shell::PowerShell, "u"), None, "{line}");
+            assert_eq!(rewrite(line, Shell::Unknown, "u"), None, "{line}");
+        }
+        // bash leería `--pre`, PowerShell no
+        assert_eq!(rewrite(r"rg --pr\e sh x", Shell::Unknown, "u"), None);
+    }
+
+    #[test]
+    fn patterns_with_shell_characters_are_still_rewritten() {
+        for line in [
+            r#"rg "foo$" src"#,
+            "rg 'a$(b)' src",
+            r#"rg "(a|b)" src"#,
+            r"find . -name \*.rs",
+            "cat a.rs#Foo",
+            "git grep --only-matching x",
+        ] {
+            assert_eq!(posix(line), Some(format!("unicorn {line}")), "{line}");
+        }
+        assert_eq!(
+            rewrite(r"Get-Content C:\src\a.rs", Shell::Unknown, "u").as_deref(),
+            Some(r"u Get-Content C:\src\a.rs")
+        );
     }
 
     #[test]

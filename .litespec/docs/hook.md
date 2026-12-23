@@ -5,8 +5,15 @@ El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|
 ## Qué responde (`hook/`)
 
 - **`pre-tool`:** si `tool_input.command` de una herramienta de terminal (`Bash`, `PowerShell`, `exec`, `exec_command`, `run_shell_command`, `shell`, `terminal`) es una lectura simple, devuelve `updatedInput` con `unicorn ` delante y el resto igual.
-  - Lectura simple (`run/wrap.rs::wraps`): sin `|`, `&`, `;`, `<`, `>`, salto de línea ni comilla abierta fuera de comillas; herramienta de la lista blanca; no `tool::is_direct`.
-  - Cadenas (`run::rewrite`): partes unidas por `&&`, `;` o salto de línea; cada parte es un `cd DIR`/`Set-Location DIR` (se conserva) o una lectura, que recibe su propio `unicorn` delante (`cd x && ls a b; grep -n y f | head` → `cd x && unicorn ls a b; unicorn grep -n y f`). En cada lectura, `2>/dev/null`/`2>&1`/`2>$null` al final y un único `| head [-N]` (bash) o `| Select-Object -First N` (PowerShell) se quitan.
+  - Lectura simple (`run/wrap.rs::wraps`): un comando sin operadores, con una herramienta de la lista blanca y que no es `tool::is_direct`.
+  - **Cómo se lee la línea** (`run/split.rs`, el único analizador): con las comillas y los escapes de la shell. Ante la duda no se reescribe, porque una palabra mal separada podría esconder un flag que ejecuta otro programa (`rg --pr\e sh x`) y en Codex la reescritura aprueba el comando. Cuenta como operador, además de `|`, `&`, `;`, `<`, `>`, el salto de línea y una comilla abierta:
+    - Fuera de comillas: `$`, `` ` ``, `( )`, `{ }`, `#` al empezar una palabra, `--%` y los espacios que no son espacio ni tabulador.
+    - Entre comillas dobles: `` ` `` y un `$` que se expandiría (`"$x"`, `"$(…)"`). `"foo$"` y `"(a$|b)"` son texto.
+    - En bash: `\` al final de la línea.
+    - En PowerShell: comillas tipográficas, `@` al empezar una palabra, comillas vacías, texto pegado después de una comilla que cierra (`"a"b` son dos palabras), una coma que no une dos valores pegados y sin comillas (`*.rs,*.toml` sí se lee), `"` dentro de comillas simples y `\` antes de la comilla que cierra.
+    - Con shell desconocida, la línea se lee de las dos formas y las dos tienen que ser una lectura.
+    - Límite: los comodines sin comillas (`rg x *`) los expande bash después; un archivo llamado como un flag llega como flag, igual que sin Unicorn.
+  - Cadenas (`run::rewrite`): partes unidas por `&&`, `;` o salto de línea; cada parte es un `cd DIR`/`Set-Location DIR` (se conserva) o una lectura, que recibe su propio `unicorn` delante (`cd x && ls a b; grep -n y f | head` → `cd x && unicorn ls a b; unicorn grep -n y f`). En cada lectura, `2>/dev/null`/`2>&1`/`2>$null` al final (con un espacio antes) y un único `| head [-N]` (bash) o `| Select-Object -First N` (PowerShell) se quitan.
   - Todo o nada: si una parte no es lectura (`cargo build && rg x`) o lleva otro pipe (`tail`, `sort`, `wc`), `>`, `||`, `&` o una parte vacía, la línea no se toca. `unicorn` sale con 0 aunque `rg` no encuentre nada: envolver solo `rg -q x` en `rg -q x && rm y` cambiaría si corre el `rm`.
   - Comprimidos (`run/archives.rs::translate`, en todas las shells): `unzip -l/-v/-Z1`, `zipinfo`, `tar -t…f` y `7z l` se envuelven y Unicorn los responde como `find ARCHIVO`; `unzip -p/-c ARCHIVO m…` y `tar -x…Of ARCHIVO m…`, como `cat ARCHIVO/m`. Extraer o crear (`unzip x.zip`, `tar -xf`, `7z x`, `Expand-Archive`) no se toca.
   - Los nombres dependen de la shell: `ls`, `cat`, `find`, `tree` solo en bash; `dir`, `type`, `gc` solo en PowerShell; `findstr` en PowerShell y con shell desconocida (Git Bash convierte `/S` en una ruta); `fd`, `git grep` en todas. Con shell desconocida (agentes que no son Claude, en Windows; Codex manda `command` como string sin la shell), solo los que no son alias de otra cosa.
@@ -28,7 +35,7 @@ El agente llama a `unicorn hook pre-tool|post-tool|session-start --agent claude|
   | Hermes | `search_files` (`pattern`, `path`, `file_glob`; con `target: "name"` busca nombres) | `unicorn rg -n …` o `unicorn rg --files -g …` |
 
   - El motivo de la búsqueda de contenido sugiere `--words` sin escribir un valor de ejemplo (la IA copia el `"..."` de un ejemplo).
-  - Sin patrón: nada.
+  - Sin patrón: nada. Tampoco si un valor no se puede escribir igual en bash y en PowerShell (`it's $(x)`, `run::quote`): la herramienta nativa sigue.
   - Formato de la negación: Claude, Qwen, Pi y OpenClaw con `permissionDecision: "deny"`; Gemini con `{"decision": "deny", "reason"}`; Hermes con `{"decision": "block", "reason"}`.
   - Qoder y Devin quedan solo con la skill: sus campos no están documentados (paso 00 de [unicorn-captar-herramientas](../archived/2612050527-unicorn-captar-herramientas/00-formatos.md)).
 - `Edit`, `Write`, `MultiEdit` y `NotebookEdit` (Claude Code) solo se anotan como eventos de la [relación de archivos](memoria.md).

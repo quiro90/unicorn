@@ -2,7 +2,9 @@
 //! mismo, nada se inyecta, y la salida respeta los topes y sus dos niveles.
 use std::path::{Path, PathBuf};
 
-use super::found::Found;
+use super::analyze::{Intent, rank_lines};
+use super::found::{Cut, Found, Hit};
+use super::strikes::Status;
 use super::tool::Tool;
 use super::{builtin, exec, execute_in, execute_in_measured, real};
 use crate::config::Run;
@@ -77,11 +79,24 @@ fn the_real_tool_and_the_fallback_agree_on_the_fixture() {
         }
         let argv = s(argv);
         let parsed = tool.scan(&argv);
-        let real = real::run(*tool, &argv, &cwd, &limits, &Exclusions::defaults()).unwrap();
+        let real = real::run(
+            *tool,
+            &argv,
+            &cwd,
+            &limits,
+            &Exclusions::defaults(),
+            &Intent::default(),
+        )
+        .unwrap();
         let fallback = match tool.family() {
-            super::tool::Family::Search => {
-                builtin::search(*tool, &parsed, &cwd, &limits, &Exclusions::defaults())
-            }
+            super::tool::Family::Search => builtin::search(
+                *tool,
+                &parsed,
+                &cwd,
+                &limits,
+                &Exclusions::defaults(),
+                &Intent::default(),
+            ),
             super::tool::Family::Files => {
                 builtin::files(*tool, &parsed, &cwd, &limits, &Exclusions::defaults())
             }
@@ -230,6 +245,102 @@ fn omission_dir(name: &str, unrelated: usize, related_body: &str) -> PathBuf {
         .unwrap();
     }
     dir
+}
+
+#[test]
+fn the_limits_keep_what_the_words_ask_for() {
+    let dir = temp_dir("limits");
+    for name in ["a.rs", "b.rs", "z_opacity.rs"] {
+        std::fs::write(dir.join(name), "fn decode(x: u32) -> u32 {\n    x\n}\n").unwrap();
+    }
+    let decode = ["decode".to_owned()];
+    let mut asked = Intent::new(&decode, &["opacity".to_owned()], &[]);
+    // tope de líneas: se lee primero el archivo cuya ruta coincide
+    let one_line = Run {
+        max_lines: 1,
+        ..Run::default()
+    };
+    let parsed = Tool::Rg.scan(&s(&["decode", "."]));
+    let first = |intent: &Intent| {
+        let all = Exclusions::defaults();
+        let out = builtin::search(Tool::Rg, &parsed, &dir, &one_line, &all, intent).unwrap();
+        assert_eq!(out.cut, Some(Cut::Lines(1)));
+        normalized(&out.found).join(" ")
+    };
+    assert!(first(&asked).contains("z_opacity.rs"));
+    // sin `--words`, el orden de siempre
+    assert!(first(&Intent::default()).contains("a.rs"));
+
+    // tope de archivos: el motor analiza el que promete, aunque sea el último de la salida
+    let hits: Vec<Hit> = ["a.rs", "b.rs", "z_opacity.rs"]
+        .map(|path| Hit {
+            path: path.into(),
+            line: 1,
+            text: "fn decode(x: u32) -> u32 {".into(),
+            context: false,
+        })
+        .into();
+    asked.search.max_files = 1;
+    let ranked = rank_lines(&hits, &asked, &dir);
+    assert_eq!(ranked.units[0].path, "z_opacity.rs");
+    assert!(ranked.units[0].body.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reading_many_files_at_once_keeps_the_order_and_the_limits() {
+    let dir = temp_dir("parallel");
+    let names: Vec<String> = (0..300).map(|i| format!("f{i:03}.txt")).collect();
+    for (i, name) in names.iter().enumerate() {
+        // los primeros pesan mucho más: terminan después que los siguientes
+        let filler = "nada\n".repeat(if i % 128 < 4 { 40_000 } else { 1 });
+        std::fs::write(dir.join(name), format!("{filler}decode {i}\ndecode\n")).unwrap();
+    }
+    let search = |args: &[&str], limits: Run| {
+        let (parsed, all) = (Tool::Rg.scan(&s(args)), Exclusions::defaults());
+        builtin::search(Tool::Rg, &parsed, &dir, &limits, &all, &Intent::default()).unwrap()
+    };
+    let paths = |found: Found| match found {
+        Found::Lines(hits) => hits.into_iter().map(|h| h.path).collect::<Vec<_>>(),
+        Found::Files(files) => files,
+        _ => vec![],
+    };
+    let twice = |names: &[String]| -> Vec<String> {
+        names.iter().flat_map(|n| [n.clone(), n.clone()]).collect()
+    };
+
+    let out = search(&["decode", "."], Run::default());
+    assert_eq!(out.cut, None);
+    assert_eq!(paths(out.found), twice(&names));
+    let out = search(&["-l", "decode", "."], Run::default());
+    assert_eq!(paths(out.found), names);
+
+    // corta al terminar el archivo que llega al tope, en medio de un lote
+    let max_lines = 301;
+    let out = search(
+        &["decode", "."],
+        Run {
+            max_lines,
+            ..Run::default()
+        },
+    );
+    assert_eq!(out.cut, Some(Cut::Lines(max_lines)));
+    assert_eq!(paths(out.found), twice(&names[..151]));
+
+    // sin tiempo no se lee nada y se avisa
+    let timeout = std::time::Duration::ZERO;
+    let out = search(
+        &["decode", "."],
+        Run {
+            timeout,
+            ..Run::default()
+        },
+    );
+    assert_eq!(out.cut, Some(Cut::Time(timeout)));
+    assert!(out.found.is_empty());
+    // tampoco cuenta como una búsqueda sin resultados
+    assert_eq!(super::empty_status(&out), Status::Error);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -580,14 +691,28 @@ fn documents_are_searched_and_read_like_text() {
     let argv = s(&["-n", "factura", "."]);
     // la herramienta real (si está instalada) no lee el docx: el motor interno lo suma
     let found = normalized(
-        &real::run(Tool::Rg, &argv, &dir, &limits, &Exclusions::defaults())
-            .unwrap()
-            .found,
+        &real::run(
+            Tool::Rg,
+            &argv,
+            &dir,
+            &limits,
+            &Exclusions::defaults(),
+            &Intent::default(),
+        )
+        .unwrap()
+        .found,
     );
     assert_eq!(found, ["a.rs:1:false", "informe.docx:3:false"]);
     let parsed = Tool::Rg.scan(&argv);
-    let fallback =
-        builtin::search(Tool::Rg, &parsed, &dir, &limits, &Exclusions::defaults()).unwrap();
+    let fallback = builtin::search(
+        Tool::Rg,
+        &parsed,
+        &dir,
+        &limits,
+        &Exclusions::defaults(),
+        &Intent::default(),
+    )
+    .unwrap();
     assert_eq!(normalized(&fallback.found), found);
 
     let out = execute_in(&s(&["cat", "informe.docx"]), &dir).unwrap();
@@ -643,6 +768,7 @@ fn archives_are_listed_searched_and_read_like_folders() {
         &dir,
         &limits,
         &Exclusions::defaults(),
+        &Intent::default(),
     )
     .unwrap();
     let found = normalized(&real_out.found);
@@ -657,6 +783,7 @@ fn archives_are_listed_searched_and_read_like_folders() {
         &dir,
         &limits,
         &Exclusions::defaults(),
+        &Intent::default(),
     )
     .unwrap();
     assert_eq!(
@@ -667,9 +794,16 @@ fn archives_are_listed_searched_and_read_like_folders() {
     // búsqueda: entradas de texto, documentos adentro y tar.gz; el zip anidado no se abre
     let argv = s(&["-n", "factura", "."]);
     let found = normalized(
-        &real::run(Tool::Rg, &argv, &dir, &limits, &Exclusions::defaults())
-            .unwrap()
-            .found,
+        &real::run(
+            Tool::Rg,
+            &argv,
+            &dir,
+            &limits,
+            &Exclusions::defaults(),
+            &Intent::default(),
+        )
+        .unwrap()
+        .found,
     );
     assert_eq!(
         found,

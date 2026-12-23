@@ -1,5 +1,7 @@
 //! Lo que devuelve cualquier herramienta, normalizado: líneas, archivos, conteos o contenido.
+use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 /// Una línea de `rg`/`grep`/`Select-String`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,12 +94,30 @@ fn digits(n: u64) -> usize {
     n.checked_ilog10().map_or(1, |d| d as usize + 1)
 }
 
+/// El tope que cortó una salida: lo que falta no se leyó.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cut {
+    /// Líneas leídas (`[run] max_lines`).
+    Lines(usize),
+    /// Plazo vencido (`[run] timeout_secs`).
+    Time(Duration),
+}
+
+impl fmt::Display for Cut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cut::Lines(n) => write!(f, "{n} lines"),
+            Cut::Time(limit) => write!(f, "the {} s time limit", limit.as_secs_f64()),
+        }
+    }
+}
+
 /// Salida de una herramienta, ya leída.
 #[derive(Debug, Clone)]
 pub struct Output {
     pub found: Found,
-    /// La salida se cortó por el tope de líneas o de tiempo.
-    pub cut: bool,
+    /// El tope que la cortó, si no se leyó entera.
+    pub cut: Option<Cut>,
     /// La herramienta falló (flag inválido, ruta que no existe): su mensaje.
     pub error: Option<String>,
     /// Avisos (`NOTE: -x ignored (built-in rg)`).
@@ -110,7 +130,7 @@ impl Output {
     pub fn new(found: Found, engine: impl Into<String>) -> Self {
         Self {
             found,
-            cut: false,
+            cut: None,
             error: None,
             notes: vec![],
             engine: engine.into(),

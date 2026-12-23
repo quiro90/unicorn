@@ -277,13 +277,7 @@ fn search_foot(page: &mut Page, request: &Request, matches: &Matches, left: &[us
     if !left.is_empty() {
         page.foot.push(more_matches(matches.hits, left));
     }
-    common_foot(
-        page,
-        request.out,
-        request.max_lines,
-        request.tally,
-        matches.try_names,
-    );
+    common_foot(page, request.out, request.tally, matches.try_names);
 }
 
 /// Coincidencias en el formato de la herramienta (`archivo:línea:texto`), reordenadas, acotadas

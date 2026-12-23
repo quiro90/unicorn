@@ -41,13 +41,7 @@ pub fn paths(
     if let Some(line) = omitted {
         page.foot.insert(0, line);
     }
-    common_foot(
-        &mut page,
-        request.out,
-        request.max_lines,
-        request.tally,
-        &[],
-    );
+    common_foot(&mut page, request.out, request.tally, &[]);
     let formatted = page.finish();
 
     if unfiltered || request.policy != Policy::Answer || raw_chars == 0 {

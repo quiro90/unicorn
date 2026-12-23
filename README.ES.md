@@ -6,25 +6,27 @@
 
 **Unicorn** (Unified Navigation Indexing, Context Optimization & Retrieval Network)  es un **motor de búsqueda y contexto para agentes de IA**. Le da al agente lo que importa de **tu código** y **tus documentos**, para que gaste menos tokens y menos turnos en encontrarlo.
 
-- **Las herramientas de siempre, ordenadas:** el agente usa `rg`, `find` o `cat` con los mismos flags. Unicorn ejecuta la herramienta real y pone primero lo más relevante, con el código y las definiciones que ayudan a entenderlo.
+- **Las herramientas de siempre, ordenadas:** el agente usa `rg`, `find` o `cat` con los mismos flags. Unicorn ejecuta la herramienta real (o su motor interno si la herramienta no está, y para documentos y cmdlets simples de PowerShell) y pone primero lo más relevante, con el código y las definiciones que ayudan a entenderlo.
 - **Documentos y comprimidos:** lee Word, Excel, PowerPoint y LibreOffice como Markdown, y `.zip`, `.7z` y `.tar.gz` como carpetas, sin extraer nada.
 - **Relación de archivos:** aprende qué archivos cambian o se usan juntos y sugiere cuáles mirar.
 
-> **Experimental (v0.5.20).** La integración puede comportarse de forma distinta según el cliente y su versión. Verificado en Windows. El CI compila y prueba en Linux y macOS, pero no se probó en máquinas de uso real.
+> **Experimental (v0.5.21).** La integración puede comportarse de forma distinta según el cliente y su versión. Verificado en Windows. El CI compila y prueba en Linux y macOS, pero no se probó en máquinas de uso real.
 
 Un ejemplo real, recortado:
 
 ```
 $ unicorn rg relations_mb crates/unicorn-core/src --words "relations space limit forget"
 -- high relevance (3 of 15 matches in 5 files):
-[1] crates/unicorn-core/src/config/mod.rs:135-140 Memory::default
+[1] crates/unicorn-core/src/config/mod.rs:120-128 Memory
+…
+123-pub struct Memory {
+124-    /// Tope de `memory/relations.db` en MB.
+125:    pub relations_mb: u64,
+…
+[2] crates/unicorn-core/src/config/mod.rs:135-140 Memory::default
 135-    fn default() -> Self {
 136-        Self {
 137:            relations_mb: 300,
-138-            recent_secs: 120,
-139-        }
-140-    }
-[2] crates/unicorn-core/src/config/mod.rs:120-128 Memory
 …
 ```
 
@@ -82,7 +84,7 @@ unicorn cat informe.docx --words "presupuesto 2026"     # las partes del documen
 - **`--words`** dice qué se busca. Suma sinónimos y ordena por relevancia; lo que no tiene relación puede omitirse, con un aviso de cuántos archivos son.
 - **`--weight`** da más peso a una carpeta o una palabra, sin excluir nada.
 - **El tamaño se adapta:** la salida crece con el original, hasta un techo de 5000 tokens. Las búsquedas chicas solo se reordenan.
-- **Lo que no es lectura** (`sed -i`, `find -delete`) corre en la herramienta real, sin cambios.
+- **Lo que no es lectura** (`sed -i`, `find -delete`) corre en la herramienta real con los mismos argumentos y su salida no se ordena. Los topes valen igual: 20 segundos y 15.000 líneas por defecto (`[run]`).
 
 Detalle completo: [comandos y salida](.litespec/docs/cli.md) · [relación de archivos](.litespec/docs/memoria.md)
 
@@ -94,9 +96,10 @@ La búsqueda, la lectura y la relación de archivos usan ranking léxico y dos m
 
 - **Tu código y tu relación de archivos quedan en tu equipo.**
 - **Unicorn no oculta archivos sensibles.** Si el agente busca o lee un `.env`, una clave o un certificado, lo ve tal cual. Para que no aparezcan al explorar, agregalos a `[search] exclude`; si el agente los pide por su nombre, se muestran igual. Para impedirlo, usá los permisos del agente.
-- **Cuándo usa la red:** solo cuando el Manager busca versiones nuevas o descarga los modelos.
-- **Los permisos son los de tu agente:** Unicorn no agrega los suyos. En Codex, el hook aprueba las lecturas simples que adapta, porque Codex lo exige para poder cambiarlas.
-- **Las estadísticas son locales** y guardan solo números. `UNICORN_STATS=0` las desactiva.
+- **Cuándo usa la red:** solo cuando el Manager busca versiones nuevas, descarga una que aceptaste o descarga los modelos. El comando `unicorn` nunca la usa.
+- **Los permisos son los de tu agente:** Unicorn no agrega los suyos. En Codex, el hook aprueba las lecturas simples que adapta, porque Codex lo exige para poder cambiarlas. Una línea que expande variables, corre otro comando o no se puede leer con certeza queda como estaba.
+- **Las estadísticas son locales:** conteos por carpeta de proyecto y hashes de las palabras buscadas, nunca su texto ni tu código. `UNICORN_STATS=0` las desactiva.
+- **Las salidas que el hook achica** se guardan enteras en `~/.unicorn/after/`, para que el agente pueda leer el resto. Las de más de 24 horas se borran la próxima vez que se guarda una.
 
 ## Configuración
 
@@ -106,7 +109,7 @@ Casi todo se cambia en **Avanzado**, dentro del Manager. También podés editar 
 [output]
 max_tokens = 5000        # techo de seguridad de cualquier salida
 [search]
-exclude = ["*.min.js", ".git/", ".unicorn/", "dist/"]   # no aparecen al explorar
+exclude = ["*.min.js", ".git/", ".unicorn/", "dist/"]   # no aparecen al explorar ("dist/" es un ejemplo agregado)
 [memory]
 relations_mb = 300       # tope en disco de la relación de archivos
 [semantic]
@@ -117,7 +120,7 @@ Una lista propia en `exclude` reemplaza a la de por defecto. [Todas las opciones
 
 ## Compilar desde el código
 
-Necesitás Rust 1.85+, Go 1.26+ y Node.js 24+. En Linux, también `libgtk-4-dev` y `libwebkitgtk-6.0-dev`.
+Necesitás Rust 1.93+, Go 1.26+ y Node.js 24+. En Linux, también `libgtk-4-dev` y `libwebkitgtk-6.0-dev`.
 
 ```
 ./unicorn_build.ps1          # Windows: unicorn y el Manager, en out/

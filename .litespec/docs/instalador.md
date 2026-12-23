@@ -149,7 +149,7 @@ Una instalación interrumpida muestra la causa, **Reintentar** (el mismo pedido:
 
 `.github/workflows/release.yml` corre las verificaciones de Rust, del frontend, de Go y de `npm/` en Windows, Linux y macOS; si pasan, arma los paquetes de los tres sistemas en amd64 y arm64, los publica en GitHub con `SHA256SUMS.txt` y a continuación corre `publish-npm` para publicar automáticamente los 6 paquetes de plataforma (`@unicornhub/unicorn-<os>-<arch>`) y `@unicornhub/unicorn` directamente en `latest` con `--provenance` (`npx @unicornhub/unicorn@latest`).
 
-- **Autenticación en npm:** para la primera publicación (que crea los 7 paquetes en npm), configurar el secret `NPM_TOKEN` (Granular Access Token de `unicornhub`) en GitHub Actions. Una vez creados los 7 paquetes, se puede activar **Trusted Publishing (OIDC)** en npmjs.com para `release.yml` y borrar `NPM_TOKEN` sin editar el workflow.
+- **Autenticación en npm:** el secret `NPM_TOKEN` (Granular Access Token de `unicornhub`) en GitHub Actions. Los 7 paquetes ya existen, así que se puede activar **Trusted Publishing (OIDC)** en npmjs.com para `release.yml` y borrar `NPM_TOKEN` sin editar el workflow.
 - **Paquete `npm/`:** Node puro sin `node_modules`. `npm/lib/platforms.mjs` define los 6 targets (Linux con `libc: ["glibc"]`), `npm/bin/unicorn-manager.mjs` se expone como `bin: unicorn-manager` (para no pisar `unicorn` si alguien corre `npm i -g`), `npm/prepare.mjs` valida la versión contra `Cargo.toml` y `SHA256SUMS.txt`, extrae los binarios (ZIP en Node puro, `.tar.gz` con `tar`, `0755` en Unix) y arma `out/npm/`, y `npm/publish.mjs` publica en orden omitiendo versiones ya presentes en el registry.
 
 ## Dónde está el código
@@ -196,4 +196,4 @@ De la interfaz, en `src/lib/`:
 - La versión nueva desde la barra en una máquina real (spec archivado `manager-release-updates`): el relevo de dos ventanas con paquetes locales en Windows, macOS y Linux (descargar, abrir, cerrar la vieja, **Actualizar** enseguida, reabrir sin oferta, cancelar con un cambio sin guardar y reintentar una apertura fallida), y el tiempo real de la consulta al abrir.
 - Las operaciones dentro de su página (Aplicar, Reaplicar, Desinstalar, Revisar modelos) y los controles deshabilitados con `app.busy` en la ventana real; el test del frontend cubre solo la descarga de la versión nueva.
 - El botón **Unicorn Hub** en la barra superior (centrado, tema claro/oscuro, arrastre y apertura del navegador) y el carrusel de Resumen (transición, pausa con mouse y puntos) en la ventana real.
-- La primera publicación real en npmjs.com desde `release.yml` (`NPM_TOKEN` / Trusted Publishing) y la ejecución real de `npx @unicornhub/unicorn@latest` en Windows, macOS y Linux.
+- La ejecución real de `npx @unicornhub/unicorn@latest` en Windows, macOS y Linux.

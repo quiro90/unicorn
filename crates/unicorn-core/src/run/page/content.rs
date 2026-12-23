@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::super::analyze::Intent;
 use super::super::exec;
-use super::super::found::{Content, Output};
+use super::super::found::{Content, Cut, Output};
 use super::super::plural;
 use super::super::strikes::Tally;
 use super::footer::{common_foot, omitted_line, strikes_foot};
@@ -33,14 +33,11 @@ pub fn direct(name: &str, ran: &exec::Ran, limits: &Limits) -> String {
     let mut s = format!("-- {name} ran as-is:\n{}", taken.text);
     let shown = taken.lines;
     let total = ran.lines.len() + stderr.len();
-    if shown < total || ran.cut {
-        s.push_str(&format!(
-            "-- cut: {} more lines\n",
-            total.saturating_sub(shown)
-        ));
+    if shown < total {
+        s.push_str(&format!("-- cut: {} more lines\n", total - shown));
     }
-    if ran.timed_out {
-        s.push_str("-- stopped at the time limit\n");
+    if let Some(cut) = ran.cut {
+        s.push_str(&format!("-- stopped at {cut}\n"));
     }
     match ran.code {
         Some(0) if total == 0 => s.push_str("-- done, no output\n"),
@@ -85,6 +82,10 @@ pub fn content_plain(out: &Output, c: &Content, limits: &Limits) -> String {
     for n in &out.notes {
         s.push_str(n);
         s.push('\n');
+    }
+    // el tope de líneas es mayor que el techo, que ya dijo cómo seguir leyendo
+    if let Some(cut @ Cut::Time(_)) = out.cut {
+        s.push_str(&format!("-- output cut at {cut}\n"));
     }
     s
 }
@@ -175,7 +176,7 @@ pub fn content_words(
     if let Some(line) = omitted_line(omitted, ("part", "parts"), intent) {
         page.foot.insert(0, line);
     }
-    common_foot(&mut page, out, 0, tally, &[]);
+    common_foot(&mut page, out, tally, &[]);
     let formatted = page.finish();
     let raw_chars = out.found.raw_chars();
     if raw_chars == 0 {

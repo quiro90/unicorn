@@ -102,11 +102,15 @@ pub fn state_dir(q: &Query) -> anyhow::Result<PathBuf> {
 /// su estado temporal y su `unicorn.toml`.
 pub const HOME_ENV: &str = "UNICORN_HOME";
 
-/// Carpeta de usuario de Unicorn si se redirigió con [`HOME_ENV`].
+/// Carpeta de usuario de Unicorn si se redirigió con [`HOME_ENV`]. Los tests unitarios la tienen
+/// siempre redirigida: ninguno lee ni escribe la carpeta real del usuario.
 pub fn home_override() -> Option<PathBuf> {
-    std::env::var_os(HOME_ENV)
+    let set = std::env::var_os(HOME_ENV)
         .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
+        .map(PathBuf::from);
+    #[cfg(test)]
+    let set = set.or_else(|| Some(std::env::temp_dir().join("unicorn-test-home")));
+    set
 }
 
 /// Carpeta de usuario: la de [`HOME_ENV`] o `~/.unicorn`.

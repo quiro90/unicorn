@@ -1,16 +1,18 @@
 //! Análisis y ranking de lo que devolvió la herramienta (no de todo el directorio): el motor de
 //! siempre (BM25F, cobertura, definición primero, ruido) puntúa los fragmentos de esos archivos,
 //! cada línea queda en el fragmento que la contiene y el orden sale de ahí.
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::found::{Content, Hit};
 use super::words::{self, is_zone};
+use crate::definition::{Defines, Definitions};
 use crate::model::{Mode, Query, QueryExpansion, Ranked};
 use crate::retrieve::is_noise_path;
 use crate::tokenize::{fold, fold_tokens, tokenize};
 
-/// Archivos de la salida que se analizan como máximo (el resto queda en el orden de la herramienta).
+/// Archivos de la salida que se analizan como máximo (ver [`files_to_rank`]).
 pub const MAX_FILES: usize = 300;
 /// Un fragmento más largo que esto se muestra como extracto alrededor de sus coincidencias.
 const EXCERPT_OVER: usize = 12;
@@ -23,6 +25,8 @@ const WEIGHT_WORD: f32 = 0.1;
 pub const DOCS_WHEN_CODE: f32 = 0.75;
 /// Puntaje de una línea que el motor no ubicó en ningún fragmento, por término que contiene.
 const LOOSE_LINE: f32 = 0.15;
+/// Tope de ese puntaje.
+const LOOSE_MAX: f32 = 0.45;
 
 /// Lo que se sabe de la consulta.
 #[derive(Debug, Clone, Default)]
@@ -76,7 +80,7 @@ impl WordForms {
     }
 
     /// Aparece en los tokens (tal cual, como sinónimo o por raíz) o en la ruta.
-    fn found(&self, tokens: &[String], token_roots: &HashSet<String>, path: &str) -> bool {
+    fn found(&self, tokens: &HashSet<String>, token_roots: &HashSet<String>, path: &str) -> bool {
         self.texts.iter().any(|t| tokens.contains(t))
             || self
                 .texts
@@ -87,8 +91,9 @@ impl WordForms {
 }
 
 /// Tokens y raíces de un texto, para buscar varias palabras sin repetir el trabajo.
-fn tokens_and_roots(text: &str) -> (Vec<String>, HashSet<String>) {
-    let tokens = fold_tokens(text);
+/// Cada palabra una sola vez: sacar la raíz es lo que más cuesta en un texto largo.
+fn tokens_and_roots(text: &str) -> (HashSet<String>, HashSet<String>) {
+    let tokens: HashSet<String> = fold_tokens(text).into_iter().collect();
     let roots = tokens
         .iter()
         .flat_map(|t| crate::expand::stem_keys(t))
@@ -210,6 +215,9 @@ impl Intent {
 
     /// Bono de `--weight` para una ruta y su texto.
     fn weight_bonus(&self, path: &str, text: &str) -> f32 {
+        if self.zones.is_empty() && self.weight_words.is_empty() {
+            return 0.0;
+        }
         let path = fold(path);
         let zone = self
             .zones
@@ -242,6 +250,15 @@ impl Intent {
             .filter(|f| f.found(&tokens, &roots, &path))
             .count();
         found as f32 / self.forms.len() as f32
+    }
+
+    /// Cuánto promete un archivo por su ruta y lo que ya se sabe de su texto: decide quién pasa
+    /// cuando un tope no deja entrar a todos. Sin `--words` ni `--weight`, todos prometen igual.
+    pub fn promise(&self, path: &str, text: &str) -> u32 {
+        if !self.has_ranking_words() {
+            return 0;
+        }
+        ((self.coverage(path, text) + self.weight_bonus(path, text)) * 1000.0) as u32
     }
 
     /// `text` (o su ruta) comparte algo con lo que se busca: una palabra de `--words` o un
@@ -398,14 +415,7 @@ fn key(path: &str, cwd: &Path) -> String {
 
 /// Ordena las líneas de `rg`/`grep`/`Select-String` por relevancia.
 pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut files: Vec<String> = vec![];
-    for h in hits {
-        if seen.insert(&h.path) {
-            files.push(h.path.clone());
-        }
-    }
-    files.truncate(intent.search.max_files);
+    let files = files_to_rank(hits, intent);
     let found = engine(&files, intent, cwd);
     let query = intent.query_text();
     let (units, first_seen) = build_units(hits, intent, cwd, &found.ranked, &query);
@@ -417,6 +427,27 @@ pub fn rank_lines(hits: &[Hit], intent: &Intent, cwd: &Path) -> RankedLines {
         omitted_files,
         nothing_related,
     }
+}
+
+/// Los archivos que analiza el motor, en el orden de la herramienta. Si son más que `max_files`,
+/// los que más prometen por su ruta y sus líneas: el orden de la herramienta suele ser alfabético
+/// y dejaría afuera carpetas enteras.
+fn files_to_rank(hits: &[Hit], intent: &Intent) -> Vec<String> {
+    let mut files: Vec<String> = vec![];
+    let mut found: HashMap<&str, String> = HashMap::new();
+    for h in hits {
+        let text = found.entry(&h.path).or_insert_with(|| {
+            files.push(h.path.clone());
+            String::new()
+        });
+        text.push_str(&h.text);
+        text.push('\n');
+    }
+    if files.len() > intent.search.max_files {
+        files.sort_by_cached_key(|f| Reverse(intent.promise(f, &found[f.as_str()])));
+        files.truncate(intent.search.max_files);
+    }
+    files
 }
 
 /// Fragmento del motor (o línea suelta) por ruta y rango.
@@ -431,112 +462,112 @@ fn build_units(
     ranked: &[Ranked],
     query: &str,
 ) -> (BTreeMap<UnitKey, Unit>, HashMap<UnitKey, usize>) {
-    // fragmentos del motor por archivo
-    let mut by_file: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, r) in ranked.iter().enumerate() {
+    let mut by_file: HashMap<String, Vec<&Ranked>> = HashMap::new();
+    for r in ranked {
         by_file
             .entry(key(r.candidate.origin.path(), cwd))
             .or_default()
-            .push(i);
+            .push(r);
     }
-    // definición de lo buscado: la IA ya eligió las líneas, así que el bono va sin el umbral de
-    // relevancia del motor (que lo deja afuera cuando muchas llamadas le ganan a la definición)
-    let definitions = crate::definition::Definitions::of_query(query);
-    let definition_bonus = |r: &Ranked| {
-        let lines: Vec<&str> = r.candidate.content.lines().collect();
-        let bonus = match definitions.classify(&lines) {
-            crate::definition::Defines::Definition => crate::score::DEFINITION_BONUS,
-            crate::definition::Defines::Declaration => crate::score::DECLARATION_BONUS,
-            crate::definition::Defines::No => 0.0,
-        };
-        (bonus - r.boost).max(0.0)
-    };
-    let mut units: BTreeMap<(String, u32, u32), Unit> = BTreeMap::new();
-    let mut first_seen: HashMap<(String, u32, u32), usize> = HashMap::new();
-    let terms: Vec<String> = intent
-        .words
-        .iter()
-        .chain(&intent.pattern)
-        .cloned()
-        .collect();
+    let definitions = Definitions::of_query(query);
+    let mut units: BTreeMap<UnitKey, Unit> = BTreeMap::new();
+    let mut first_seen: HashMap<UnitKey, usize> = HashMap::new();
     let mut keys: HashMap<&str, String> = HashMap::new();
     for (i, h) in hits.iter().enumerate() {
         let k = keys.entry(&h.path).or_insert_with(|| key(&h.path, cwd));
-        let best = by_file.get(k.as_str()).and_then(|ids| {
-            ids.iter()
-                .copied()
-                .filter(|&id| {
-                    let [a, b] = ranked[id].candidate.origin.lines();
-                    a <= h.line && h.line <= b
-                })
-                // una definición con nombre (`TTL_SECS`) antes que el encabezado anónimo que la
-                // contiene; entre iguales, la de más puntaje
-                .max_by(|&x, &y| {
-                    let named = |id: usize| ranked[id].candidate.symbol.is_some();
-                    named(x)
-                        .cmp(&named(y))
-                        .then(ranked[x].score.total_cmp(&ranked[y].score))
-                })
-        });
-        let (unit_key, unit) = match best {
-            Some(id) => {
-                let c = &ranked[id].candidate;
-                let [a, b] = c.origin.lines();
-                let body: Vec<(u32, String)> = c
-                    .content
-                    .lines()
-                    .enumerate()
-                    .map(|(n, l)| (a + n as u32, l.to_owned()))
-                    .collect();
-                let base = ranked[id].score + definition_bonus(&ranked[id]);
-                (
-                    (h.path.clone(), a, b),
-                    Unit {
-                        path: h.path.clone(),
-                        lines: [a, b],
-                        symbol: c.symbol.clone(),
-                        score: base,
-                        hits: vec![],
-                        body: Some(body),
-                        coverage: intent.coverage(&h.path, &c.content),
-                        related: true,
-                    },
-                )
-            }
-            None => {
-                // una línea de contexto sin fragmento se pega a la coincidencia más cercana
-                if h.context {
-                    let near = units
-                        .range_mut((h.path.clone(), 0, 0)..)
-                        .take_while(|(k, _)| k.0 == h.path)
-                        .find(|(k, _)| k.1.abs_diff(h.line) <= 3 || k.2.abs_diff(h.line) <= 3);
-                    if let Some((_, u)) = near {
-                        u.hits.push(i);
-                        u.lines = [u.lines[0].min(h.line), u.lines[1].max(h.line)];
-                        continue;
-                    }
-                }
-                let tokens = fold_tokens(&h.text);
-                let present = terms.iter().filter(|t| tokens.contains(t)).count() as f32;
-                (
-                    (h.path.clone(), h.line, h.line),
-                    Unit {
-                        path: h.path.clone(),
-                        lines: [h.line, h.line],
-                        symbol: None,
-                        score: (present * LOOSE_LINE).min(0.45),
-                        hits: vec![],
-                        body: None,
-                        coverage: intent.coverage(&h.path, &h.text),
-                        related: true,
-                    },
-                )
-            }
-        };
+        let fragment = by_file
+            .get(k.as_str())
+            .and_then(|fragments| best_fragment(fragments, h.line));
+        if fragment.is_none() && h.context && join_nearest(&mut units, h, i) {
+            continue;
+        }
+        let [from, to] = fragment.map_or([h.line, h.line], |r| r.candidate.origin.lines());
+        let unit_key = (h.path.clone(), from, to);
         first_seen.entry(unit_key.clone()).or_insert(i);
-        units.entry(unit_key).or_insert(unit).hits.push(i);
+        units
+            .entry(unit_key)
+            .or_insert_with(|| match fragment {
+                Some(r) => fragment_unit(&h.path, r, &definitions, intent),
+                None => loose_unit(h, intent),
+            })
+            .hits
+            .push(i);
     }
     (units, first_seen)
+}
+
+/// El fragmento que contiene `line`: una definición con nombre (`TTL_SECS`) antes que el
+/// encabezado anónimo que la contiene; entre iguales, el de más puntaje.
+fn best_fragment<'a>(fragments: &[&'a Ranked], line: u32) -> Option<&'a Ranked> {
+    let named = |r: &Ranked| r.candidate.symbol.is_some();
+    fragments
+        .iter()
+        .copied()
+        .filter(|r| {
+            let [from, to] = r.candidate.origin.lines();
+            from <= line && line <= to
+        })
+        .max_by(|x, y| named(x).cmp(&named(y)).then(x.score.total_cmp(&y.score)))
+}
+
+/// Pega una línea de contexto sin fragmento a la unidad más cercana de su archivo, si hay una a
+/// 3 líneas o menos.
+fn join_nearest(units: &mut BTreeMap<UnitKey, Unit>, h: &Hit, index: usize) -> bool {
+    let near = units
+        .range_mut((h.path.clone(), 0, 0)..)
+        .take_while(|(k, _)| k.0 == h.path)
+        .find(|(k, _)| k.1.abs_diff(h.line) <= 3 || k.2.abs_diff(h.line) <= 3);
+    let Some((_, unit)) = near else {
+        return false;
+    };
+    unit.hits.push(index);
+    unit.lines = [unit.lines[0].min(h.line), unit.lines[1].max(h.line)];
+    true
+}
+
+/// La unidad de un fragmento del motor, sin coincidencias todavía.
+fn fragment_unit(path: &str, r: &Ranked, definitions: &Definitions, intent: &Intent) -> Unit {
+    let c = &r.candidate;
+    let lines: Vec<&str> = c.content.lines().collect();
+    // la IA ya eligió las líneas, así que el bono por definir lo buscado va sin el umbral de
+    // relevancia del motor (que lo deja afuera cuando muchas llamadas le ganan a la definición)
+    let bonus = match definitions.classify(&lines) {
+        Defines::Definition => crate::score::DEFINITION_BONUS,
+        Defines::Declaration => crate::score::DECLARATION_BONUS,
+        Defines::No => 0.0,
+    };
+    let [from, to] = c.origin.lines();
+    Unit {
+        path: path.to_owned(),
+        lines: [from, to],
+        symbol: c.symbol.clone(),
+        score: r.score + (bonus - r.boost).max(0.0),
+        hits: vec![],
+        body: Some((from..).zip(lines.iter().map(|l| l.to_string())).collect()),
+        coverage: intent.coverage(path, &c.content),
+        related: true,
+    }
+}
+
+/// La unidad de una línea que el motor no ubicó: puntúa por los términos que contiene.
+fn loose_unit(h: &Hit, intent: &Intent) -> Unit {
+    let tokens = fold_tokens(&h.text);
+    let present = intent
+        .words
+        .iter()
+        .chain(&intent.pattern)
+        .filter(|t| tokens.contains(t))
+        .count() as f32;
+    Unit {
+        path: h.path.clone(),
+        lines: [h.line, h.line],
+        symbol: None,
+        score: (present * LOOSE_LINE).min(LOOSE_MAX),
+        hits: vec![],
+        body: None,
+        coverage: intent.coverage(&h.path, &h.text),
+        related: true,
+    }
 }
 
 /// Puntaje final de cada unidad y orden: con relación primero, después mayor puntaje.

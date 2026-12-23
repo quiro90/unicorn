@@ -2,6 +2,7 @@
 //! búsqueda y listado) y el comando de Unicorn que se le propone a la IA en su lugar.
 use serde_json::{Map, Value};
 use unicorn_core::content::{archive, office};
+use unicorn_core::run::quote;
 
 use super::Pass;
 use super::agent::Agent;
@@ -52,9 +53,9 @@ fn opaque_read(agent: Agent, tool: &str, input: &Map<String, Value>) -> Option<S
     }
     let path = input.get("file_path")?.as_str()?;
     let command = if office::Kind::of(path).is_some() {
-        format!("unicorn cat {} --words \"<key terms>\"", quote(path))
+        format!("unicorn cat {} --words \"<key terms>\"", quote(path)?)
     } else if archive::Format::of(path).is_some() {
-        format!("unicorn ls {}", quote(path))
+        format!("unicorn ls {}", quote(path)?)
     } else {
         return None;
     };
@@ -109,7 +110,7 @@ fn native_search(agent: Agent, tool: &str, input: &Map<String, Value>) -> Option
 
 impl NativeSearch {
     /// El motivo de la negación, con el comando de Unicorn que la reemplaza. `None` (no se
-    /// niega) si falta el patrón.
+    /// niega) si falta el patrón o algo no se puede escribir igual en bash y en PowerShell.
     fn replacement(&self, input: &Map<String, Value>) -> Option<String> {
         let field = |name: &str| {
             input
@@ -117,17 +118,18 @@ impl NativeSearch {
                 .and_then(Value::as_str)
                 .filter(|v| !v.trim().is_empty())
         };
-        let path = field(self.path)
-            .map(|p| format!(" {}", quote(p)))
-            .unwrap_or_default();
+        // ` valor` o ` -g valor` ya entre comillas; vacío si el campo no viene
+        let optional = |name: &str, flag: &str| match field(name) {
+            Some(value) => quote(value).map(|value| format!(" {flag}{value}")),
+            None => Some(String::new()),
+        };
+        let path = optional(self.path, "")?;
         let command = match self.kind {
             SearchKind::Grep => {
-                let pattern = quote(field(self.pattern)?);
+                let pattern = quote(field(self.pattern)?)?;
                 let glob = self
                     .glob
-                    .and_then(field)
-                    .map(|g| format!(" -g {}", quote(g)))
-                    .unwrap_or_default();
+                    .map_or(Some(String::new()), |g| optional(g, "-g "))?;
                 // sin `--words "..."` escrito: la IA lo copiaba con los puntos
                 format!(
                     "unicorn rg -n {pattern}{glob}{path} \
@@ -136,26 +138,12 @@ impl NativeSearch {
             }
             SearchKind::Glob => format!(
                 "unicorn rg --files -g {}{path}",
-                quote(field(self.pattern)?)
+                quote(field(self.pattern)?)?
             ),
             SearchKind::List => format!("unicorn ls{path}"),
         };
         Some(format!(
             "Use Unicorn in the terminal instead (ranked, fewer tokens): {command}"
         ))
-    }
-}
-
-/// Entre comillas simples, que valen igual en bash y en PowerShell (dobles si lleva una simple).
-fn quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_alphanumeric() || "-_./:\\".contains(c))
-    {
-        s.to_owned()
-    } else if s.contains('\'') {
-        format!("\"{s}\"")
-    } else {
-        format!("'{s}'")
     }
 }

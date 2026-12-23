@@ -309,14 +309,12 @@ fn full_output(ran: &Ran, store: &Path) -> Option<(PathBuf, bool)> {
 /// La primera línea de una salida achicada: cuántas filas con forma tenía, cuánto pesaba y cómo
 /// leerla entera.
 fn header(job: &Job, form: Form, rows: usize, full: &Path) -> String {
+    let target = format!("{}:1-200", full.to_string_lossy().replace('\\', "/"));
     format!(
         "-- {} reduced by unicorn (~{} tokens); full output: unicorn cat {}\n",
         form.count(rows),
         job.tokens_before,
-        quote(&format!(
-            "{}:1-200",
-            full.to_string_lossy().replace('\\', "/")
-        ))
+        super::quote(&target).unwrap_or(target)
     )
 }
 
@@ -426,7 +424,6 @@ fn hits_page(
         out,
         intent: &intent,
         limits: o,
-        max_lines: config.run.max_lines,
         tally: &strikes::Tally::NEUTRAL,
         policy: page::Policy::Reduce(budget_tokens),
     };
@@ -462,15 +459,4 @@ fn store_full(dir: &Path, stdout: &str) -> Option<PathBuf> {
     let path = dir.join(format!("{stamp}.txt"));
     std::fs::write(&path, stdout).ok()?;
     Some(path)
-}
-
-/// Entre comillas simples si hace falta (valen igual en bash y en PowerShell).
-fn quote(s: &str) -> String {
-    if s.chars()
-        .all(|c| c.is_alphanumeric() || "-_./:".contains(c))
-    {
-        s.to_owned()
-    } else {
-        format!("'{s}'")
-    }
 }

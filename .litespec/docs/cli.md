@@ -17,7 +17,7 @@ Con `dev-log` ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir
 
 - **Búsqueda:** `rg`, `grep` (y `egrep`), `Select-String` (`sls`), `git grep` (`-n -z --no-color`; `tool::join_subcommand` une `git grep` en un solo comando y ningún otro subcomando de git se reconoce) y `findstr` (flags `/X` y `/X:valor`, `args::Style::Slash`; se le suma `/N` y `real::parse_findstr` lee `archivo:línea:texto` o `línea:texto` con un solo archivo).
 - **Archivos:** `find`, `ls`, `Get-ChildItem` (`gci`, `dir`), `fd` (`fdfind`; `--color never`) y `tree` (`-f -i -n --noreport`: una ruta por línea).
-- `fd`, `tree`, `git grep` y `findstr` no tienen respaldo interno: sin el programa, `-- error: … is not installed`. Escrituras que corren tal cual (`is_direct`): `fd -x/-X`, `tree -o`, `git grep -O`.
+- `fd`, `tree`, `git grep` y `findstr` no tienen respaldo interno: sin el programa, `-- error: … is not installed`. Escrituras que corren tal cual (`is_direct`): `fd -x/-X`, `tree -o/-R`, `git grep -O` y las abreviaturas de `--open-files-in-pager`.
 - **Lectura:** `cat`, `head`, `tail`, `sed`, `Get-Content` (`gc`, `type`); atajos `ARCHIVO:A-B` y `ARCHIVO#nombre` (definición por nombre, ruta `symbol` del motor).
 - **Web:** Unicorn no busca ni lee la web: `curl`, `wget` e `Invoke-WebRequest` no se reconocen y el hook no los toca.
 - **Relación de archivos:** el Manager usa `unicorn memory explore|status|list|forget|exclude` ([memoria.md](memoria.md)).
@@ -31,10 +31,10 @@ Con `dev-log` ([benchmarks.md](benchmarks.md#features-de-compilación-para-medir
 
 ## Ejecución (`run/exec.rs`, `run/real.rs`)
 
-- Proceso directo sin shell, `stdin` nulo, tope de líneas (`[run] max_lines`, 15.000: lo que se analiza antes de ordenar, no lo que recibe el agente) y de tiempo (`timeout_secs`, 20).
+- Proceso directo sin shell, `stdin` nulo, tope de líneas (`[run] max_lines`, 15.000: lo que se analiza antes de ordenar, no lo que recibe el agente. Con `--words` o `--weight`, el motor interno lee primero los archivos cuya ruta coincide (lo que está dentro de un comprimido, según la ruta del comprimido), así el tope deja afuera lo menos relacionado, y lee varios a la vez sin cambiar el orden ni el corte (`builtin/search.rs`; lo que está dentro de un comprimido, de a uno); la herramienta real entrega en su propio orden) y de tiempo (`timeout_secs`, 20). Valen también para lo que no es lectura (`find -exec`, `sed -i`): al llegar al tope el proceso se corta y la salida lo dice.
 - Solo se agregan flags que existen en GNU y BSD: `rg -n --no-heading --with-filename --null`, `grep -H -n --null` (no `-Z`: en macOS es descomprimir). Los flags de la IA pasan tal cual; una diferencia de BSD le llega como error de la herramienta.
 - **Windows:** se saltea `System32` al buscar el programa (su `find` no es el de Unix), salvo para `findstr` (`exec::locate_any`: solo existe ahí) y se pasa `MSYS=noglob`/`CYGWIN=noglob` (Git para Windows expande `l*`). PowerShell va por `pwsh -NoProfile -NonInteractive -Command` (`exec::powershell`, `exec::ps_args`) con valores entre comillas simples y nombres de parámetro validados; los casos simples van al motor interno.
-- **Unix:** el programa del `PATH` tiene que ser ejecutable.
+- **`PATH`:** se saltan las entradas vacías o relativas (serían la carpeta del proyecto). En Unix, el programa tiene que ser ejecutable.
 - **Respaldo interno** (`run/builtin/`, con `ignore` y `regex`) si la herramienta no está: mismas formas de salida; un flag desconocido sale como `NOTE: -x ignored (built-in rg)`, nunca como error. `run/tests_tools.rs` compara herramienta real y respaldo.
 - **Sin bloqueos:** Unicorn no maneja permisos (lo decide el agente). Solo se rechaza `tail -f` (`tool::refusal`: nunca termina).
 - **Paso directo** (`tool::is_direct`, `real::direct`, `page::direct`): lo que no es lectura corre en la herramienta real sin flags agregados y vuelve tal cual bajo `-- <tool> ran as-is:` (con `-- exit code N` o `-- done, no output`), sin ranking ni strike. Incluye `sed` que no solo imprime (`-i`, `w`, `e`, flags no de lectura o abreviados), `find -delete/-exec/-ok*/-fprint*/-fls`, `rg --pre/--hostname-bin`. Sin la herramienta, error: el motor interno no emula escrituras.
@@ -74,7 +74,7 @@ Un mensaje corto al inicio de cada etapa, sin línea de estado general. Todas la
 - `-- often used with:` (`memory/suggest.rs`, solo búsquedas con resultado bueno, después de `-- related:`): hasta `often_used_max` (3) archivos de la [relación de archivos](memoria.md).
 - `-- low relevance:` y `ruta:línea:texto` en orden de relevancia.
 - Pie: `-- omitted N files with no relation to --words` (desde 2), `-- N more matches in F files (narrow with -g, a path or --words)`, `NOTE:` del corte o del respaldo, `TRY:` (nombres reales parecidos, en una búsqueda débil) y `STOP: no useful results in N searches; answer with what you have or change the approach`.
-- Sin resultados: `-- no results (engine)`; error: `-- error (engine):` y su mensaje.
+- Sin resultados: `-- no results (engine)`. Si un tope cortó la búsqueda antes de encontrar algo, no lo dice así, porque no se sabe: `-- search not finished: cut at the 20 s time limit with no results so far (engine); …`. Con resultados, el pie nombra el tope: `-- output cut at 15000 lines; …`. Lo mismo vale para el corte de la búsqueda en documentos y comprimidos; error: `-- error (engine):` y su mensaje.
 - Archivos: `-- N files (engine):` ordenados por nombre y ruta con las palabras. Conteos (`-c`): `-- T matches in F files (engine):` con el total aunque la lista se corte. `-q`, `--json`, `--stats`: tal cual.
 - Lectura de archivos y documentos (`content_plain`, `content_words`): sin `--words`, entrega el texto limpio completo hasta `output.max_tokens` (con `sed -n 'X,Yp'` e índice `-- other sections:` de encabezados si es Markdown u Office y se corta); con `--words`, extrae las partes relevantes que superan el freno de relevancia hasta `max_tokens`, lista el resto como `ARCHIVO:A-B` compacto y aplica `keep_if_smaller`.
 - **Rutas:** relativas al directorio actual (absolutas fuera de él), con `/`.
@@ -91,7 +91,7 @@ Si el agente repite una búsqueda dentro de la ventana de la [memoria corta](mem
 
 - `strikes.json` en `~/.unicorn/tmp/`, por proyecto (`stats::project_root`). `[strikes] empty = 2`, `weak = 3`; vuelve a cero con un resultado bueno o tras 10 minutos sin llamadas.
 - Solo suman entre consultas parecidas (`stats::similar`: comparte al menos la mitad de la huella con la anterior), así dos agentes que buscan cosas distintas no se suman.
-- Débil = nada con relación o la mejor cobertura de `--words` de los 3 primeros < 0,5. Un error o una ejecución directa no cuentan.
+- Débil = nada con relación o la mejor cobertura de `--words` de los 3 primeros < 0,5. Un error, una ejecución directa o una búsqueda cortada sin resultados no cuentan.
 - Nunca bloquean y no se muestra el contador: solo `STOP:` al llegar al tope (sin `STOP:`, un modelo chico repite la misma búsqueda decenas de veces).
 
 ## `unicorn.toml` (`config/`: tipos en `mod.rs`, capas en `layer.rs`, rangos y catálogo en `catalog.rs`)
@@ -168,4 +168,4 @@ language = "es"           # solo para `unicorn stats`
 
 ## Tests
 
-`UNICORN_HOME` (oculta) redirige `~/.unicorn`; ningún test toca el estado real.
+`UNICORN_HOME` (oculta) redirige `~/.unicorn`; ningún test toca el estado real (los unitarios usan `unicorn-test-home` en la carpeta temporal del sistema).

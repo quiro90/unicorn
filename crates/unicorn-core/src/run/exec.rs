@@ -8,18 +8,19 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+use super::found::Cut;
+use super::split::SINGLE_QUOTES;
+
 /// Lo que devolvió el programa.
 #[derive(Debug, Default)]
 pub struct Ran {
     /// Líneas de la salida estándar, hasta el tope.
     pub lines: Vec<String>,
     pub stderr: String,
-    /// Código de salida; `None` si se cortó (tope o tiempo).
+    /// Código de salida; `None` si se cortó.
     pub code: Option<i32>,
-    /// Se llegó al tope de líneas: la salida sigue.
-    pub cut: bool,
-    /// Se venció el plazo.
-    pub timed_out: bool,
+    /// El tope que lo cortó.
+    pub cut: Option<Cut>,
 }
 
 /// Programa `name` en el `PATH` (con las extensiones de `PATHEXT` en Windows). En Windows se
@@ -46,7 +47,9 @@ fn search_path(name: &str, skip_system: bool) -> Option<PathBuf> {
         vec![String::new()]
     };
     std::env::split_paths(&path)
-        .filter(|dir| !(skip_system && is_windows_system(dir)))
+        // una entrada vacía o relativa del PATH es la carpeta de trabajo: un proyecto ajeno podría
+        // traer su propio `rg`
+        .filter(|dir| dir.is_absolute() && !(skip_system && is_windows_system(dir)))
         .find_map(|dir| {
             exts.iter()
                 .map(|e| dir.join(format!("{name}{e}")))
@@ -120,9 +123,9 @@ pub fn run(
         }
     });
     let err_reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stderr.read_to_string(&mut s);
-        s
+        let mut raw = vec![];
+        let _ = stderr.read_to_end(&mut raw);
+        String::from_utf8_lossy(&raw).into_owned()
     });
     let deadline = Instant::now() + timeout;
     let mut ran = Ran::default();
@@ -131,7 +134,7 @@ pub fn run(
         match rx.recv_timeout(left) {
             Ok(raw) => {
                 if ran.lines.len() >= max_lines {
-                    ran.cut = true;
+                    ran.cut = Some(Cut::Lines(max_lines));
                     break;
                 }
                 let line = String::from_utf8_lossy(&raw);
@@ -140,12 +143,12 @@ pub fn run(
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                ran.timed_out = true;
+                ran.cut = Some(Cut::Time(timeout));
                 break;
             }
         }
     }
-    if ran.cut || ran.timed_out {
+    if ran.cut.is_some() {
         let _ = child.kill();
         let _ = child.wait();
     } else {
@@ -170,9 +173,18 @@ pub fn ps_args(command: String) -> Vec<String> {
     ]
 }
 
-/// Comillas simples de PowerShell: el valor llega literal (sin variables ni subexpresiones).
+/// Comillas simples de PowerShell: el valor llega literal (sin variables ni subexpresiones). Las
+/// tipográficas también cierran la cadena, así que todas van duplicadas.
 pub fn ps_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    let mut out = String::from("'");
+    for c in value.chars() {
+        if SINGLE_QUOTES.contains(&c) {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
 }
 
 /// Un nombre de parámetro de PowerShell válido (`-Path`, `-Recurse`, `-Context:2`).
@@ -190,6 +202,7 @@ mod tests {
     #[test]
     fn powershell_values_stay_literal() {
         assert_eq!(ps_quote("a'b; $(rm x)"), "'a''b; $(rm x)'");
+        assert_eq!(ps_quote("x’; rm y; ‘"), "'x’’; rm y; ‘‘'");
         assert!(is_ps_parameter("-Recurse"));
         assert!(!is_ps_parameter("-Path;rm"));
         assert!(!is_ps_parameter("-"));

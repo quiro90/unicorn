@@ -158,7 +158,8 @@ impl Default for Ui {
 /// Ruido y alcance del ranking de la salida de una herramienta (`[search]`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Search {
-    /// Archivos de la salida que se rankean; el resto queda en el orden de la herramienta.
+    /// Archivos de la salida que se rankean: si hay más, los que más prometen por `--words` y
+    /// `--weight`. El resto queda en el orden de la herramienta.
     pub max_files: usize,
     /// Factores (1 = sin castigo) de los tests, del ruido y de los docs cuando se pide código.
     pub test_weight: f32,

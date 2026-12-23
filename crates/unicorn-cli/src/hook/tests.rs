@@ -298,6 +298,14 @@ fn claude_grep_and_glob_are_denied_with_the_unicorn_command() {
             .ends_with("unicorn rg --files -g '**/*.rs'"),
         "{reason}"
     );
+    // el patrón llega literal en bash y en PowerShell; si no hay forma, la herramienta no se niega
+    let grep = |pattern: &str| {
+        let event = json!({"tool_name": "Grep", "tool_input": {"pattern": pattern}});
+        run("pre-tool", "claude", event).map(|out| out.to_string())
+    };
+    assert!(grep(r"\bdecode").unwrap().contains(r"rg -n '\\bdecode' "));
+    assert!(grep("it's").unwrap().contains(r#"rg -n \"it's\" "#));
+    assert!(grep("it's $(touch x)").is_none());
     // `Grep` es de Claude Code: en Qoder y Devin los campos no están confirmados
     let grep = json!({"tool_name": "Grep", "tool_input": {"pattern": "x"}});
     assert!(run("pre-tool", "qwen", grep.clone()).is_none());

@@ -42,7 +42,6 @@ pub(super) fn paths_page(
             out,
             intent: &intent,
             limits,
-            max_lines: usize::MAX,
             tally: &Tally::NEUTRAL,
             policy: page::Policy::Reduce(budget_tokens),
         };

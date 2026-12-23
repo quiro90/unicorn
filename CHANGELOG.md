@@ -2,6 +2,28 @@
 
 English | [Español](CHANGELOG.ES.md)
 
+## [0.5.21] - 2026-12-23
+
+### Security
+
+- The hook reads each line with the quoting rules of its shell and no longer rewrites what it cannot read with certainty: `$( )`, backticks, `{ }`, comments, PowerShell subexpressions, typographic quotes and redirections next to `cd`. Before, some of those lines counted as simple reads, and in Codex they were approved without asking.
+- A `Select-String` pattern with typographic quotes could run PowerShell code. It is now always literal.
+- Abbreviations of `git grep --open-files-in-pager` (`--open`) and `tree -R` no longer count as reads.
+- Empty or relative `PATH` entries are skipped, so a project cannot supply its own `rg`.
+
+### Fixed
+
+- The command suggested in place of a native search keeps its backslashes in bash (`\bword`).
+- A search cut by a limit before finding anything no longer says `no results`: it says it did not finish, and it does not count toward `STOP:`. The notice also names the limit that cut the output.
+- Error messages that are not UTF-8 are no longer lost.
+- The npm packages can be prepared with the `tar` of Git for Windows.
+
+### Changed
+
+- The built-in search engine (used when the tool is missing, and for documents and simple PowerShell cmdlets) walks folders and reads several files at once, with the same output.
+- With `--words` or `--weight`, when a search finds more files than Unicorn ranks (300), it ranks the ones most related by path and matching lines, not the first ones. The built-in engine also reads first the files whose path matches, so the line and time limits leave out the least related. With the real tool installed, the line limit still keeps what the tool returns first.
+- The README states the required Rust version (1.93), what statistics and the hook store, and when the network is used.
+
 ## [0.5.20] - 2026-12-21
 
 ### Added

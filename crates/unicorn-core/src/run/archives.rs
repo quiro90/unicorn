@@ -6,9 +6,7 @@
 /// El comando equivalente, o `None` si no es una forma de solo lectura conocida.
 pub fn translate(argv: &[String]) -> Option<Vec<String>> {
     let (first, rest) = argv.split_first()?;
-    let name = first.to_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    match name {
+    match super::tool::command_name(first).as_str() {
         "unzip" => unzip(rest),
         "zipinfo" => zipinfo(rest),
         "tar" | "bsdtar" | "gtar" => tar(rest),

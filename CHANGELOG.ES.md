@@ -2,6 +2,28 @@
 
 [English](CHANGELOG.md) | Español
 
+## [0.5.21] - 2026-12-23
+
+### Seguridad
+
+- El hook lee cada línea con las reglas de comillas de su shell y ya no reescribe lo que no puede leer con certeza: `$( )`, comillas invertidas, `{ }`, comentarios, subexpresiones de PowerShell, comillas tipográficas y redirecciones junto a `cd`. Antes, algunas de esas líneas contaban como lecturas simples y en Codex se aprobaban sin preguntar.
+- Un patrón de `Select-String` con comillas tipográficas podía ejecutar código de PowerShell. Ahora siempre es literal.
+- Las abreviaturas de `git grep --open-files-in-pager` (`--open`) y `tree -R` ya no cuentan como lecturas.
+- Se saltan las entradas vacías o relativas del `PATH`, así un proyecto no puede traer su propio `rg`.
+
+### Corregido
+
+- El comando que se sugiere en lugar de una búsqueda nativa conserva sus barras invertidas en bash (`\bword`).
+- Una búsqueda que un tope corta antes de encontrar algo ya no dice `no results`: dice que no terminó, y no cuenta para `STOP:`. El aviso además nombra el tope que cortó la salida.
+- Los mensajes de error que no son UTF-8 ya no se pierden.
+- Los paquetes de npm se pueden preparar con el `tar` de Git para Windows.
+
+### Cambiado
+
+- El motor de búsqueda interno (el que responde si la herramienta no está, y para documentos y cmdlets simples de PowerShell) recorre carpetas y lee varios archivos a la vez, con la misma salida.
+- Con `--words` o `--weight`, si una búsqueda encuentra más archivos de los que Unicorn ordena (300), ordena los más relacionados por su ruta y sus líneas encontradas, no los primeros. El motor interno además lee primero los archivos cuya ruta coincide, así los topes de líneas y de tiempo dejan afuera lo menos relacionado. Con la herramienta real instalada, el tope de líneas sigue conservando lo que ella entrega primero.
+- El README dice la versión de Rust necesaria (1.93), qué guardan las estadísticas y el hook, y cuándo se usa la red.
+
 ## [0.5.20] - 2026-12-21
 
 ### Añadido

@@ -164,7 +164,10 @@ pub(crate) struct Blink {
 
 impl Blink {
     pub(crate) fn load(model: Model) -> Result<Self> {
-        let dir = model_dir(model)?;
+        Self::load_from(model, &model_dir(model)?)
+    }
+
+    fn load_from(model: Model, dir: &Path) -> Result<Self> {
         let weights = dir.join(WEIGHTS);
         let meta = std::fs::metadata(&weights)
             .with_context(|| format!("missing {}", weights.display()))?;
@@ -914,19 +917,9 @@ mod tests {
         let dir = Path::new(&home)
             .join(".unicorn/models")
             .join(model.dir_name());
-        dir.join(WEIGHTS).is_file().then(|| {
-            let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
-            let tokenizer = without_added_words(&read("tokenizer.json")).unwrap();
-            let loaded =
-                StaticModel::from_bytes(tokenizer, read(WEIGHTS), read("config.json"), None)
-                    .unwrap();
-            Blink {
-                dim: loaded.encode_single("a").len(),
-                model: loaded,
-                id: vec![],
-                max_tokens: model.max_tokens(),
-            }
-        })
+        dir.join(WEIGHTS)
+            .is_file()
+            .then(|| Blink::load_from(model, &dir).unwrap())
     }
 
     #[test]

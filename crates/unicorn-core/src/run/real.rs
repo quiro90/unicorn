@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
+use super::analyze::Intent;
 use super::args::{self, Arg};
 use super::builtin;
 use super::exec::{self, Ran, is_ps_parameter, ps_quote};
@@ -168,23 +169,27 @@ fn ps_is_simple(tool: Tool, parsed: &[Arg]) -> bool {
 
 /// Ejecuta `tool` (real o respaldo) y devuelve su salida normalizada. Las herramientas reales no
 /// leen documentos: si el comando los nombra responde el motor interno, y una búsqueda real suma
-/// lo que el motor interno encuentra en los documentos del alcance.
+/// lo que el motor interno encuentra en los documentos del alcance. `intent` solo dice qué leer
+/// primero.
 pub fn run(
     tool: Tool,
     argv: &[String],
     cwd: &Path,
     limits: &Run,
     exclusions: &Exclusions,
+    intent: &Intent,
 ) -> Result<Output> {
     let parsed = tool.scan(argv);
     if names_opaque(tool, &parsed) {
-        return fallback(tool, &parsed, cwd, limits, exclusions);
+        return fallback(tool, &parsed, cwd, limits, exclusions, intent);
     }
-    let out = run_tool(tool, argv, &parsed, cwd, limits, exclusions)?;
+    let out = run_tool(tool, argv, &parsed, cwd, limits, exclusions, intent)?;
     if out.engine.starts_with("built-in") {
         return Ok(out);
     }
-    Ok(with_opaque(out, tool, &parsed, cwd, limits, exclusions))
+    Ok(with_opaque(
+        out, tool, &parsed, cwd, limits, exclusions, intent,
+    ))
 }
 
 /// El comando nombra un documento, un comprimido o una ruta dentro de uno.
@@ -216,6 +221,7 @@ fn with_opaque(
     cwd: &Path,
     limits: &Run,
     exclusions: &Exclusions,
+    intent: &Intent,
 ) -> Output {
     // un recorrido rápido junta los documentos y comprimidos del alcance; sin ninguno no hay
     // nada que sumar, y con alguno el motor interno trabaja solo sobre ellos
@@ -228,13 +234,14 @@ fn with_opaque(
         return out;
     }
     let extra = match tool.family() {
-        Family::Search => builtin::search_opaque(tool, parsed, cwd, limits, &opaque),
+        Family::Search => builtin::search_opaque(tool, parsed, cwd, limits, &opaque, intent),
         Family::Files => builtin::files_opaque(tool, parsed, cwd, limits, &opaque),
         _ => None,
     };
     let Some(extra) = extra else {
         return out;
     };
+    out.cut = out.cut.or(extra.cut);
     match (&mut out.found, extra.found) {
         (Found::Lines(a), Found::Lines(b)) => a.extend(b),
         (Found::Files(a), Found::Files(b)) => a.extend(b),
@@ -251,51 +258,24 @@ fn run_tool(
     cwd: &Path,
     limits: &Run,
     exclusions: &Exclusions,
+    intent: &Intent,
 ) -> Result<Output> {
     if tool.is_powershell() {
-        return run_powershell(tool, parsed, cwd, limits, exclusions);
+        return run_powershell(tool, parsed, cwd, limits, exclusions, intent);
     }
     let Some(program) = program(tool) else {
-        return fallback(tool, parsed, cwd, limits, exclusions);
-    };
-    // `git grep`: el subcomando va antes de todo lo demás
-    let sub: Vec<String> = match tool {
-        Tool::GitGrep => vec!["grep".into()],
-        _ => vec![],
+        return fallback(tool, parsed, cwd, limits, exclusions, intent);
     };
     match tool.family() {
         Family::Search => {
             let shape = search_shape(tool, parsed);
-            let mut real: Vec<String> = match (tool, shape) {
-                (Tool::Rg, Shape::Lines) => [
-                    "-n",
-                    "--no-heading",
-                    "--with-filename",
-                    "--null",
-                    "--color",
-                    "never",
-                ]
-                .map(String::from)
-                .to_vec(),
-                (Tool::Rg, Shape::Counts) => ["--with-filename", "--null", "--color", "never"]
-                    .map(String::from)
-                    .to_vec(),
-                // `--null` y no `-Z`: en el grep de BSD (macOS) `-Z` es descomprimir
-                (Tool::Grep, Shape::Lines) => ["-H", "-n", "--null", "--color=never"]
-                    .map(String::from)
-                    .to_vec(),
-                (Tool::Grep, Shape::Counts) => ["-H", "--null"].map(String::from).to_vec(),
-                // `-z` de git grep separa con `\0` el nombre y el número de línea
-                (Tool::GitGrep, Shape::Lines) => {
-                    ["-n", "-z", "--no-color"].map(String::from).to_vec()
-                }
-                (Tool::GitGrep, Shape::Counts) => vec!["-z".into()],
-                (Tool::Findstr, Shape::Lines) => vec!["/N".into()],
-                (Tool::Rg, _) => vec!["--color".into(), "never".into()],
-                _ => vec![],
+            // `git grep`: el subcomando va antes de todo lo demás
+            let sub: &[&str] = if tool == Tool::GitGrep {
+                &["grep"]
+            } else {
+                &[]
             };
-            real.extend(argv.iter().cloned());
-            let real = [sub, real].concat();
+            let real = with_flags(&[sub, search_flags(tool, shape)].concat(), argv);
             let ran = exec::run(&program, &real, cwd, limits.max_lines, limits.timeout)?;
             let found = match shape {
                 Shape::Lines if tool == Tool::Findstr => {
@@ -309,7 +289,7 @@ fn run_tool(
             Ok(finish(found, ran, tool, search_failed))
         }
         Family::Files => {
-            let real = [listing_flags(tool), argv.to_vec()].concat();
+            let real = with_flags(listing_flags(tool), argv);
             let ran = exec::run(&program, &real, cwd, limits.max_lines, limits.timeout)?;
             let found = Found::Files(listing(tool, &ran.lines, cwd));
             Ok(finish(found, ran, tool, |code, _| {
@@ -350,15 +330,44 @@ fn program(tool: Tool) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Los flags de Unicorn delante de los que escribió la IA.
+fn with_flags(flags: &[&str], argv: &[String]) -> Vec<String> {
+    let flags = flags.iter().map(|f| f.to_string());
+    flags.chain(argv.iter().cloned()).collect()
+}
+
+/// Flags que dejan la salida de una búsqueda sin color y con la ruta separada por `\0`.
+fn search_flags(tool: Tool, shape: Shape) -> &'static [&'static str] {
+    match (tool, shape) {
+        (Tool::Rg, Shape::Lines) => &[
+            "-n",
+            "--no-heading",
+            "--with-filename",
+            "--null",
+            "--color",
+            "never",
+        ],
+        (Tool::Rg, Shape::Counts) => &["--with-filename", "--null", "--color", "never"],
+        (Tool::Rg, _) => &["--color", "never"],
+        // `--null` y no `-Z`: en el grep de BSD (macOS) `-Z` es descomprimir
+        (Tool::Grep, Shape::Lines) => &["-H", "-n", "--null", "--color=never"],
+        (Tool::Grep, Shape::Counts) => &["-H", "--null"],
+        // `-z` de git grep separa con `\0` el nombre y el número de línea
+        (Tool::GitGrep, Shape::Lines) => &["-n", "-z", "--no-color"],
+        (Tool::GitGrep, Shape::Counts) => &["-z"],
+        (Tool::Findstr, Shape::Lines) => &["/N"],
+        _ => &[],
+    }
+}
+
 /// Flags que dejan una ruta por línea: `fd` sin color; `tree` con la ruta entera, sin sangría,
 /// sin color ni el resumen final.
-fn listing_flags(tool: Tool) -> Vec<String> {
-    let flags: &[&str] = match tool {
+fn listing_flags(tool: Tool) -> &'static [&'static str] {
+    match tool {
         Tool::Fd => &["--color", "never"],
         Tool::Tree => &["-f", "-i", "-n", "--noreport"],
         _ => &[],
-    };
-    flags.iter().map(|f| f.to_string()).collect()
+    }
 }
 
 /// `findstr /N`: `archivo:línea:texto`, o `línea:texto` cuando busca en un solo archivo sin
@@ -455,7 +464,7 @@ fn finish(
     failed: impl Fn(Option<i32>, &str) -> bool,
 ) -> Output {
     let mut out = Output::new(found, tool.name());
-    out.cut = ran.cut || ran.timed_out;
+    out.cut = ran.cut;
     if failed(ran.code, &ran.stderr) {
         out.error = Some(ran.stderr.trim().to_owned()).filter(|e| !e.is_empty());
         if out.error.is_none() {
@@ -474,10 +483,6 @@ fn finish(
                 .map(|l| format!("{}: {l}", tool.name())),
         );
     }
-    if ran.timed_out {
-        out.notes
-            .push("NOTE: time limit reached; output is partial".into());
-    }
     out
 }
 
@@ -487,13 +492,14 @@ fn fallback(
     cwd: &Path,
     limits: &Run,
     exclusions: &Exclusions,
+    intent: &Intent,
 ) -> Result<Output> {
     // sin respaldo interno: el motor no imita su formato ni sus reglas (git, Windows)
     if matches!(tool, Tool::Fd | Tool::Tree | Tool::GitGrep | Tool::Findstr) {
         anyhow::bail!("{} is not installed", tool.name());
     }
     match tool.family() {
-        Family::Search => builtin::search(tool, parsed, cwd, limits, exclusions),
+        Family::Search => builtin::search(tool, parsed, cwd, limits, exclusions, intent),
         Family::Files => builtin::files(tool, parsed, cwd, limits, exclusions),
         Family::Read => builtin::read(tool, parsed, cwd),
     }
@@ -505,11 +511,12 @@ fn run_powershell(
     cwd: &Path,
     limits: &Run,
     exclusions: &Exclusions,
+    intent: &Intent,
 ) -> Result<Output> {
     let shell = exec::powershell();
     let command = ps_command(tool, parsed);
     let (Some(shell), Some(command), false) = (shell, command, ps_is_simple(tool, parsed)) else {
-        return fallback(tool, parsed, cwd, limits, exclusions);
+        return fallback(tool, parsed, cwd, limits, exclusions, intent);
     };
     let ran = exec::run(
         &shell,
@@ -593,6 +600,7 @@ mod tests {
             cwd,
             &Run::default(),
             &Exclusions::defaults(),
+            &Intent::default(),
         )
         .unwrap();
         let Found::Lines(hits) = &out.found else {

@@ -42,7 +42,8 @@ use crate::model::{Mode, Query};
 use crate::tokenize::{fold, fold_tokens};
 
 pub(crate) use builtin::split_target;
-pub use wrap::{Shell, invocation, rewrite};
+pub use split::{Shell, quote};
+pub use wrap::{invocation, rewrite};
 
 /// Cómo se usa Unicorn: lo mismo en la skill y en el hook de inicio de sesión. La skill del
 /// repositorio (`skills/unicorn/SKILL.md`): la que instala el instalador.
@@ -179,6 +180,41 @@ fn pattern_term(w: &str) -> bool {
     w.chars().count() >= 3 || w.chars().any(|c| c.is_ascii_digit())
 }
 
+/// Los términos del patrón armado: las palabras de la IA y sus sinónimos.
+///
+/// Las palabras van enteras, como las escribió: `llama_decode` no se parte en `llama` y `decode`
+/// (en un repo grande traerían cientos de miles de líneas). Lo que no es letra, dígito ni `_`
+/// pasa a `.` (`n-gpu-layers`, `tokenizer.ggml.model`), así el patrón sirve igual en rg, grep y
+/// Select-String sin escapes.
+fn search_terms(words: &[String]) -> Vec<String> {
+    let mut terms: Vec<String> = vec![];
+    for w in words.iter().flat_map(|w| w.split([' ', ','])) {
+        // En chino, japonés o tailandés no hay espacios: una pregunta entera llega como una sola
+        // "palabra" y nunca coincide. Ahí van sus palabras, como las parte el tokenizador.
+        if crate::tokenize::has_unspaced(w) {
+            for part in fold_tokens(w) {
+                if part.chars().count() >= 2 && !terms.contains(&part) {
+                    terms.push(part);
+                }
+            }
+            continue;
+        }
+        let w = fold(w).replace(|c: char| !c.is_alphanumeric() && c != '_', ".");
+        let w = w.trim_matches('.').to_owned();
+        if pattern_term(&w) && !crate::tokenize::is_stopword(&w) && !terms.contains(&w) {
+            terms.push(w);
+        }
+    }
+    let synonyms: Vec<_> = crate::expand::Synonyms::new(&terms, true).terms().collect();
+    for t in synonyms {
+        let t = fold(&t.text);
+        if pattern_term(&t) && t.chars().all(char::is_alphanumeric) && !terms.contains(&t) {
+            terms.push(t);
+        }
+    }
+    terms
+}
+
 /// `unicorn rg --words "page bytes"`: la búsqueda no trae patrón, así que se arma uno con las
 /// palabras y sus sinónimos (`-i -e page -e bytes -e size…`). `None` si ya hay patrón o no
 /// es una búsqueda.
@@ -200,46 +236,9 @@ fn words_search(tool: Tool, argv: &[String], words: &[String], cwd: &Path) -> Op
     if has_pattern {
         return None;
     }
-    // las palabras enteras, como las escribió la IA: `llama_decode` no se parte en `llama` y
-    // `decode` (en un repo grande traerían cientos de miles de líneas). Lo que no es letra,
-    // dígito ni `_` pasa a `.` (`n-gpu-layers`, `tokenizer.ggml.model`), así el patrón sirve
-    // igual en rg, grep y Select-String sin escapes.
-    let mut base: Vec<String> = vec![];
-    for w in words.iter().flat_map(|w| w.split([' ', ','])) {
-        // En chino, japonés o tailandés no hay espacios: una pregunta entera llega como una sola
-        // "palabra" y nunca coincide. Ahí van sus palabras, como las parte el tokenizador.
-        if crate::tokenize::has_unspaced(w) {
-            for part in fold_tokens(w) {
-                if part.chars().count() >= 2 && !base.contains(&part) {
-                    base.push(part);
-                }
-            }
-            continue;
-        }
-        let w: String = fold(w)
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '.'
-                }
-            })
-            .collect();
-        let w = w.trim_matches('.').to_owned();
-        if pattern_term(&w) && !crate::tokenize::is_stopword(&w) && !base.contains(&w) {
-            base.push(w);
-        }
-    }
-    if base.is_empty() {
+    let terms = search_terms(words);
+    if terms.is_empty() {
         return None;
-    }
-    let mut terms = base.clone();
-    for t in crate::expand::Synonyms::new(&base, true).terms() {
-        let t = fold(&t.text);
-        if pattern_term(&t) && t.chars().all(char::is_alphanumeric) && !terms.contains(&t) {
-            terms.push(t);
-        }
     }
     let mut out: Vec<String> = vec![];
     match tool {
@@ -278,23 +277,15 @@ fn local(
     config: &Config,
 ) -> Result<String> {
     // `--words` sin patrón: el patrón se arma con las palabras y sus sinónimos
-    let built;
     let typed = tool.scan(argv);
     let generated = words_search(tool, argv, words, cwd);
-    let explicit = generated.is_none();
-    let argv = match generated {
-        Some(v) => {
-            built = v;
-            &built[..]
-        }
-        None => argv,
-    };
+    let argv = generated.as_deref().unwrap_or(argv);
     let parsed = tool.scan(argv);
     if let Some(reason) = tool::refusal(tool, &parsed) {
         return Ok(format!("-- error ({}): {reason}\n", tool.name()));
     }
     // no es una lectura: la herramienta real tal cual, sin ranking ni strike
-    if tool::is_direct(tool, &parsed) {
+    if tool::is_direct(tool, argv) {
         return Ok(match real::direct(tool.name(), argv, cwd, &config.run) {
             Ok(ran) => page::direct(tool.name(), &ran, &config.output),
             Err(e) => format!("-- error ({}): {e:#}\n", tool.name()),
@@ -304,7 +295,7 @@ fn local(
     let mut intent =
         analyze::Intent::new(&patterns(tool, &typed), words, weight).configured(config);
     // solo el patrón que escribió la IA identifica una definición; el armado con `--words` no
-    if explicit
+    if generated.is_none()
         && intent.has_ranking_words()
         && tool.family() == Family::Search
         && let Some((name, insensitive)) = builtin::single_pattern(tool, &typed)
@@ -320,7 +311,7 @@ fn local(
     };
     let mut out = match shortcut {
         Some(out) => out,
-        None => match real::run(tool, argv, cwd, &config.run, &exclusions) {
+        None => match real::run(tool, argv, cwd, &config.run, &exclusions, &intent) {
             Ok(out) => out,
             Err(e) => {
                 let out = Output::new(Found::Files(vec![]), tool.name());
@@ -347,25 +338,7 @@ fn local(
         recent: recent.as_ref(),
     };
     note_found(&out.found);
-    // solo las coincidencias llevan anexo, así que solo ellas sugieren
-    let (text, shown, suggested) = match &out.found {
-        Found::Lines(hits) => {
-            let page = paging.lines(hits);
-            (page.text, page.shown, page.suggested)
-        }
-        Found::Files(files) => {
-            let (text, shown) = paging.files(files);
-            (text, shown, vec![])
-        }
-        Found::Counts(counts) => {
-            let (text, shown) = paging.counts(counts);
-            (text, shown, vec![])
-        }
-        Found::Content(c) if intent.words.is_empty() => {
-            (page::content_plain(&out, c, &config.output), vec![], vec![])
-        }
-        Found::Content(c) => (paging.content(c), vec![], vec![]),
-    };
+    let (text, shown, suggested) = paging.page();
     if let Some(mut recent) = recent {
         recent.remember(Kind::Shown, &shown);
         recent.remember(Kind::Suggested, &suggested);
@@ -432,6 +405,15 @@ fn memory_relates(intent: &analyze::Intent, path: &str, text: &str) -> bool {
         .any(|w| w.chars().count() >= 3 && hay.contains(&w))
 }
 
+/// Cómo cuenta una salida vacía: si un tope la cortó no prueba que no haya resultados, así que no
+/// suma strikes.
+fn empty_status(out: &Output) -> Status {
+    match out.cut {
+        Some(_) => Status::Error,
+        None => Status::Empty,
+    }
+}
+
 /// Resultados que se miran para decidir si la búsqueda respondió.
 const TOP_RESULTS: usize = 3;
 /// Cobertura mínima del mejor de esos resultados para no marcar la búsqueda como floja.
@@ -458,6 +440,25 @@ impl Paging<'_> {
         strikes::record(self.cwd, status, &self.config.strikes)
     }
 
+    /// El texto de la página, las rutas que quedaron a la vista y las sugeridas (solo las
+    /// coincidencias llevan anexo, así que solo ellas sugieren).
+    fn page(&self) -> (String, Vec<String>, Vec<String>) {
+        let (text, shown) = match &self.out.found {
+            Found::Lines(hits) => {
+                let page = self.lines(hits);
+                return (page.text, page.shown, page.suggested);
+            }
+            Found::Files(files) => self.files(files),
+            Found::Counts(counts) => self.counts(counts),
+            Found::Content(c) if self.intent.words.is_empty() => {
+                let limits = &self.config.output;
+                (page::content_plain(self.out, c, limits), vec![])
+            }
+            Found::Content(c) => (self.content(c), vec![]),
+        };
+        (text, shown, vec![])
+    }
+
     /// La página de coincidencias, con lo que quedó a la vista y lo que sugirió.
     fn lines(&self, hits: &[found::Hit]) -> page::LinesPage {
         let intent = self.intent;
@@ -465,7 +466,7 @@ impl Paging<'_> {
         let already = demote(&mut ranked.units, |u| u.path.as_str(), self.recent);
         let best = best_coverage(ranked.units.iter().map(|u| u.coverage));
         let status = if self.out.found.is_empty() {
-            Status::Empty
+            empty_status(self.out)
         } else if intent.has_ranking_words()
             && (ranked.nothing_related || (!intent.words.is_empty() && best < WEAK_COVERAGE))
         {
@@ -611,7 +612,6 @@ impl Paging<'_> {
             out: self.out,
             intent,
             limits: &self.config.output,
-            max_lines: self.config.run.max_lines,
             tally,
             policy: page::Policy::Answer,
         }
@@ -683,7 +683,7 @@ fn rank_files(
         .map(|p| (*p).clone())
         .collect();
     let status = if out.found.is_empty() {
-        Status::Empty
+        empty_status(out)
     } else if intent.has_ranking_words() && nothing_related {
         Status::Weak
     } else {

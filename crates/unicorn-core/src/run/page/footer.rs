@@ -30,21 +30,16 @@ pub fn omitted_line(n: usize, noun: (&str, &str), intent: &Intent) -> Option<Str
     })
 }
 
+/// Qué hacer cuando un tope cortó la búsqueda.
+const NARROW: &str = "narrow with -g or a path";
+
 /// Pie común: avisos de la herramienta, corte de la salida, strikes.
-pub(super) fn common_foot(
-    page: &mut Page,
-    out: &Output,
-    max_lines: usize,
-    tally: &Tally,
-    try_names: &[String],
-) {
+pub(super) fn common_foot(page: &mut Page, out: &Output, tally: &Tally, try_names: &[String]) {
     for n in &out.notes {
         page.foot.push(clip(n, LINE_CHARS));
     }
-    if out.cut {
-        page.foot.push(format!(
-            "-- output cut at {max_lines} lines or the time limit; narrow with -g or a path"
-        ));
+    if let Some(cut) = out.cut {
+        page.foot.push(format!("-- output cut at {cut}; {NARROW}"));
     }
     strikes_foot(&mut page.foot, tally, try_names);
 }
@@ -72,9 +67,16 @@ fn stop_line(tally: &Tally) -> Option<String> {
     })
 }
 
-/// Sin resultados: una línea, y el pie de strikes.
+/// Sin resultados: una línea, y el pie de strikes. Si un tope cortó la búsqueda no se sabe si hay
+/// resultados, y decir que no los hay sería falso.
 pub fn no_results(out: &Output, tally: &Tally) -> String {
-    let mut s = format!("-- no results ({})\n", out.engine);
+    let engine = &out.engine;
+    let mut s = match out.cut {
+        Some(cut) => format!(
+            "-- search not finished: cut at {cut} with no results so far ({engine}); {NARROW}\n"
+        ),
+        None => format!("-- no results ({engine})\n"),
+    };
     let mut foot = vec![];
     for n in &out.notes {
         foot.push(clip(n, LINE_CHARS));

@@ -7,7 +7,7 @@ use ignore::WalkBuilder;
 use regex::{Regex, RegexBuilder};
 
 use super::super::args::{self, Arg};
-use super::super::found::{Found, Output, tidy_path};
+use super::super::found::{Cut, Found, Output, tidy_path};
 use super::super::glob;
 use super::super::tool::Tool;
 use super::{Reach, Scope, engine, ignored, parse_num, split_ps_list};
@@ -191,20 +191,15 @@ fn gci_spec(parsed: &[Arg], notes: &mut Vec<String>) -> Result<Listing> {
         roots
     };
     if !includes.is_empty() {
-        let any: Vec<Regex> = includes
+        let any: Vec<String> = includes
             .iter()
             .filter_map(|g| glob::to_regex(g, false, true))
+            .map(|r| format!("(?:{})", r.as_str()))
             .collect();
-        let re = Regex::new(
-            &any.iter()
-                .map(|r| format!("(?:{})", r.as_str()))
-                .collect::<Vec<_>>()
-                .join("|"),
-        )?;
-        let ci = RegexBuilder::new(re.as_str())
+        let name = RegexBuilder::new(&any.join("|"))
             .case_insensitive(true)
             .build()?;
-        l.groups[0].push(Pred::Name(ci));
+        l.groups[0].push(Pred::Name(name));
     }
     if recurse || depth.is_some() {
         l.max_depth = depth.map(|d| d + 1);
@@ -346,7 +341,7 @@ pub fn files(
 
 /// El mismo listado, solo con lo que hay dentro de los comprimidos de `opaque` (los documentos
 /// y comprimidos del alcance, ya juntados): se suma a la salida de la herramienta real, que
-/// lista lo demás. `None` si no hay nada o la herramienta no tiene motor interno.
+/// lista lo demás. `None` si terminó sin encontrar nada o la herramienta no tiene motor interno.
 pub fn files_opaque(
     tool: Tool,
     parsed: &[Arg],
@@ -358,7 +353,7 @@ pub fn files_opaque(
         return None;
     }
     let out = files_in(tool, parsed, cwd, run, Reach::Only(opaque)).ok()?;
-    (!out.found.is_empty()).then_some(out)
+    (!out.found.is_empty() || out.cut.is_some()).then_some(out)
 }
 
 /// Qué recorre un listado (raíces `.` si no nombra ninguna); `None` sin motor interno. Los
@@ -391,7 +386,7 @@ fn files_in(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run, reach: Reach) -> 
     };
     let deadline = Instant::now() + run.timeout;
     let mut out_paths = vec![];
-    let mut cut = false;
+    let mut cut = None;
     'roots: for root in &l.roots {
         let root_path = cwd.join(root);
         let visits: Box<dyn Iterator<Item = Visit>> = match content::resolve(&root_path) {
@@ -413,8 +408,12 @@ fn files_in(tool: Tool, parsed: &[Arg], cwd: &Path, run: &Run, reach: Reach) -> 
         };
         let mut pruned: Vec<PathBuf> = vec![];
         for v in visits {
-            if Instant::now() >= deadline || out_paths.len() >= run.max_lines {
-                cut = true;
+            if out_paths.len() >= run.max_lines {
+                cut = Some(Cut::Lines(run.max_lines));
+                break 'roots;
+            }
+            if Instant::now() >= deadline {
+                cut = Some(Cut::Time(run.timeout));
                 break 'roots;
             }
             let too_deep = l.max_depth.is_some_and(|m| v.depth > m);

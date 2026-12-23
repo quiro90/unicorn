@@ -78,8 +78,7 @@ func prepareRelease(offer releaseOffer, downloads, name string, ui UI) (path, su
 	return path, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// extractRelease copia a out la única entrada name del paquete. No usa extract (archive.go):
-// ese carga el tar entero en memoria y escribe todas las entradas.
+// extractRelease copia a out la única entrada name del paquete, sin cargarlo entero en memoria.
 func extractRelease(path, name string, out io.Writer, lang language) error {
 	invalid := errors.New(lang.text("ejecutable ausente o inválido en el paquete", "missing or invalid executable in package"))
 	entry := &releaseEntry{name: name, out: out, invalid: invalid}

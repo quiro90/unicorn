@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync } from 'node:zlib';
 
 import { run as runLauncher } from '../bin/unicorn-manager.mjs';
 import {
@@ -47,27 +47,7 @@ function makeBufferStream() {
   };
 }
 
-// CRC-32 local para armar ZIPs sintéticos válidos (Store y Deflate) sin depender de zip/PowerShell.
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
+// ZIP sintético válido (Store y Deflate) sin depender de zip ni de PowerShell.
 function buildZip(entries) {
   const localParts = [];
   const centralParts = [];
@@ -147,10 +127,10 @@ function createSyntheticRelease(distDir, versionTag) {
     } else {
       const binFile = path.join(stageDir, entry.binaryName);
       writeFileSync(binFile, payload);
-      const res = spawnSync('tar', ['-czf', outArchive, '-C', stageDir, entry.binaryName], {
-        encoding: 'utf8',
-      });
+      // por stdout y con `cwd`: el tar de Git para Windows no entiende rutas con `C:`
+      const res = spawnSync('tar', ['-czf', '-', entry.binaryName], { cwd: stageDir });
       assert.equal(res.status, 0, `tar falló creando fixture: ${res.stderr}`);
+      writeFileSync(outArchive, res.stdout);
     }
     checksumLines.push(`${sha256(outArchive)}  ${fileName}`);
   }

@@ -5,15 +5,13 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inflateRawSync } from 'node:zlib';
+import { crc32, inflateRawSync } from 'node:zlib';
 import {
   BIN_NAME,
   HOMEPAGE_URL,
@@ -27,27 +25,6 @@ const VERSION_TAG_RE = /^v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$/;
 const ZIP_EOCD_SIG = 0x06054b50;
 const ZIP_CEN_SIG = 0x02014b50;
 const ZIP_LOC_SIG = 0x04034b50;
-
-// Tabla CRC-32 estándar (IEEE 802.3) para verificar integridad al extraer .zip sin dependencias.
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
 
 export function readCargoVersion(cargoTomlPath) {
   const text = readFileSync(cargoTomlPath, 'utf8');
@@ -178,28 +155,23 @@ export function extractZipEntry(zipBuffer, targetEntryName) {
   throw new Error(`No se encontró ${targetEntryName} dentro del archivo ZIP.`);
 }
 
-function extractTarGzBinary(archivePath, binaryName, destPath) {
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'unicorn-npm-tar-'));
-  try {
-    const res = spawnSync('tar', ['-xzf', archivePath, '-C', tmpDir, binaryName], {
-      encoding: 'utf8',
-    });
-    if (res.error) {
-      throw new Error(`Error al ejecutar tar: ${res.error.message}`);
-    }
-    if (res.status !== 0) {
-      throw new Error(
-        `tar falló al extraer ${binaryName} de ${archivePath}: ${(res.stderr || '').trim()}`,
-      );
-    }
-    const extracted = path.join(tmpDir, binaryName);
-    if (!existsSync(extracted)) {
-      throw new Error(`No se encontró ${binaryName} tras extraer ${archivePath}.`);
-    }
-    copyFileSync(extracted, destPath);
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
+// El paquete entra por stdin y el binario sale por stdout: el tar de Git para Windows toma `C:\...`
+// como un equipo remoto.
+function extractTarGzEntry(archive, entryName) {
+  const res = spawnSync('tar', ['-xzOf', '-', entryName], {
+    input: archive,
+    maxBuffer: Infinity,
+  });
+  if (res.error) {
+    throw new Error(`Error al ejecutar tar: ${res.error.message}`);
   }
+  if (res.status !== 0) {
+    throw new Error(`tar falló al extraer ${entryName}: ${res.stderr.toString().trim()}`);
+  }
+  if (res.stdout.length === 0) {
+    throw new Error(`${entryName} está vacío dentro del paquete.`);
+  }
+  return res.stdout;
 }
 
 function writeJson(filePath, data) {
@@ -312,12 +284,8 @@ export function preparePackages({
     mkdirSync(binDir, { recursive: true });
     const destBin = path.join(binDir, entry.binaryName);
 
-    if (entry.archiveExt === '.zip') {
-      const data = extractZipEntry(readFileSync(fullPath), entry.binaryName);
-      writeFileSync(destBin, data);
-    } else {
-      extractTarGzBinary(fullPath, entry.binaryName, destBin);
-    }
+    const extract = entry.archiveExt === '.zip' ? extractZipEntry : extractTarGzEntry;
+    writeFileSync(destBin, extract(readFileSync(fullPath), entry.binaryName));
 
     // Los binarios Unix deben llevar permiso ejecutable dentro del tarball publicado.
     if (!entry.os.includes('win32')) {

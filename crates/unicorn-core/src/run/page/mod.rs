@@ -98,7 +98,6 @@ pub struct Request<'a> {
     pub out: &'a Output,
     pub intent: &'a Intent,
     pub limits: &'a Limits,
-    pub max_lines: usize,
     pub tally: &'a Tally,
     pub policy: Policy,
 }
